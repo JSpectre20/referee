@@ -87,13 +87,16 @@ class Device:
         self.errors.append(f"{type(self).__name__} cycle {c}: {msg}")
 
 
+PLAYER_WORDS = 96  # v1: the Player engine's program memory (owner, 18 Nov); the Referee has 112 or 128
+
+
 class Engine:
     """One engine model, its pad-to-net map and its host.
 
     pins: {pad: net}, pads "uio0".."uio7" (in or out), "uo0".."uo7" (out), "ui0".."ui7" (in).
     load() assembles, writes the images, RUNs; `words` and `notes` keep the assembler's report."""
 
-    def __init__(self, bench, name, pins, words=128):
+    def __init__(self, bench, name, pins, words=PLAYER_WORDS):
         self.bench, self.name, self.pins = bench, name, dict(pins)
         self.model = Model(words)
         self.size = words
@@ -115,7 +118,7 @@ class Engine:
         words = asm.assemble(text)
         if len(words) > self.size:
             raise BenchError(f"{self.name}: {len(words)} words, the engine holds {self.size}")
-        img = asm.image(words)
+        img = asm.image(words, size=self.size)
         self.words, self.notes = len(words), asm.notes
         self.modes = {pad: MODES[m] for pad, m in modes.items()}
         glob = asm_v1.global_image({out_pin(pad): (1, m) for pad, m in self.modes.items()})
@@ -188,7 +191,7 @@ class Bench:
             self.nets[name] = Net(name, pull)
         return self.nets[name]
 
-    def engine(self, name, pins, words=128):
+    def engine(self, name, pins, words=PLAYER_WORDS):
         for net in pins.values():
             self.net(net)
         e = Engine(self, name, pins, words)
@@ -516,3 +519,171 @@ class SpiController(Device):
             self.rx[-1] = (self.rx[-1] << 1) | (self.miso_hist[-1] or 0)
             self.nbits += 1
         self.miso_hist.append(lv[self.miso])
+
+
+# ---------------------------------------------------------------------------- CAN 2.0A
+
+def can_crc15(bits):
+    """CAN CRC-15 (0x4599), straight from ISO 11898-1's pseudo-code."""
+    crc = 0
+    for b in bits:
+        nxt = b ^ ((crc >> 14) & 1)
+        crc = (crc << 1) & 0x7FFF
+        if nxt:
+            crc ^= 0x4599
+    return crc
+
+
+def can_frame_bits(ident, data, rtr=0):
+    """The unstuffed bits from SOF to the CRC's last bit of a CAN 2.0A data frame."""
+    bits = [0] + [(ident >> (10 - i)) & 1 for i in range(11)] + [rtr, 0, 0]
+    dlc = len(data)
+    bits += [(dlc >> (3 - i)) & 1 for i in range(4)]
+    for byte in data:
+        bits += [(byte >> (7 - i)) & 1 for i in range(8)]
+    crc = can_crc15(bits)
+    return bits + [(crc >> (14 - i)) & 1 for i in range(15)]
+
+
+def can_stuff(bits):
+    """After five equal bits, the complement (the stuff bit counts in the next run)."""
+    out, run, last = [], 0, None
+    for b in bits:
+        out.append(b)
+        run = run + 1 if b == last else 1
+        last = b
+        if run == 5:
+            out.append(1 - b)
+            last, run = 1 - b, 1
+    return out
+
+
+class CanTx(Device):
+    """A CAN 2.0A transmitter on an open-drain bus `net` (dominant = 0), `bit` cycles per bit (an
+    integer). Frames: send(ident, data, fault=None); fault "crc" sends a wrong CRC, "stuff" leaves out
+    the first stuff bit (six equal bits). After the CRC delimiter it releases the bus for the ACK slot
+    and samples it in the middle: acks[] gets True when someone drove it dominant. Frames start at
+    least `gap` cycles after the previous one ended (and after `start`)."""
+
+    def __init__(self, net, bit, gap=0, start=0):
+        super().__init__()
+        self.net, self.bit, self.gap = net, bit, gap
+        self.queue, self.acks = deque(), []
+        self.levels, self.t0, self.next_ok, self.ack_k = None, None, start, None
+
+    def send(self, ident, data, fault=None):
+        self.queue.append((ident, list(data), fault))
+
+    def idle(self):
+        return self.t0 is None and not self.queue
+
+    def drive(self, c):
+        if self.t0 is None and self.queue and c >= self.next_ok:
+            ident, data, fault = self.queue.popleft()
+            bits = can_frame_bits(ident, data)
+            if fault == "crc":
+                bits[-1] ^= 1
+            st = can_stuff(bits)
+            if fault == "stuff":
+                st = can_stuff(bits[:1]) + bits[1:]  # no stuffing at all: six or more equal bits
+                assert st != can_stuff(bits), "the frame must need a stuff bit for this fault"
+            self.ack_k = len(st) + 1                 # after the CRC delimiter
+            self.levels = st + [1, 1, 1] + [1] * 7 + [1] * 3   # CRC delim, ACK slot, ACK delim, EOF, intermission
+            self.t0 = c
+        if self.t0 is None:
+            return {self.net: None}
+        k = (c - self.t0) // self.bit
+        if k >= len(self.levels):
+            self.t0, self.next_ok = None, c + self.gap
+            return {self.net: None}
+        return {self.net: 0 if self.levels[k] == 0 else None}
+
+    def sample(self, c, lv):
+        if self.t0 is not None and c == self.t0 + self.ack_k * self.bit + self.bit // 2:
+            self.acks.append(lv[self.net] == 0)
+
+
+class CanRx(Device):
+    """A CAN 2.0A receiver on `net`: hard-syncs on a falling edge after at least 10 recessive bits,
+    samples every bit in its middle, removes stuff bits (a sixth equal bit is a stuff error), checks
+    the CRC, and drives the ACK slot dominant when the CRC is right (ack=True). frames: [(ident,
+    data)]; errors: stuff / CRC / form errors and bit-grid violations."""
+
+    def __init__(self, net, bit, ack=True, tol=None):
+        super().__init__()
+        self.net, self.bit, self.ack = net, bit, ack
+        self.tol = 0.05 * bit if tol is None else tol
+        self.frames, self.state = [], "idle"
+        self.idle_since, self.prev = 0, 1
+        self.ack_from = None
+
+    def drive(self, c):
+        if self.ack_from is not None and self.ack_from <= c < self.ack_from + self.bit:
+            return {self.net: 0}
+        return {self.net: None}
+
+    def sample(self, c, lv):
+        v = lv[self.net]
+        v = 1 if v is None else v
+        if self.state == "idle":
+            if self.prev == 1 and v == 0 and c - self.idle_since >= 10 * self.bit:
+                self.state, self.s, self.k = "frame", c, 0
+                self.bits, self.run, self.last, self.tail = [], 0, None, []
+                self.phase, self.done_body, self.crc_ok, self.total = "body", False, False, None
+                self.ack_from = None
+        elif self.state == "frame":
+            if v != self.prev and self.phase == "body":
+                j = round((c - self.s) / self.bit)
+                if abs(c - (self.s + j * self.bit)) > self.tol:
+                    self.err(c, f"edge {c - (self.s + j * self.bit):+d} cycles off the bit grid")
+            if c == self.s + self.k * self.bit + self.bit // 2:
+                self._bit(c, v)
+                self.k += 1
+        if v == 0:
+            self.idle_since = c + 1
+        self.prev = v
+
+    def _bit(self, c, v):
+        if self.phase == "body":
+            if self.run == 5:                        # a stuff bit is due
+                if v == self.last:
+                    self.err(c, "stuff error")
+                    self.state = "idle"
+                    return
+                self.run, self.last = 1, v
+                if self.done_body:                   # the stuff bit after the CRC's last bit
+                    self.phase = "tail"
+                return
+            if not self.done_body:
+                self._body_bit(c, v)
+                return
+            self.phase = "tail"                      # body complete, no stuff bit due: CRC delimiter
+        self.tail.append(v)
+        if len(self.tail) == 1:
+            if v != 1:
+                self.err(c, "CRC delimiter not recessive")
+            if self.crc_ok and self.ack:
+                self.ack_from = self.s + (self.k + 1) * self.bit
+        elif len(self.tail) == 10:
+            if self.tail[2:] != [1] * 8:
+                self.err(c, "ACK delimiter / EOF not recessive")
+            self.state = "idle"
+
+    def _body_bit(self, c, v):
+        self.bits.append(v)
+        self.run = self.run + 1 if v == self.last else 1
+        self.last = v
+        n = len(self.bits)
+        if n == 19:
+            dlc = int("".join(map(str, self.bits[15:19])), 2)
+            self.total = 19 + 8 * min(dlc, 8) + 15
+        if n >= 19 and n == self.total:
+            body, crc = self.bits[:-15], int("".join(map(str, self.bits[-15:])), 2)
+            self.crc_ok = can_crc15(body) == crc
+            if not self.crc_ok:
+                self.err(c, "CRC error")
+            else:
+                ident = int("".join(map(str, body[1:12])), 2)
+                self.frames.append((ident, [int("".join(map(str, body[19 + 8 * i:27 + 8 * i])), 2)
+                                            for i in range((len(body) - 19) // 8)]))
+            self.done_body = True

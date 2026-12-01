@@ -3,9 +3,15 @@
 """SPIKE copy of tools/refasm.py for the ISA v1 candidates (spike/isa_v1.yaml; tables in
 spike/isa_tables_v1.py, made by spike/gen.py). `diff tools/refasm.py spike/asm_v1.py` shows
 exactly what the candidates change in the assembler:
-  - 128 program words (the Player's maximum; the Referee has 64): the size is reported;
+  - 128 program words (the Player's maximum; the Referee has 96): the size is reported;
   - optional enum operands in any order (sho p, crc / bsc sho, zeros, can);
   - trig takes a channel mask (CH0..CH3 predefined) and rise | fall | any;
+  - .bus / .line and .bound idx, min|max, time, START, END: the per-bus declaration; the guard
+    band of each bound is derived from it (derive_guard, spike/ISA-V1-DIFF.md 2.D);
+  - the bounds that cannot be judged on the declared bus are listed (list_unjudgeable; owner's
+    item 6, 18 Nov);
+  - v1 (T): `tnow X|Y` (= TSGET e = 3, r <- NOW) and the interval end `NOW` in `.bound ..., START, NOW`
+    (offset 0: no pad, no spec level); TSHORT is refused above 62 (review 7, S2);
   - .bound idx, min|max, time[, g_minus[, g_plus]]: the guard band (candidate D). The pad
     interval may read up to g_plus longer, or up to g_minus shorter, than the interval the
     spec defines; n_lo = floor(N - g_minus), width = ceil(N + g_plus) - n_lo, both in 1/16
@@ -32,11 +38,12 @@ Source syntax, one instruction per line, `;` or `#` starts a comment:
 one adds to the deadline); the assembler reports how many words that costs.
 
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
-    python3 tools/refasm.py prog.s --image                    the 97-word engine image + CRC
+    python3 tools/refasm.py prog.s --image                    the engine image + CRC (v1: --words 112 / 128)
 """
 
 import argparse
 import ast
+import math
 import operator
 import re
 import sys
@@ -46,10 +53,31 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isa_tables_v1 as T  # noqa: E402
 
-PROGRAM_WORDS = 128  # v1: the address field is 7 bits; the Referee engine has 64, the Player 96 or 128
+PROGRAM_WORDS = 128  # v1: the address field is 7 bits: the largest engine. Referee 112 or 128 (default 128), Player 96
+ENGINE_SIZES = (64, 96, 112, 128)  # program sizes the model and the image format support (64: v0.3-sized tests)
 WIDTH_MAX = (1 << 10) - 1  # guard-band width field, in 1/16 cycle
+AGE_MAX = 63  # v1 (F, review 7 S2): the per-channel level-age counter (6 bits, saturating); TSHORT <= 62
 BOUNDS = 16
-IMAGE_WORDS = PROGRAM_WORDS + 2 * BOUNDS + 1  # + claimed-pin mask
+
+
+CFG_WORDS = 6  # v1 (review 9 F3 / F5): TWIN (4 words) and SHORT (2 words) are image configuration
+
+
+def image_words(size=PROGRAM_WORDS):
+    """v1 image format 5: the engine's program (its own size) + 16 bounds x 2 words + the claimed-pin
+    mask + 6 configuration words (TWIN, SHORT; review 9). 128 + 39 = 167 words: the host's engine-image
+    address is 8 bits."""
+    assert size in ENGINE_SIZES, size
+    return size + 2 * BOUNDS + 1 + CFG_WORDS
+
+
+def cfg_offsets(size):
+    """-> (claim mask, first TWIN word, first SHORT word) addresses in an image of a `size`-word engine.
+    TWIN word P + 33 + ch = {fall[11:6], rise[5:0]}; SHORT word P + 37 + k = {SHORT[2k+1][11:6], SHORT[2k][5:0]}."""
+    return size + 2 * BOUNDS, size + 2 * BOUNDS + 1, size + 2 * BOUNDS + 5
+
+
+IMAGE_WORDS = image_words(PROGRAM_WORDS)  # the largest engine's image
 GLOBAL_WORDS = 8
 FRAC = 16  # bounds are in 1/16 cycle
 N_MAX = (1 << 11) - 1
@@ -93,6 +121,9 @@ def evaluate(expr, names):
             return _OPS[type(n.op)](a, b)
         if isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub):
             return -walk(n.operand)
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("max", "min")
+                and n.args and not n.keywords):  # v1: max(a, b, ...) / min(...) (hold times from the .line names)
+            return (max if n.func.id == "max" else min)(walk(x) for x in n.args)
         raise AsmError(f"unsupported expression {expr!r}")
 
     try:
@@ -102,11 +133,22 @@ def evaluate(expr, names):
 
 
 class Assembler:
-    def __init__(self, clock_hz=None):
+    def __init__(self, clock_hz=None, size=PROGRAM_WORDS):
         self.clock = Fraction(str(clock_hz)) if clock_hz else None
+        assert size in ENGINE_SIZES, size
+        self.engine_words = size  # v1: the engine's program memory (Referee 112 or 128, Player 96); programs over it are refused
         self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # v1: trig channel masks
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, inexact, is_max)
         self.notes = []  # reports: splits, rounding
+        self.bus = None  # v1 (D): {"ppm": Fraction, "skew": cycles} from .bus
+        self.lines = {}  # v1 (D): name -> {"ch", "rise", "fall" (cycles, 30%-70%), "src"} from .line
+        self.guards = {}  # bound idx -> (g_minus, g_plus) in 1/16 cycle, derived from the declaration
+        self.bound_ends = {}  # v1 (D): bound idx -> (kind, N in 1/16 cycle, start spec, end spec) when declared with ends
+        self.unjudgeable = []  # v1 (D, owner's item 6): bounds that cannot be judged on the declared bus (notes)
+        # v1 (review 9 F3 / F5): the per-channel windows and short-level thresholds are IMAGE CONFIGURATION
+        # (`.twin` / `.tshort`), in force from the image write on, before the RUN check, CRC-checked
+        self.twin = [[0, 0] for _ in range(4)]
+        self.short = [self.SHORT_LEVEL] * 4
 
     # -- values -------------------------------------------------------------
 
@@ -175,8 +217,9 @@ class Assembler:
                 pc += size
             except AsmError as e:
                 raise AsmError(f"line {lineno}: {e}") from None
-        if pc > PROGRAM_WORDS:
-            raise AsmError(f"program is {pc} words; an engine holds {PROGRAM_WORDS}")
+        if pc > self.engine_words:
+            raise AsmError(f"program is {pc} words; this engine holds {self.engine_words}")
+        self.list_unjudgeable()
         words = []
         for lineno, mnemonic, args, size in items:
             try:
@@ -194,10 +237,30 @@ class Assembler:
             self.names[key] = self.cycles(expr)
         elif name == ".clock_hz":
             self.clock = Fraction(str(float(rest)))
+        elif name == ".bus":
+            self.directive_bus(rest)
+        elif name == ".line":
+            self.directive_line(rest)
+        elif name == ".rx":
+            self.directive_rx(rest)
+        elif name == ".twin":  # v1 (W; review 9): .twin ch, wn, rise|fall|any  (image configuration)
+            parts = [a.strip() for a in rest.split(",")]
+            if len(parts) != 3 or parts[2] not in ("rise", "fall", "any"):
+                raise AsmError(".twin ch, wn, rise|fall|any")
+            ch = self.integer(parts[0], 0, 3, "judge channel")
+            wn = self.integer(parts[1], 0, 63, "window")
+            for d in ((0, 1) if parts[2] == "any" else ((0,) if parts[2] == "rise" else (1,))):
+                self.twin[ch][d] = wn
+        elif name == ".tshort":  # v1 (F; review 9): .tshort ch, n  (image configuration)
+            parts = [a.strip() for a in rest.split(",")]
+            if len(parts) != 2:
+                raise AsmError(".tshort ch, n")
+            ch = self.integer(parts[0], 0, 3, "judge channel")
+            self.short[ch] = self.integer(parts[1], 0, AGE_MAX - 1, f"short-level threshold (the level-age counter saturates at {AGE_MAX})")
         elif name == ".bound":
             parts = [a.strip() for a in rest.split(",")]
             if not 3 <= len(parts) <= 5:
-                raise AsmError(".bound idx, min|max, time[, g_minus[, g_plus]]")
+                raise AsmError(".bound idx, min|max, time[, g_minus[, g_plus]] or .bound idx, min|max, time, START, END")
             idx, kind, t = parts[:3]
             idx = self.integer(idx, 0, BOUNDS - 1, "bound index")
             if kind not in ("min", "max"):
@@ -206,8 +269,16 @@ class Assembler:
             # v1 (D): guard band. g_minus: how much SHORTER than the spec-defined interval the
             # interval at our pads can read; g_plus: how much LONGER. No guard given: both 0.
             # One guard given: it is used for both sides (the conservative reading).
-            g_minus = self.cycles(parts[3]) * FRAC if len(parts) > 3 else Fraction(0)
-            g_plus = self.cycles(parts[4]) * FRAC if len(parts) > 4 else g_minus
+            # Or, with a .bus declaration, the two ENDS of the interval: "LINE rise|fall|any LEVEL"
+            # (LEVEL = first | last | 30 | 70 | any: the spec level of that end), and the guard is
+            # derived (derive_guard; spike/ISA-V1-DIFF.md section 2.D has the argument).
+            if len(parts) == 5 and parts[3].split()[0] in self.lines:
+                g_minus, g_plus = self.derive_guard(n, parts[3], parts[4])
+                self.guards[idx] = (g_minus, g_plus)
+                self.bound_ends[idx] = (kind, n, parts[3], parts[4])
+            else:
+                g_minus = self.cycles(parts[3]) * FRAC if len(parts) > 3 else Fraction(0)
+                g_plus = self.cycles(parts[4]) * FRAC if len(parts) > 4 else g_minus
             if g_minus < 0 or g_plus < 0:
                 raise AsmError("guard bands must be >= 0")
             lo, hi = n - g_minus, n + g_plus
@@ -226,6 +297,300 @@ class Assembler:
         else:
             raise AsmError(f"unknown directive {name}")
 
+    # -- v1 (D): the per-bus declaration and the derived guard band -------------------------
+
+    def directive_bus(self, rest):
+        """.bus ppm P, skew T, vil L, vih H: the chip's clock is within P ppm of the clock the image is
+        built for; T bounds the difference of the pad-to-sampler delays of any two judged edges (pins,
+        board, input buffers, either direction); the pads switch somewhere between L and H, given as
+        fractions of the bus supply (the input buffer's guaranteed VIL / VIH over the supply the bus
+        swings to: e.g. JEDEC LVCMOS33, 0.8 V / 2.0 V on a 3.3 V bus = 0.242 / 0.606). Required, because
+        the guard band and the slow-edge windows depend on it: a threshold outside the protocol's own
+        levels (I2C: 30% / 70%) makes an edge cross early or late by more than its 30-70% time."""
+        kv = self._keyvals(rest, {"ppm", "skew", "vil", "vih"}, optional={"tsp"})
+        self.bus = {"ppm": Fraction(kv["ppm"]) / 10**6, "skew": self.cycles(kv["skew"]),
+                    "vil": Fraction(kv["vil"]), "vih": Fraction(kv["vih"]),
+                    "tsp": self.cycles(kv["tsp"]) if "tsp" in kv else Fraction(0)}  # v1 (F): the protocol's spike width
+        if self.bus["ppm"] < 0 or self.bus["skew"] < 0:
+            raise AsmError(".bus: ppm and skew must be >= 0")
+        if not 0 < self.bus["vil"] <= self.bus["vih"] < 1:
+            raise AsmError(".bus: need 0 < vil <= vih < 1 (fractions of the bus supply)")
+        self.notes.append(f".bus: clock within {float(self.bus['ppm'] * 10**6):g} ppm, skew {float(self.bus['skew']):.3f} cycles, "
+                          f"pad threshold {float(self.bus['vil']):.3f}-{float(self.bus['vih']):.3f} of the supply")
+
+    def directive_line(self, rest):
+        """.line NAME, ch, rise rc RP CB | rise scope T, fall rc RP CB | fall scope T
+
+        The 30%-70% transition time of each direction: from the pull-up and the bus capacitance
+        (rc: 0.8473 x Rp x Cb, ln(7/3) rounded up; Rp in ohm, Cb in farad) or a scope value
+        (scope: a time). Defines NAME_TR, NAME_TF (cycles) and NAME_FALL_W, NAME_RISE_W, NAME_W:
+        the whole cycles within which this line's fall / rise / either edge can be reported after an
+        edge of another line that it truly preceded (ceil(T + skew) + 1); BUS_W: the largest NAME_W."""
+        if self.bus is None:
+            raise AsmError(".line needs a .bus declaration first")
+        parts = [a.strip() for a in rest.split(",")]
+        if len(parts) != 4:
+            raise AsmError(".line NAME, ch, rise rc RP CB | rise scope T, fall ...")
+        name, ch = parts[0], self.integer(parts[1], 0, 3, "judge channel")
+        if not re.fullmatch(r"[A-Za-z_]\w*", name) or name in self.lines:
+            raise AsmError(f".line: bad or repeated name {name!r}")
+        line = {"ch": ch, "src": {}, "model": {}}
+        for p in parts[2:]:
+            w = p.split()
+            if len(w) < 3 or w[0] not in ("rise", "fall") or w[0] in line:
+                raise AsmError(f".line {name}: expected 'rise|fall rc RP CB' or 'rise|fall scope T', got {p!r}")
+            if w[1] == "rc" and len(w) == 4:
+                rp, cb = Fraction(w[2]), Fraction(w[3])
+                secs = Fraction(8473, 10000) * rp * cb  # 0.8473 >= ln(7/3) = 0.84730
+                if self.clock is None:
+                    raise AsmError(".line rc needs .clock_hz")
+                line[w[0]] = secs * self.clock
+                line["src"][w[0]] = f"rc {w[2]} ohm x {w[3]} F = {float(secs) * 1e9:.1f} ns"
+                line["model"][w[0]] = ("exp",)  # an RC edge: exponential
+            elif w[1] == "scope" and len(w) == 3:
+                line[w[0]] = self.cycles(w[2])
+                line["src"][w[0]] = f"scope {w[2]}"
+                line["model"][w[0]] = ("lin", "exp")  # shape unknown: the worse of linear and RC
+            else:
+                raise AsmError(f".line {name}: bad transition {p!r}")
+        if "rise" not in line or "fall" not in line:
+            raise AsmError(f".line {name}: needs both rise and fall")
+        self.lines[name] = line
+        self.names[f"{name}_TR"], self.names[f"{name}_TF"] = line["rise"], line["fall"]
+        line["short"] = self.short_level(line)
+        self.names[f"{name}_SHORT"] = Fraction(line["short"])
+        self._windows()
+        self.notes.append(f".line {name} (ch {ch}): rise {float(line['rise']):.3f} cycles ({line['src']['rise']}), "
+                          f"fall {float(line['fall']):.3f} cycles ({line['src']['fall']}); "
+                          f"short-level taint {line['short']} cycles ({name}_SHORT)")
+
+    def _span(self, line, d, v0, v1):
+        """Cycles the declared d-edge of `line` takes from level v0 to level v1 (fractions of the
+        supply), the slowest over its allowed shapes (rc: exponential; scope: linear or exponential)."""
+        T = float(line[d])
+        tau = T / math.log(7 / 3)
+        rise = d == "rise"
+
+        def t(v, kind):
+            if kind == "lin":
+                return T * ((v - 0.3) if rise else (0.7 - v)) / 0.4
+            return -tau * math.log(1 - v) if rise else -tau * math.log(v)
+        return max(abs(t(v1, k) - t(v0, k)) for k in line["model"][d])
+
+    def short_level(self, line):
+        """v1 (F, per channel since 18 Nov): the short-level taint threshold of this line, in cycles.
+        An INTERRUPTED transition (a runt: the driver turns the line back before it has crossed the
+        far spec level and the whole pad range) that the pads see at all shows as a level of at most
+          high runt: R_hi + F_hi = the declared rise from vil to max(0.7, vih) (the longest the line
+                     can stay above a pad threshold while still rising towards the level it never
+                     reaches) + the declared fall from max(0.7, vih) back to vil;
+          low runt:  F_lo + R_lo = the fall from vih to min(0.3, vil) + the rise back to vih;
+        plus the skew between the line's rise and fall pad paths, in real time. A complete pulse
+        shorter than the protocol's tSP (`.bus ... tsp T`; I2C: 50 ns) is a spike by definition, not
+        a level (2.F), and shows at the pads as at most tsp + the same transition times. The chip
+        counts real time x (1 + ppm), and the sampled level exceeds it by less than u = 2 cycles. So
+          SHORT = ceil((max(R_hi + F_hi, F_lo + R_lo) + tsp + skew) x (1 + ppm) + 2), at least 5
+        (the fixed value of 17 Nov, above the proofs' 4-cycle level). A level of SHORT cycles or less
+        is tainted, so every runt of a declared edge and every spike the pads see is CAN'T TELL.
+        Refused above 63 (TSHORT's field)."""
+        vil, vih, sk, ppm = float(self.bus["vil"]), float(self.bus["vih"]), float(self.bus["skew"]), float(self.bus["ppm"])
+        top, bot = max(0.7, vih), min(0.3, vil)
+        hi = self._span(line, "rise", vil, top) + self._span(line, "fall", top, vil)
+        lo = self._span(line, "fall", vih, bot) + self._span(line, "rise", bot, vih)
+        n = max(math.ceil((max(hi, lo) + float(self.bus["tsp"]) + sk) * (1 + ppm) + 2 + 1e-9), 5)
+        if n > AGE_MAX - 1:
+            raise AsmError(f".line: short-level taint {n} cycles exceeds TSHORT's {AGE_MAX - 1} (an edge too slow for this clock)")
+        return n
+
+    def directive_rx(self, rest):
+        """.rx DATA, CLOCK, TIME: the 300 ns window (OUR definition, motivated by UM10204 Rev. 6 Table 10
+        note [3], a 300 ns internal hold in every receiver; ISA-V1-DIFF 2.R): a DATA change that
+        CLOCK's fall follows within TIME is a window edge: classified as a data change for every other
+        rule; a fall is reported as "tHD;STA|tHD;DAT", a rise is CAN'T TELL. Defines:
+          RX_W     the flag W window for CLOCK's fall after a DATA event: a DATA edge the pads see
+                   while CLOCK is high is data (not START / STOP) if CLOCK's fall started less than
+                   TIME after it, i.e. possibly if the pads report that fall within
+                   ceil(TIME + p_fall,hi - p_lo + skew) + 1 cycles (p: pad offsets from the first spec
+                   crossing; +1: the report uncertainty);
+          RX_WAIT  max(RX_W, BUS_W): how long a program holds a snapshot before testing W.
+        Refuses a bus on which a DATA edge that the pads see AFTER CLOCK's fall (or within the 2-cycle
+        report uncertainty of it) could have started TIME or more before that fall: such an edge would
+        be a START / STOP by the definition, and the referee reads it as data. That needs
+        p_DATA,hi - p_CLOCKfall,lo + skew + 2 cycles < TIME."""
+        parts = [a.strip() for a in rest.split(",")]
+        if len(parts) != 3 or parts[0] not in self.lines or parts[1] not in self.lines or parts[0] == parts[1]:
+            raise AsmError(".rx DATA, CLOCK, TIME: two different declared .line names and a time")
+        data, clk = self.lines[parts[0]], self.lines[parts[1]]
+        h = self.cycles(parts[2])
+        sk = self.bus["skew"]
+        offs = [self.edge_offsets(ln, d, "first") for ln in self.lines.values() for d in ("rise", "fall")]
+        lo_min = min(lo for lo, _ in offs)
+        c_lo, c_hi = self.edge_offsets(clk, "fall", "first")
+        d_hi = max(self.edge_offsets(data, d, "first")[1] for d in ("rise", "fall"))
+        lead = d_hi - c_lo + sk + 2
+        if lead >= h:
+            raise AsmError(f".rx {parts[0]}, {parts[1]}: a {parts[0]} edge seen after {parts[1]}'s fall may have started "
+                           f"{float(lead):.2f} cycles before it, not less than the {float(h):.2f}-cycle receiver rule: "
+                           "this bus is too slow for the referee to read data changes by the rule. Refused")
+        x = h + c_hi - lo_min + sk
+        self.names["RX_W"] = Fraction(-((-x.numerator) // x.denominator) + 1)
+        if self.names["RX_W"] > 63:
+            raise AsmError(f".rx: window {self.names['RX_W']} cycles exceeds TWIN's 63")
+        self.names["RX_WAIT"] = max(self.names["RX_W"], self.names["BUS_W"])
+        self.notes.append(f".rx {parts[0]}, {parts[1]}: {float(h):.2f} cycles; RX_W {self.names['RX_W']}, "
+                          f"largest lead of a {parts[0]} edge seen after the fall {float(lead):.2f} cycles")
+
+    @staticmethod
+    def _keyvals(rest, keys, optional=frozenset()):
+        kv = {}
+        for p in rest.split(","):
+            w = p.split(None, 1)
+            if len(w) != 2 or w[0] not in keys | optional or w[0] in kv:
+                raise AsmError(f"expected {', '.join(sorted(keys))} once each (optional: {', '.join(sorted(optional)) or '-'}), got {p.strip()!r}")
+            kv[w[0]] = w[1].strip()
+        if set(kv) - set(optional) != keys:
+            raise AsmError(f"missing {', '.join(sorted(keys - set(kv)))}")
+        return kv
+
+    def edge_offsets(self, line, d, lvl):
+        """(lo, hi) in cycles: where the PAD crossing of this line's d-edge can lie relative to the
+        crossing of the spec level lvl ("first" or "last": rise 30% / 70%, fall 70% / 30%), before
+        skew. The pad switches at some level in [vil, vih] (.bus). Edge shape (assumption (a1)):
+        monotonic, and with level-to-time map that of an RC edge ("rc" lines) or, for "scope" lines,
+        either linear or RC (the union of both is taken), scaled so that its 30%-70% time is the
+        declared T. With vil = 0.3 and vih = 0.7 this is the old [0, T] / [-T, 0]."""
+        T = float(line[d])
+        tau = T / math.log(7 / 3)
+        vil, vih = float(self.bus["vil"]), float(self.bus["vih"])
+        rise = d == "rise"
+        spec = (0.3 if lvl == "first" else 0.7) if rise else (0.7 if lvl == "first" else 0.3)
+
+        def t(v, kind):  # crossing time of level v, up to a constant
+            if kind == "lin":
+                return T * ((v - 0.3) if rise else (0.7 - v)) / 0.4
+            return -tau * math.log(1 - v) if rise else -tau * math.log(v)
+
+        # The declared T is the SLOWEST the edge can be: a real edge may be faster (any 30%-70% time in
+        # [0, T]), and every offset scales with it (linearly, for both shapes), so the range must
+        # include 0 as well (with vil < 0.3 < 0.7 < vih it did anyway; with a threshold range
+        # strictly between the spec levels it does not: found by the guard brute force, 18 Nov).
+        lo = hi = 0.0
+        for kind in line["model"][d]:
+            a, b = t(vil, kind) - t(spec, kind), t(vih, kind) - t(spec, kind)
+            lo, hi = min(lo, a, b), max(hi, a, b)
+        # widen by a hair so the float log never rounds a bound the unsafe way
+        return Fraction(lo - 1e-9).limit_denominator(10**9) - Fraction(1, 10**8), \
+            Fraction(hi + 1e-9).limit_denominator(10**9) + Fraction(1, 10**8)
+
+    def _windows(self):
+        """Flag W windows (TWIN), whole cycles: NAME_RISE_W / NAME_FALL_W / NAME_W and BUS_W. A pad
+        pair "a then b" (different lines) can truly be "b then a" (at their first spec crossings,
+        which the protocol orders by) only if the pad gap is below p_b,hi - p_a,lo + skew, where p is
+        an edge's pad offset from its first spec crossing. So b's window is that bound with the
+        smallest p_a,lo over every declared edge, rounded up, + 1 for the report uncertainty (the
+        reported gap exceeds the pad gap by less than 2 cycles; TWIN is compared with <=)."""
+        sk = self.bus["skew"]
+        offs = {(n, d): self.edge_offsets(ln, d, "first") for n, ln in self.lines.items() for d in ("rise", "fall")}
+        lo_min = min(lo for lo, _ in offs.values())
+        for n in self.lines:
+            ws = {}
+            for d, key in (("rise", "RISE_W"), ("fall", "FALL_W")):
+                x = offs[(n, d)][1] - lo_min + sk
+                ws[key] = Fraction(-((-x.numerator) // x.denominator) + 1)
+                self.names[f"{n}_{key}"] = ws[key]
+            self.names[f"{n}_W"] = max(ws.values())
+        # BUS_W: the largest window: once it has passed since a trigger, that trigger's W is final
+        self.names["BUS_W"] = max(self.names[f"{n}_W"] for n in self.lines)
+        # v1 (F): BUS_SHORT: the largest short-level threshold: a JUDGE issued more than BUS_SHORT
+        # cycles after its newest edge is not tainted by "the level so far" of that edge; BUS_HOLD:
+        # how long a handler holds an event before judging, so that both W and the taint are final
+        self.names["BUS_SHORT"] = Fraction(max(ln["short"] for ln in self.lines.values()))
+        self.names["BUS_HOLD"] = max(self.names["BUS_W"], self.names["BUS_SHORT"])
+
+    def end_range(self, spec):
+        """'LINE rise|fall|any LEVEL' -> (e_min, e_max) in cycles: where the pad crossing can lie
+        relative to the spec-level crossing of that end (pad time - spec time), before skew; see
+        edge_offsets for the threshold range and edge-shape assumption."""
+        if spec.strip() == "NOW":  # v1 (T): the moment of `tnow`: no pad, no spec level (offset 0; the
+            return Fraction(0), Fraction(0)  # start's pad-path delay only lengthens the true interval)
+        w = spec.split()
+        if len(w) != 3 or w[0] not in self.lines or w[1] not in ("rise", "fall", "any") or \
+                w[2] not in ("first", "last", "30", "70", "any"):
+            raise AsmError(f"interval end {spec!r}: expected LINE rise|fall|any first|last|30|70|any")
+        line, lo, hi = self.lines[w[0]], None, None
+        for d in (("rise", "fall") if w[1] == "any" else (w[1],)):
+            lvl = w[2]
+            if lvl in ("30", "70"):  # rise crosses 30% first, 70% last; a fall the other way round
+                lvl = "first" if (lvl == "30") == (d == "rise") else "last"
+            for lv in (("first", "last") if lvl == "any" else (lvl,)):
+                a, b = self.edge_offsets(line, d, lv)
+                lo, hi = (a if lo is None else min(lo, a)), (b if hi is None else max(hi, b))
+        return lo, hi
+
+    def derive_guard(self, n, start, end):
+        """n: the bound in 1/16 cycle. -> (g_minus, g_plus) in 1/16 cycle (see ISA-V1-DIFF 2.D):
+        D = pad interval - spec interval in real time = e_end - e_start + skew difference, so
+        D_max = e_end.max - e_start.min + skew, D_min = e_end.min - e_start.max - skew; the chip
+        counts (1 + eps) x real time, |eps| <= ppm. Then
+          g_plus  = max(0, D_max + ppm x |N + D_max|),   g_minus = max(0, -D_min + ppm x |N + D_min|)."""
+        if self.bus is None:
+            raise AsmError(".bound with interval ends needs .bus and .line")
+        s_lo, s_hi = self.end_range(start)
+        e_lo, e_hi = self.end_range(end)
+        sk, ppm, N = self.bus["skew"], self.bus["ppm"], n / FRAC
+        d_max, d_min = e_hi - s_lo + sk, e_lo - s_hi - sk
+        g_plus = max(Fraction(0), d_max + ppm * abs(N + d_max))
+        g_minus = max(Fraction(0), -d_min + ppm * abs(N + d_min))
+        return g_minus * FRAC, g_plus * FRAC
+
+    SHORT_LEVEL = 5  # ISA v1 (F): the default short-level threshold of a channel with no `.tshort` (17 Nov's value)
+
+    def list_unjudgeable(self):
+        """Owner's item 6 (18 Nov): per declared bus, the bounds that cannot be judged at all. For a
+        min bound N > 0 declared with its two ends, a VIOLATION needs m + 2 <= n_lo (u = 2 cycles), so
+        the largest violating measurement is m_v = floor((n_lo - 32) / 16) cycles. The bound cannot
+        be judged on this bus if
+          - its ends are on DIFFERENT lines and m_v < 2 (two edges 0-1 cycles apart are too close to
+            order: flagged), or every violating interval (2 <= m <= m_v) has its end edge within that
+            edge's close-edge window (NAME_RISE_W / NAME_FALL_W; for `any`, the smaller of the two):
+            flag W, so a program that tests W skips it;
+          - its ends are on the SAME line (one level, or a run of levels, of one line) and m_v <= 5:
+            every violation is a level of 5 cycles or less, which the short-level taint (F) flags.
+        Listed as notes ("cannot be judged by this program on this bus: ...": a property of the
+        program (how it tests W and the taint) on the declared bus, finding 8 of the fifth review) and
+        in self.unjudgeable. Max bounds and
+        bounds of 0 ns or less (order tests, a negative-hold rule) are not listed: their violations
+        are not bounded by the guard."""
+        self.unjudgeable = []
+        for idx in sorted(self.bound_ends):
+            kind, n, start, end = self.bound_ends[idx]
+            if kind != "min" or n <= 0:
+                continue
+            n_lo = self.bounds[idx][0]
+            n_lo -= (1 << 20) if n_lo & 0x80000 else 0
+            m_v = (n_lo - 32) // 16
+            s_line, e_line = start.split()[0], end.split()[0]
+            if e_line == "NOW":  # v1 (T): judged one-sided at a timeout, not by an edge pair
+                continue
+            why = None
+            if s_line == e_line:
+                short = self.short[self.lines[s_line]["ch"]]
+                if m_v <= short:
+                    why = (f"a VIOLATION needs m <= {m_v} cycles: a level of {short} cycles or less, "
+                           f"which the short-level taint flags ({s_line}_SHORT)")
+            else:
+                e_dirs = ("rise", "fall") if end.split()[1] == "any" else (end.split()[1],)
+                win = min(int(self.names[f"{e_line}_{d.upper()}_W"]) for d in e_dirs)
+                if m_v < 2:
+                    why = f"no VIOLATION possible (it needs m <= {m_v} cycles: within the 2-cycle order uncertainty)"
+                elif m_v <= win:
+                    why = (f"every VIOLATION (m <= {m_v} cycles) has its end edge ({end}) within that edge's "
+                           f"close-edge window ({win} cycles): flag W")
+            if why:
+                note = f"bound {idx} ({start} -> {end}): cannot be judged by this program on this bus: {why}"
+                self.unjudgeable.append(note)
+                self.notes.append(note)
+
     def size(self, mnemonic, args):
         if mnemonic == "waitd" and args:
             try:
@@ -241,8 +606,14 @@ class Assembler:
     # -- pass 2: encoding ---------------------------------------------------
 
     def encode(self, mnemonic, args):
+        if mnemonic == "tnow":  # v1 (T): `tnow X|Y` = TSGET with e = 3 (NOW); no opcode of its own
+            if len(args) != 1 or args[0] not in T.ENUMS["r"]:
+                raise AsmError("tnow X | Y")
+            return [encode_word("tsget", {"r": T.ENUMS["r"][args[0]], "ch": 0, "e": T.ENUMS["e"]["any"]})]
         if mnemonic in T.ALIASES:
             return self.encode("br", [T.ALIASES[mnemonic]] + args)
+        if mnemonic in ("twin", "tshort"):  # review 9: image configuration since 27 Nov
+            raise AsmError(f"{mnemonic} is image configuration since review 9: write `.{mnemonic} ...` (a directive)")
         if mnemonic not in T.INSTR:
             raise AsmError(f"unknown instruction {mnemonic!r}")
         spec = T.INSTR[mnemonic]
@@ -282,7 +653,7 @@ class Assembler:
             else:
                 values["t"] = cyc
         if mnemonic in ("trig", "trigq") and values.get("e") == T.ENUMS["e"]["last"]:
-            raise AsmError("trig needs rise, fall or any")
+            raise AsmError(f"{mnemonic} needs rise, fall or any")
         if mnemonic in ("trig", "trigq") and not re.fullmatch(r"\s*CH[0-3](\s*\|\s*CH[0-3])*\s*", args[0]):
             # v0.3 wrote a channel NUMBER here (trig 1, rise = channel 1); v1 takes a MASK. Only the
             # names CH0..CH3 joined by | are accepted, so an old source (or `.equ SCL 1`) cannot
@@ -291,7 +662,7 @@ class Assembler:
         if mnemonic in ("trig", "trigq") and not values.get("tm"):
             raise AsmError("trig needs a non-empty channel mask (CH0 | CH1 ...)")
         if mnemonic == "tsget" and values.get("e") == T.ENUMS["e"]["any"]:
-            raise AsmError("tsget needs rise, fall or last")
+            raise AsmError("tsget needs rise, fall or last (NOW: `tnow X|Y`)")
         if mnemonic == "shi" and values.get("sm") == T.ENUMS["sm"]["crc"]:
             raise AsmError("shi has no crc mode")
         return [encode_word(mnemonic, values)]
@@ -309,13 +680,20 @@ class Assembler:
 
     # -- image --------------------------------------------------------------
 
-    def image(self, words):
-        prog = list(words) + [HALT_WORD] * (PROGRAM_WORDS - len(words))
+    def image(self, words, size=None):
+        """v1 image format 4 for an engine of `size` words (default: the assembler's size)."""
+        size = size or self.engine_words
+        if len(words) > size:
+            raise AsmError(f"program is {len(words)} words; the engine holds {size}")
+        prog = list(words) + [HALT_WORD] * (size - len(words))
         bw = []
         for n_lo, width, is_max in self.bounds:  # v1 (D): {n_lo[19:4]}; {n_lo[3:0], 0, is_max, width[9:0]}
             bw += [(n_lo >> 4) & 0xFFFF, ((n_lo & 0xF) << 12) | (is_max << 10) | width]
-        img = prog + bw + [claimed_pins(words)]
-        assert len(img) == IMAGE_WORDS
+        # v1 (review 9): the configuration words, after the claimed-pin mask
+        cfg = [(self.twin[ch][1] << 6) | self.twin[ch][0] for ch in range(4)]
+        cfg += [(self.short[1] << 6) | self.short[0], (self.short[3] << 6) | self.short[2]]
+        img = prog + bw + [claimed_pins(words)] + cfg
+        assert len(img) == image_words(size)
         return img
 
 
@@ -367,11 +745,12 @@ def crc16(words):
     return crc16_bytes(b"".join(bytes([(w >> 8) & 0xFF, w & 0xFF]) for w in words))
 
 
-def global_image(pins=None, mux=None, engines=1):
-    """pins: {pin: (owner 0/1/2, mode 0 input/1 push-pull/2 open-drain)}; mux: 4 sources."""
+def global_image(pins=None, mux=None, engines=1, g=0):
+    """pins: {pin: (owner 0/1/2 (3: the v1 non-PASS pulse), mode 0 input/1 push-pull/2 open-drain)};
+    mux: 4 sources; g: v1 (G) word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]}."""
     pins = pins or {}
     mux = mux or [0, 0, 0, 0]
-    w = [0x5246, (4 << 8) | engines, 0, 0, 0, 0, 0, 0]  # v1: format 4 (the bound words changed meaning)
+    w = [0x5246, (5 << 8) | engines, 0, 0, 0, 0, 0, g & 0xFFFF]  # v1: format 5 (review 9: + TWIN / SHORT words)
     for p, (owner, mode) in pins.items():
         nib = (owner << 2) | mode
         w[2 + p // 4] |= nib << (4 * (p % 4))
@@ -385,8 +764,9 @@ def main(argv=None):
     ap.add_argument("source")
     ap.add_argument("--clock-hz", type=float)
     ap.add_argument("--image", action="store_true", help="print the engine image and its CRC")
+    ap.add_argument("--words", type=int, default=PROGRAM_WORDS, choices=ENGINE_SIZES, help="the engine's program size")
     args = ap.parse_args(argv)
-    asm = Assembler(args.clock_hz)
+    asm = Assembler(args.clock_hz, args.words)
     try:
         words = asm.assemble(Path(args.source).read_text())
     except AsmError as e:
@@ -398,7 +778,7 @@ def main(argv=None):
         print(f"crc {crc16(out):04x}")
     for n in asm.notes:
         print(f"; {n}", file=sys.stderr)
-    print(f"; {len(words)} of {PROGRAM_WORDS} words", file=sys.stderr)
+    print(f"; {len(words)} of {asm.engine_words} words", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -7,16 +7,19 @@
 ; v1 candidates used:
 ;   E1  trig CH0|CH1, any      one snapshot per bus event (any edge of SDA or SCL)
 ;   E2  tsts                   which edge triggered; SCL's level at an SDA edge (START / STOP / data)
-;   B   second loop counter    two one-shot state flags (no ALU, no memory): RC0 = "a START is
-;                              waiting for its first SCL fall", RC1 = "the bus is idle (after STOP)"
+;   (state)                    one loop counter with three values (no ALU, no memory): RC0 = 0
+;                              nothing, 1 = "a START is waiting for its first SCL fall", 2 = "the
+;                              bus is idle (after a STOP)"; read with two `loop`s (each decrements;
+;                              the program writes back what it read). Until 18 Nov it used RC0 and
+;                              RC1 (candidate B, dropped)
 ;   D   guard band             the bounds below take a guard per rule (none here: g = 0)
 ;   P   poison, resync, desync the program keeps two bits of state across bus events. If the chip
 ;                              loses an event (it arrived while the previous one was being
 ;                              handled), that state may be wrong. The hardware then answers
 ;                              CAN'T TELL to every JUDGE until the program says `resync`. The
 ;                              program says it where its state is known whatever came before:
-;                              after it has handled a START (RC0 = 1, RC1 = 0) and after a STOP
-;                              (RC0 = 0, RC1 = 1). It says `desync` at power-up (it may be starting
+;                              after it has handled a START (RC0 = 1) and after a STOP (RC0 = 2).
+;                              It says `desync` at power-up (it may be starting
 ;                              in the middle of a transfer) and when it cannot classify an event.
 ;
 ; Every interval is "X = earlier edge, Y = the edge that just happened"; JUDGE computes Y - X.
@@ -70,13 +73,16 @@ wait:   tmon 1023, x16       ; 273 us without an event: wait again
 
 scl_fall:
         tsget Y, 1, fall
-        loop hd_sta          ; RC0 = 1: this is the first SCL fall after a START
-        tsget X, 1, rise
+        loop f1              ; RC0 != 0: 1 (a START waits) or 2 (idle)
+f_high: tsget X, 1, rise
         judge 4              ; tHIGH
         jmp  next
-hd_sta: tsget X, 0, fall
+f1:     loop f2              ; RC0 was 2: idle (now 0)
+        tsget X, 0, fall     ; RC0 was 1: this is the first SCL fall after a START (now 0)
         judge 5              ; tHD;STA
         jmp  next
+f2:     ldrc 2               ; still idle
+        jmp  f_high
 
 scl_rise:
         tsget Y, 1, rise
@@ -91,21 +97,22 @@ start_stop:
         jc   stop
 ; START
         tsget Y, 0, fall
-        ldrc 1               ; RC0 <- 1: the next SCL fall ends tHD;STA
-        loop t_buf, rc1      ; RC1 = 1: the bus was idle
-        tsget X, 1, rise
+        loop s1              ; RC0 != 0: 1 or 2
+s_sta:  tsget X, 1, rise
         judge 6              ; tSU;STA (a repeated START)
-        jmp  sync
+        jmp  s_end
+s1:     loop t_buf           ; RC0 was 2: the bus was idle
+        jmp  s_sta           ; RC0 was 1 (a START with no SCL fall since): a repeated START
 t_buf:  tsget X, 0, rise
         judge 8              ; tBUF
-sync:   resync               ; after a START: RC0 = 1, RC1 = 0, whatever happened before
+s_end:  ldrc 1               ; RC0 <- 1: the next SCL fall ends tHD;STA
+sync:   resync               ; after a START: RC0 = 1, whatever happened before
         jmp  next
 
 stop:   tsget X, 1, rise
         tsget Y, 0, rise
         judge 7              ; tSU;STO
-        ldrc 1, rc1          ; RC1 <- 1: idle
-        ldrc 0               ; RC0 <- 0: no START is waiting
+        ldrc 2               ; RC0 <- 2: idle, no START is waiting
         jmp  sync            ; after a STOP the state is known too
 
 lost:   desync               ; the program has lost track: CAN'T TELL until the next START or STOP

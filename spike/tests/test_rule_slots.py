@@ -3,9 +3,9 @@
 firmware referee (tests/test_ref_i2c.py), on the same traffic.
 
 Rules compared. The slots judge eight of the oracle's rules: tSU;DAT (0), tHD;DAT (1), tLOW (3),
-tHIGH (4), tHD;STA (5), tSU;STA (6), tSU;STO (7), tBUF (8). The P + K firmware judges the same
-minus tHD;DAT, so every comparison with it uses the P + K rule set; the figure with tHD;DAT is
-printed beside it. (tVD;DAT, rule 2, is in neither: it needs to know what comes next.)
+tHIGH (4), tHD;STA (5), tSU;STA (6), tSU;STO (7), tBUF (8). Since candidate J (17 Nov) the P + K
+firmware judges the same eight (tHD;DAT at the next SCL rise), so PK_RULES == SLOT_RULES; the
+"slots + tHD;DAT" column is kept for continuity with the 14 Nov tables. (tVD;DAT, rule 2, is in neither: it needs to know what comes next.)
 """
 
 import random
@@ -24,7 +24,7 @@ import test_ref_i2c as T  # noqa: E402
 from test_ref_i2c import check, oracle, i2c_wave, pct, MIXES, GATE_CYCLES, MIN_LEVEL, RULES  # noqa: E402
 
 SLOT_RULES = {0, 1, 3, 4, 5, 6, 7, 8}
-PK_RULES = T.VARIANTS[T.PK]                      # the firmware's rule set: SLOT_RULES minus tHD;DAT
+PK_RULES = T.VARIANTS[T.PK]                      # the firmware's rule set (with J: the same as SLOT_RULES)
 LEGAL_HOLDS = [(300, 800), (100, 200), (0, 0), (0, 33), (0, 800)]
 N_SEEDS = 100
 GATE = 0.05                                      # the gate: under 5% of violating intervals unjudged
@@ -38,7 +38,7 @@ def run(sda, scl, slots=None, stale_old=R.STALE_OLD):
     """-> (RuleSlots, Result on SLOT_RULES, Result on PK_RULES, oracle events). check() raises on
     any verdict about the wrong pair of edges or with the wrong value."""
     a, rs = R.run_slots(sda, scl, slots, stale_old)
-    exp = oracle(sda, scl)
+    exp = oracle(sda, scl, rx=0)  # the slots implement the strict reading (measured, not chosen)
     return rs, check(a, exp, rs.verdicts, SLOT_RULES), check(a, exp, rs.verdicts, PK_RULES), exp
 
 
@@ -171,7 +171,12 @@ def test_comparison_with_firmware_snapshot_queue(capsys):
             print(f"  {name:62} {cell(row['d1']):>20} {cell(row['d2']):>18} {cell(row['d4']):>16} "
                   f"{cell(row['slots']):>16} {cell(row['slots+1']):>16}  {row['limit'][0]}")
     assert tot["slots"][1] <= tot["d4"][1] + GATE * tot["slots"][0]
-    assert tot["slots"][0] == tot["d1"][0], "the same traffic and rules: the same violating intervals"
+    # The slots implement the strict reading (rx = 0), the firmware the receiver rule (option A, a
+    # definition since 18 Nov): on the same traffic option A reads some START / STOP as data changes
+    # with a negative hold (a tHD;DAT event, no min-bound violation of >= 5 cycles), so the firmware's
+    # set of violating intervals is the smaller one. Across the firmware's depths it is the same.
+    assert tot["d1"][0] == tot["d2"][0] == tot["d4"][0], "the same traffic and rules: the same violating intervals"
+    assert tot["slots"][0] >= tot["d1"][0]
 
 
 def test_area_arithmetic(capsys):
