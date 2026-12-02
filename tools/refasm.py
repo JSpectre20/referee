@@ -18,21 +18,26 @@ Source syntax, one instruction per line, `;` or `#` starts a comment:
 `waitd` longer than 2047 cycles is split into consecutive WAITDs (exact: each
 one adds to the deadline); the assembler reports how many words that costs.
 
-Two engines (isa.yaml `engines`, docs/isa-timing.md 0b, diffs 17-19): engine 0, the
-Referee (64 program words + 16 bounds), and engine 1, the Player (96 program words, no
-bounds table, no referee hardware). Both images are 97 words. On the Player, `.bound` is
-an error, the referee instructions assemble (they have defined, inert effects) but are
-reported, and words 64..95 can only be reached by falling through from word 63: a
-jump / branch / loop target must be below 64 until ISA v1 widens the address field.
+Two engines (isa.yaml `engines`, docs/isa-timing.md 0b, diffs 17-19 and 24): engine 0,
+the Referee (112 program words by default + 16 bounds), and engine 1, the Player (96 by
+default, no bounds table, no referee hardware). The sizes are chip parameters; the
+environment variables REFEREE_WORDS / PLAYER_WORDS select a hardening variant's
+(docs/fallback.md). Both images have ISA v1's format 5: program, 16 x 2 bound words, the
+claimed-pin mask, 6 configuration words (TWIN, SHORT: 0 until ISA v1's W and F), P + 39
+words in all; the Player's bound and configuration words are 0. On the Player, `.bound`
+is an error, the referee instructions assemble (they have defined, inert effects) but are
+reported. Words 64.. can only be reached by falling through from word 63: a jump /
+branch / loop target must be below 64 until ISA v1 widens the address field.
 
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
-    python3 tools/refasm.py prog.s --image                    the 97-word engine image + CRC
+    python3 tools/refasm.py prog.s --image                    the engine image (P + 39 words) + CRC
     python3 tools/refasm.py prog.s --image --engine 1         ... for the Player
 """
 
 import argparse
 import ast
 import operator
+import os
 import re
 import sys
 from fractions import Fraction
@@ -43,17 +48,34 @@ import isa_tables as T  # noqa: E402
 
 ENGINES = T.ENGINES  # [referee, player], in engine-number order (generated from isa.yaml)
 REFEREE, PLAYER = 0, 1
-PROGRAM_WORDS = ENGINES[REFEREE]["program_words"]  # 64: the Referee's program
 BOUNDS = ENGINES[REFEREE]["bounds"]  # 16
+CFG_WORDS = 6  # ISA v1 image configuration: TWIN (4 words), SHORT (2 words)
+SIZE_ENV = ("REFEREE_WORDS", "PLAYER_WORDS")  # a hardening variant's sizes (docs/fallback.md)
+
+
+def program_words(e):
+    """Engine e's program size: isa.yaml's default, or the variant's from the environment
+    (REFEREE_WORDS / PLAYER_WORDS, the same values as src/project.v's parameters)."""
+    w = int(os.environ.get(SIZE_ENV[e]) or ENGINES[e]["program_words"])
+    if w % 16 or not 64 <= w <= 128:
+        raise ValueError(f"{SIZE_ENV[e]} = {w}: a multiple of 16, 64..128")
+    return w
+
+
+def stats_minmax():
+    """1 if the Referee's stats keep min / max (src/project.v STATS_MINMAX; env STATS_MINMAX)."""
+    return int(os.environ.get("STATS_MINMAX") or 1)
 
 
 def image_words(e):
-    """Engine e's image: program + 2 words per bound + the claimed-pin mask."""
-    return ENGINES[e]["program_words"] + 2 * ENGINES[e]["bounds"] + 1
+    """Engine e's image, format 5: program + 16 bounds x 2 words + the claimed-pin mask + the
+    6 configuration words (151 for the 112-word Referee, 135 for the 96-word Player)."""
+    return program_words(e) + 2 * BOUNDS + 1 + CFG_WORDS
 
 
-IMAGE_WORDS = image_words(REFEREE)  # 97
-assert all(image_words(e) == IMAGE_WORDS for e in range(len(ENGINES))), "both images are 97 words"
+def claims_addr(e):
+    """Address of the claimed-pin mask in engine e's image."""
+    return program_words(e) + 2 * BOUNDS
 ADDR_REACH = 64  # the 6-bit address field `a`: jump targets 0..63 (ISA v1: 7 bits)
 REFEREE_ONLY = ("trig", "rel", "tsget", "judge", "waits")
 GLOBAL_WORDS = 8
@@ -111,7 +133,7 @@ class Assembler:
     def __init__(self, clock_hz=None, engine=REFEREE):
         self.clock = Fraction(str(clock_hz)) if clock_hz else None
         self.engine = engine
-        self.words_max = ENGINES[engine]["program_words"]
+        self.words_max = program_words(engine)
         self.has_bounds = ENGINES[engine]["bounds"] > 0
         self.names = {}
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, inexact, is_max); Referee only
@@ -301,14 +323,15 @@ class Assembler:
     # -- image --------------------------------------------------------------
 
     def image(self, words):
-        """Referee: program (64) + bounds (32) + claimed pins; Player: program (96) + claimed pins.
-        Unused program words are HALT."""
+        """Image format 5: program (unused words are HALT), 16 bounds x 2 words (the Player's
+        are 0), the claimed-pin mask, 6 configuration words (0 until ISA v1's W and F)."""
         prog = list(words) + [HALT_WORD] * (self.words_max - len(words))
-        bw = []
+        bw = [0] * (2 * BOUNDS)
         if self.has_bounds:
+            bw = []
             for n_lo, inexact, is_max in self.bounds:
                 bw += [(n_lo >> 4) & 0xFFFF, ((n_lo & 0xF) << 12) | (inexact << 11) | (is_max << 10)]
-        img = prog + bw + [claimed_pins(words)]
+        img = prog + bw + [claimed_pins(words)] + [0] * CFG_WORDS
         assert len(img) == image_words(self.engine)
         return img
 
@@ -366,7 +389,7 @@ def global_image(pins=None, mux=None, engines=2):
     2 open-drain)}; mux: 4 sources (0 = ui_in[4 + ch], 1..8 = uio_in[0..7])."""
     pins = pins or {}
     mux = mux or [0, 0, 0, 0]
-    w = [0x5246, (3 << 8) | engines, 0, 0, 0, 0, 0, 0]
+    w = [0x5246, (5 << 8) | engines, 0, 0, 0, 0, 0, 0]  # format 5 (ISA v1 section 5)
     for p, (owner, mode) in pins.items():
         nib = (owner << 2) | mode
         w[2 + p // 4] |= nib << (4 * (p % 4))

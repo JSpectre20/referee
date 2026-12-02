@@ -58,8 +58,14 @@ CLOCK_HZ = _clock_hz()
 BAUD = 115200
 POWER_UP_DIV = round(CLOCK_HZ / BAUD)  # the chip's power-up bit period (src/project.v CLKS_PER_BIT)
 FAST_DIV = 20  # clock / 20: 3 Mbaud at 60 MHz
-ENGINE_WORDS = refasm.IMAGE_WORDS  # 97, for both engines
 REFEREE, PLAYER = refasm.REFEREE, refasm.PLAYER  # engine numbers e
+ENGINE_CRC = 0xFF  # 'r' engine address of the CRC its last RUN check computed (0x80 until format 5)
+GLOBAL_CRC = 0x80  # 'r' global address 0x80 + e: the global CRC engine e's last check computed
+
+
+def engine_words(e):
+    """Engine e's image words (format 5: P + 39; 151 / 135 at the default sizes)."""
+    return refasm.image_words(e)
 GLOBAL_WORDS = refasm.GLOBAL_WORDS  # 8
 VERDICT = {0: "INDETERMINATE", 1: "PASS", 2: "VIOLATION", 3: "?"}
 
@@ -86,12 +92,17 @@ def pkt_write_global(addr, word):
 
 
 def pkt_write_engine(addr, word, e=0):
-    return _p(0x57, (e << 7) | addr, word >> 8, word)
+    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the 8-bit address
+    (image format 5: docs/isa-timing.md 0b, diff 24)."""
+    if e not in (REFEREE, PLAYER):
+        raise HostError(f"no engine {e}")
+    return _p(0x77 if e else 0x57, addr, word >> 8, word)
 
 
 def pkt_read(sel, addr, part):
-    """sel 0 global / 1 + e engine e; addr 0x80 = the CRC that engine's last RUN check
-    computed (global: 0x80 + e, as computed by engine e); part 0 low / 1 high byte."""
+    """sel 0 global / 1 + e engine e; engine addr ENGINE_CRC (0xFF) = the CRC that engine's
+    last RUN check computed (global: GLOBAL_CRC + e, as computed by engine e); part 0 low /
+    1 high byte."""
     return _p(0x72, sel, addr, part)
 
 
@@ -219,8 +230,8 @@ def _check_sizes(glob, imgs):
     if glob is not None and len(glob) != GLOBAL_WORDS:
         raise HostError(f"global image is {len(glob)} words, expected {GLOBAL_WORDS}")
     for e, img in imgs.items():
-        if len(img) != ENGINE_WORDS:
-            raise HostError(f"engine {e} image is {len(img)} words, expected {ENGINE_WORDS}")
+        if len(img) != engine_words(e):
+            raise HostError(f"engine {e} image is {len(img)} words, expected {engine_words(e)}")
 
 
 def load_system_packets(glob, imgs):

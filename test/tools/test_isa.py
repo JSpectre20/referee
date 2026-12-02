@@ -99,7 +99,9 @@ def test_crc16_ccitt_false_vector():
 
 def test_claimed_pins_mask():
     a, w = asm("set 0, 1\nsho 9\nset 3, 0")
-    assert a.image(w)[-1] == (1 << 0) | (1 << 9) | (1 << 3)
+    img = a.image(w)
+    assert img[refasm.claims_addr(0)] == (1 << 0) | (1 << 9) | (1 << 3)
+    assert img[-6:] == [0] * 6, "the configuration words (ISA v1 W / F) are 0 until v1 uses them"
 
 
 def test_firmware_examples_assemble():
@@ -155,7 +157,7 @@ def test_model_refuses_bad_crc_and_unowned_pins():
     md = Model()
     md.set_crc(0, 1)
     md.run()
-    for _ in range(120):
+    for _ in range(8 + refasm.image_words(0) + 5):  # the whole RUN check
         md.step(0, 0)
     assert md.ref.state == "halted" and md.ref.crc_fail
     a = refasm.Assembler(60e6)
@@ -167,7 +169,7 @@ def test_model_refuses_bad_crc_and_unowned_pins():
     md.set_crc(0, refasm.crc16(g))
     md.set_crc(1, refasm.crc16(img))
     md.run()
-    for _ in range(120):
+    for _ in range(8 + refasm.image_words(0) + 5):  # the whole RUN check
         md.step(0, 0)
     assert md.ref.state == "halted" and md.ref.crc_fail
 
@@ -240,33 +242,44 @@ def test_model_spi_sck_half_periods_exact(cpha, cpol, half, cycles):
 
 
 def test_player_image_layout_and_limits():
-    """The Player's image is 96 program words + the claimed-pin mask (97, like the
-    Referee's), no bounds; targets stay below 64 (words 64..95 by fall-through only)."""
+    """Image format 5 for both engines (docs/isa-timing.md 0b, diff 24): P program words, 16 x 2
+    bound words (the Player's 0), the claimed-pin mask at P + 32, 6 configuration words (0);
+    P + 39 words. Targets stay below 64 (words 64.. by fall-through only)."""
+    pw = refasm.program_words(refasm.PLAYER)
     a = refasm.Assembler(60e6, refasm.PLAYER)
-    src = "set 2, 1\n" + "nop\n" * 62 + "x: set 5, 0\n" + "nop\n" * 31 + "jmp 0\n"
+    src = "set 2, 1\n" + "nop\n" * 62 + "x: set 5, 0\n" + "nop\n" * (pw - 65) + "jmp 0\n"
     words = a.assemble(src)
-    assert len(words) == 96
+    assert len(words) == pw
     img = a.image(words)
-    assert len(img) == refasm.IMAGE_WORDS == 97 and img[:96] == words and img[96] == (1 << 2) | (1 << 5)
+    assert len(img) == refasm.image_words(refasm.PLAYER) == pw + 39 and img[:pw] == words
+    assert img[pw:pw + 32] == [0] * 32 and img[pw + 32] == (1 << 2) | (1 << 5) and img[pw + 33:] == [0] * 6
+    assert refasm.claims_addr(refasm.PLAYER) == pw + 32
     short = a.image(a.assemble("nop"))
-    assert short[1:96] == [refasm.HALT_WORD] * 95, "unused Player words are HALT"
+    assert short[1:pw] == [refasm.HALT_WORD] * (pw - 1), "unused Player words are HALT"
+    rw = refasm.program_words(refasm.REFEREE)
+    r = refasm.Assembler(60e6, refasm.REFEREE)
+    rimg = r.image(r.assemble(".bound 15, max, 1us\nset 1, 0"))  # 1 us = 60 cycles = 960/16
+    assert len(rimg) == rw + 39 and rimg[rw + 32] == 1 << 1
+    assert rimg[rw + 30] == 960 >> 4 and rimg[rw + 31] == 1 << 10, "bound 15 = the last two bound words"
     with pytest.raises(refasm.AsmError, match="beyond word 63"):
         refasm.Assembler(None, refasm.PLAYER).assemble("nop\n" * 64 + "x: nop\njmp x")
     with pytest.raises(refasm.AsmError, match="no bounds table"):
         refasm.Assembler(60e6, refasm.PLAYER).assemble(".bound 0, min, 100ns\nnop")
-    with pytest.raises(refasm.AsmError, match="holds 96"):
-        refasm.Assembler(None, refasm.PLAYER).assemble("nop\n" * 97)
-    with pytest.raises(refasm.AsmError, match="holds 64"):
-        refasm.Assembler(None, refasm.REFEREE).assemble("nop\n" * 65)
+    with pytest.raises(refasm.AsmError, match=f"holds {pw}"):
+        refasm.Assembler(None, refasm.PLAYER).assemble("nop\n" * (pw + 1))
+    with pytest.raises(refasm.AsmError, match=f"holds {rw}"):
+        refasm.Assembler(None, refasm.REFEREE).assemble("nop\n" * (rw + 1))
     b = refasm.Assembler(None, refasm.PLAYER)
     b.assemble("trig 0, rise\nwaits\njudge 0")
     assert sum("on the Player" in n for n in b.notes) == 3, "referee instructions are reported"
 
 
 def test_model_player_semantics():
-    """The model's Player: WAITS times out (T = 1) at the same cycle a Referee WAITS with no
-    snapshot would, TSGET writes 0, TRIG / REL / JUDGE do nothing, S stays 0, the pc runs
-    63 -> 64 -> ... -> 95 -> 0, and its RUN does not clear edge_ts `missed`."""
+    """The model's Player: WAITS times out (T = 1) at the same cycle (counted from the
+    start of execution) a Referee WAITS with no snapshot would, TSGET writes 0, TRIG / REL /
+    JUDGE do nothing, S stays 0, the pc runs 63 -> 64 -> ... -> P-1 -> 0 on both engines,
+    and the Player's RUN does not clear edge_ts `missed`. The RUN check takes 8 + P + 39
+    cycles (format 5)."""
     head = "ldsr 0xAB\nldrc 5\ntsget X, 0, rise\ntrig 1, rise\nrel\njudge 0, raw\ntmon 20\nwaits\n"
     traces = []
     for e in (refasm.REFEREE, refasm.PLAYER):
@@ -281,15 +294,20 @@ def test_model_player_semantics():
         md.set_crc(0, refasm.crc16(g))
         md.set_crc(1 + e, refasm.crc16(img))
         md.run(e)
-        en, t = md.eng[e], []
-        for _ in range(400):  # 106 check cycles, then two passes through the program
+        en, t, checking = md.eng[e], [], 0
+        for _ in range(500):  # the check, then two passes through the program
             md.step(0, 0)
-            t.append((en.pc, en.T, en.S, en.X))
+            checking += en.state == "check"
+            if en.state == "running":
+                t.append((en.pc, en.T, en.S, en.X))
+        # the check reads 8 + P + 39 words; the engine runs from the end of the last one
+        assert checking == 8 + refasm.image_words(e) - 1 and len(t) > 2 * a.words_max, (checking, len(t))
         traces.append((md, en, t))
     (mr, r, tr), (mp, p, tp) = traces
     n63 = [x[0] for x in tp].index(63)
     assert [x[:2] for x in tr[:n63 + 1]] == [x[:2] for x in tp[:n63 + 1]], "same timing until the pc passes 63"
     assert p.T == 1 and p.S == 0 and p.X == 0 and not p.fifo_v and mp.ref.stats[0][:3] == [0, 0, 0]
     pcs = [x[0] for x in tp]
-    assert 64 in pcs and 95 in pcs and pcs[pcs.index(95) + 1] == 0, "Player: 63 -> 64 .. 95 -> 0"
-    assert all(x[0] < 64 for x in tr), "Referee: 63 -> 0"
+    for pcs, en in (([x[0] for x in tp], p), ([x[0] for x in tr], r)):
+        last = en.words - 1
+        assert 64 in pcs and last in pcs and pcs[pcs.index(last) + 1] == 0, "63 -> 64 .. P-1 -> 0"

@@ -17,7 +17,7 @@ module engine_formal ();
   (* anyseq *) reg h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear;
   (* anyseq *) reg h_e;  // the engine a host strobe goes to: any, in any cycle
   (* anyseq *) reg [2:0] h_gaddr, h_stats_idx;
-  (* anyseq *) reg [6:0] h_addr, h_raddr;
+  (* anyseq *) reg [7:0] h_addr, h_raddr;
   (* anyseq *) reg [15:0] h_gwdata, h_gcrc, h_wdata, h_crc;
   (* anyseq *) reg [7:0] h_in_data;
   (* anyseq *) reg [1:0] h_stats_slot;

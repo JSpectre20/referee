@@ -50,6 +50,7 @@ as numbers, and keeps the **assumption ledger** (§11).
 | **21. Host actions take effect one cycle after the packet** (18 Nov). The host port decodes, checks and answers a packet in the cycle its 4th byte arrives; its actions (global / engine word writes, expected-CRC writes, RUN, halt, IN push, OUT pop, stats latch and clear) reach engine_sys **one cycle later**, from a pipeline register holding the strobe, its engine, address and data. Reads, and the read-and-clear commands ('Q' status, 'L' LOST), stay in the packet cycle (diff 6 unchanged). A RUN's reply now waits from one cycle after the strobe; RUN-check timing counted from the RUN strobe (diff 7: check in c + 1 .. c + 105, first issue at c + 106) is unchanged | The first two-engine hardening run (44150852691) missed the slow corner by 1.77 ns on 493 paths, all from the host port's command byte: the decode that decides ACK / NAK (which engine, whether it is halted, whether its FIFO is full) and the fan-out of every strobe to about 500 flip-flops in the same cycle. Splitting them costs about 37 flip-flops. Packets are at least 40 cycles apart, so the host cannot tell. The reference model and the lockstep work at the engine_sys boundary, which this does not change |
 | **22. The readback / RUN-check address is registered, with one kept copy per 16-word bank** (18 Nov). The address of the image word that the RUN check and host readback read is a register loaded with the NEXT cycle's address (RUN accepted: the first check word; during the check: the next one; otherwise the host's read address), and each 16-word bank of the program is read through its own kept copy of the low 4 bits, as the fetch port's pc copies. The check's schedule is unchanged (check in c + 1 .. c + 105, first issue at c + 106), and so is the host's read reply: the address is packet byte B, which arrives at least a UART byte time before the packet completes | The second two-engine hardening run (44226517009) missed the slow corner by 0.19 ns on one path: the host read address fanned out through about 4.5 ns of buffers into the 96-word readback mux and on through the CRC update. The 96-word Referee would make it worse. Formal 12b: the copies equal the register, and during the check the register is exactly the word the check means to read |
 | **23. Every NAK's data byte is the command byte** (18 Nov). A NAK reply is always `15 CMD`, for every command and every reason (out-of-range address, engine not halted, empty OUT, full IN, no such engine, a Referee-only command for e = 1, a RUN whose check failed). The DATA of each command in `src/host_port.v` is the data of its ACK. The unknown-command NAK already returned CMD; that rule now covers every NAK | Before, a NAK'd command still returned its normal data byte: a refused `r` (e.g. sel 3, or an address out of range) returned the addressed image word, a refused RUN its op. For a word nothing has written that is stale flip-flop contents in silicon (a refused command leaking storage) and X in simulation: `rejects_bad_commands` run on its own, from a fresh reset, put an X byte on the host TX. The full suite hid it because earlier tests had loaded word 0; the first two-engine gate-level run (hardening 44309280727), where image flip-flops start at X, found it. CMD rather than 0: it keeps the existing unknown-command reply unchanged, costs one 8-bit mux, and tells a host which packet was refused. Chip tests: every NAK in every test is checked (`Host.transact`), `rejects_bad_commands` reads refused addresses of a fresh image, and every chip test passes when run on its own |
+| **24. Image format 5, 8-bit image addresses, engine sizes as parameters** (2 Dec, RTL v1 slice 1; `docs/rtl-v1-plan.md`). Both engines' images take ISA v1's format 5 (`spike/ISA-V1-DIFF.md` section 5): program (P words), 16 bounds x 2 words, the claimed-pin mask at **P + 32**, 6 configuration words (TWIN 0..3 at P + 33..36, SHORT at P + 37..38): **P + 39 words** (151 for the 112-word Referee, 135 for the 96-word Player). The Referee keeps 12 bits of each configuration word (bits 15:12 read 0; the RTL does not use them until ISA v1's W and F); the Player keeps only its program and the mask, so its bound and configuration words read 0 and its image passes the RUN check only with 0 there. RUN(e) checks 8 + P + 39 words (159 / 143 cycles), first issue at c + 8 + P + 40. Global word 1 says format 5. Host: **`W` (0x57) writes the Referee's image and `w` (0x77) the Player's, with the 8-bit address in A**; an engine's computed CRC is read at `r` 1 + e **0xFF** (0x80 is an image word now; the global CRC stays at `r` 0 0x80 + e). The program sizes (REFEREE_WORDS default 112, PLAYER_WORDS default 96) and STATS_MINMAX (default 1; 0 = counts only, min / max read 0) are parameters of the top module; isa.yaml's `engines.kinds` holds the defaults. The address field `a` is still 6 bits: words 64.. of both engines run by falling through from 63 | The Referee grows to 112 (or 128) words (owner, 18 Nov evening / 2 Dec): a 7-bit image address overflows at 96+ words (BND_END = P + 32 >= 128 pruned the bounds and claims in synthesis), and the `W` packet's A[7] can no longer carry the engine. Format 5 now, before ISA v1's TWIN / SHORT exist, so the image layout, the RUN check and the host protocol change once. Sizes as parameters so the three hardening variants of `docs/fallback.md` differ only in parameters. Tests: chip `load_readback_and_run_check`, `rejects_bad_commands`, `variant_parameters_match_the_tools`; engine lockstep at 112 / 96, 128 / 96, 112 / 80 without min / max, 64 / 128; formal/engine.sby properties 6, 6b, 7, 12b at 8 bits |
 
 ## 1. Decisions, with evidence
 
@@ -339,16 +340,17 @@ Two engines since 17 Nov (§0b, diffs 17-20): engine 0 = the Referee, engine 1 =
 
 It can be written only while **all** engines are halted.
 
-**Per-engine image (97 words, its own CRC-16):**
-- Referee: program (64 words), bounds (16 × 2 words), the claimed-pin mask;
-- Player: program (96 words), the claimed-pin mask (no bounds; §0b, diff 19);
-- the **claimed-pin mask** (15 bits, word 96 in both), computed by the assembler from the
+**Per-engine image (format 5, P + 39 words, its own CRC-16; §0b, diff 24):**
+- program (P words: Referee 112 by default, Player 96), bounds (16 × 2 words), the
+  claimed-pin mask, 6 configuration words (ISA v1's TWIN and SHORT, 12 bits each);
+- the Player keeps only its program and the mask: its bound and configuration words read 0;
+- the **claimed-pin mask** (15 bits, word P + 32 in both), computed by the assembler from the
   program's SET/SHO operands.
 
 It can be written only while **that** engine is halted.
 
-**RUN(e)** reads the global image and engine e's image through the read ports (8 + 97 = 105
-cycles). It starts only if:
+**RUN(e)** reads the global image and engine e's image through the read ports (8 + P + 39
+cycles: 159 for the Referee, 143 for the Player). It starts only if:
 1. both CRCs match the host's expected values, and
 2. every pin e claims is owned by e in the global config.
 
@@ -370,8 +372,8 @@ SET/SHO to an unowned pin has no effect and sets PIN_FAULT (a second line of def
 | --- | --- | --- |
 | Identify | `49 00 00 00` | data 0x52 |
 | Write global word | `47 addr hi lo` | all engines halted |
-| Write engine word | `57 e:addr hi lo` | e in addr[7]; addr 0..96; that engine halted |
-| Read word | `72 sel addr part` | sel 0 global (both halted; addr 0x80 + e = the global CRC engine e computed), 1 + e engine e (e halted; addr 0x80 = its computed CRC); high or low byte |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; addr 0..P + 38 (8 bits); that engine halted |
+| Read word | `72 sel addr part` | sel 0 global (both halted; addr 0x80 + e = the global CRC engine e computed), 1 + e engine e (e halted; addr 0..P + 38, 0xFF = its computed CRC); high or low byte |
 | Expected CRC | `43 sel hi lo` | sel: 0 global (both halted) / 1 + e engine e (e halted) |
 | Run / halt | `52 e 01 00` / `52 e 00 00` | RUN is ACK'd only if the checks passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | |

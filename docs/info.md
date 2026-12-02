@@ -14,12 +14,12 @@ This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, th
 which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has a
 96-word program, no snapshot, verdict block, bounds or stats; its referee instructions are
 inert (`trig`, `rel`, `judge` do nothing, `tsget` gives 0, `waits` only times out). Words
-64..95 of the Player run by falling through from word 63 (jump targets are 0..63 until ISA v1).
+64 and up of either engine run by falling through from word 63 (jump targets are 0..63 until ISA v1).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
 bus the Player drives.
 
-- **A 24-instruction timing engine** (each engine) with a 64-word (Referee) or 96-word (Player)
-  program memory. Every instruction takes
+- **A 24-instruction timing engine** (each engine) with a 112-word (Referee) or 96-word (Player)
+  program memory (chip parameters; image format 5 of ISA v1). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is
@@ -49,10 +49,10 @@ bus the Player drives.
 | --- | --- | --- |
 | Identify | `49 00 00 00` | reply `06 52` |
 | Write global word | `47 addr hi lo` | addr 0..7; only while both engines are halted |
-| Write engine word | `57 e:addr hi lo` | e in bit 7; addr 0..96 (Referee: program 0..63, bounds 64..95; Player: program 0..95; both: claimed pins 96); only while that engine is halted |
-| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; addr `80` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image format 5, P = program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (Referee 0..150, Player 0..134); only while that engine is halted |
+| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; engine addr `FF` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
-| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the 105-cycle image check: ACK only if it passed |
+| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 cycles): ACK only if it passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; per bound slot 0..3: PASS, VIOLATION, INDETERMINATE counts, min and max m |

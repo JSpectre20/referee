@@ -2,7 +2,11 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-module engine_tb;
+module engine_tb #(
+    parameter integer REFEREE_WORDS = 112,  // the variant under test (test_engine.py sets all three)
+    parameter integer PLAYER_WORDS = 96,
+    parameter integer STATS_MINMAX = 1
+);
   reg clk = 1'b0;
   always #12.5 clk = ~clk;
 
@@ -13,7 +17,7 @@ module engine_tb;
   reg h_e = 0;  // the engine a host strobe goes to (0 Referee, 1 Player)
   reg [2:0] h_gaddr = 0;
   reg [15:0] h_gwdata = 0, h_gcrc = 0, h_wdata = 0, h_crc = 0;
-  reg [6:0] h_addr = 0, h_raddr = 0;
+  reg [7:0] h_addr = 0, h_raddr = 0;
   wire [15:0] h_grdata, h_rdata;
   reg h_in_push = 0, h_out_pop = 0, h_vf_pop = 0;
   reg [7:0] h_in_data = 0;
@@ -27,7 +31,9 @@ module engine_tb;
   wire ni;
   wire [1:0] halted, running, checking;
 
-  engine_sys u_sys (
+  engine_sys #(
+      .REFEREE_WORDS(REFEREE_WORDS), .PLAYER_WORDS(PLAYER_WORDS), .STATS_MINMAX(STATS_MINMAX)
+  ) u_sys (
       .clk(clk), .rst_n(rst_n), .ui_in(ui_in), .uio_in(uio_in),
       .uio_out(uio_out), .uio_oe(uio_oe), .uo_eng(uo_eng),
       .h_gwe(h_gwe), .h_gaddr(h_gaddr), .h_gwdata(h_gwdata), .h_grdata(h_grdata),

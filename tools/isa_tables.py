@@ -63,7 +63,7 @@ RESERVED_OPCODES = [24, 25, 26, 27]
 
 # engines in index order (e in host commands; owner code e + 1 in the global config)
 ENGINES = [
-    {'name': 'referee', 'index': 0, 'program_words': 64, 'bounds': 16, 'referee_hardware': True},
+    {'name': 'referee', 'index': 0, 'program_words': 112, 'bounds': 16, 'referee_hardware': True},
     {'name': 'player', 'index': 1, 'program_words': 96, 'bounds': 0, 'referee_hardware': False},
 ]
 # what the Player does with each referee instruction (isa.yaml `player:`)

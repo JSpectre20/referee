@@ -4,8 +4,11 @@
 Every cycle the RTL's state of BOTH engines (run state, pc, registers, flags,
 snapshot S and epoch, LOST, FIFO levels, status) and the pads must equal the
 model's. Programs for the Referee (engine 0) and the Player (engine 1), pin
-ownership between them, bounds, inputs and host operations are random; the
-firmware in firmware/engine also runs in lockstep, on either engine.
+ownership between them, bounds, configuration words, inputs and host operations
+are random; the firmware in firmware/engine also runs in lockstep, on either
+engine. The engine sizes and STATS_MINMAX are the variant's (env REFEREE_WORDS /
+PLAYER_WORDS / STATS_MINMAX, default isa.yaml's: test_engine.py builds the RTL
+with the same parameters, and tools/refasm.py gives the model the same sizes).
 """
 
 import os
@@ -49,7 +52,8 @@ class Lockstep:
         self.cycle = 0
         self.log = []  # recent (cycle, ops, model states) for failure messages
         self.latched = False  # a stats latch happened last cycle: read the shadow
-        self.player_pcs = set()  # every pc the Player issued from (coverage)
+        self.pcs = [set(), set()]  # every pc each engine issued from (coverage)
+        self.player_pcs = self.pcs[1]
 
     async def reset(self):
         d = self.dut
@@ -90,8 +94,8 @@ class Lockstep:
                 for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "pc"):
                     rtl.pop(k)
                     want.pop(k)
-            elif idx == 1 and int(e.issue.value):
-                self.player_pcs.add(me.pc)
+            elif int(e.issue.value):
+                self.pcs[idx].add(me.pc)
             diff.update({f"e{idx}.{k}": (rtl[k], want[k]) for k in want if rtl[k] != want[k]})
         if diff:  # (built outside the f-string: Python 3.11 in CI has no nested quotes in f-strings)
             recent = [x for x in self.log if x[1] not in (["latch"], ["gw"], ["ew"])][-8:]
@@ -231,7 +235,10 @@ def random_config(rng):
 
 
 def random_image(rng, pins, e=0, referee_heavy=False):
-    """A random image for engine e (Referee: 64 words + bounds; Player: 96 words)."""
+    """A random image for engine e, format 5 (Referee: P words + bounds + configuration
+    words; Player: P words, its bound and configuration words 0). Now and then a word the
+    engine does not keep is written nonzero (a Player bound / configuration word, the top
+    nibble of a Referee configuration word): that RUN must be refused."""
     a = refasm.Assembler(None, e)
     if a.has_bounds:
         for b in range(16):
@@ -240,9 +247,21 @@ def random_image(rng, pins, e=0, referee_heavy=False):
     img = a.image(prog)
     # Claim only owned pins most of the time, so RUN usually passes its check.
     owned = {p for p, (o, m) in pins.items() if o == e + 1 and (p < 8 or m == 1)}
+    ca = refasm.claims_addr(e)
     if rng.random() < 0.85:
-        img[-1] = img[-1] & sum(1 << p for p in owned)
+        img[ca] = img[ca] & sum(1 << p for p in owned)
+    if a.has_bounds:  # the Referee's configuration words (TWIN, SHORT: 12 bits each)
+        img[ca + 1:] = [rng.randrange(1 << 12) for _ in range(6)]
+    if rng.random() < 0.05:  # a word the engine does not keep, nonzero
+        k = rng.randrange(ca + 1, len(img)) if a.has_bounds else rng.choice([*range(a.words_max, ca), *range(ca + 1, len(img))])
+        img[k] |= (1 << rng.randrange(12, 16)) if a.has_bounds else 1 << rng.randrange(16)
     return img
+
+
+async def run_check(ls, e, ops=None):
+    """Tick through engine e's RUN check (8 + P + 39 cycles) and a few cycles more."""
+    for _ in range(8 + refasm.image_words(e) + 4):
+        await ls.tick(ops=ops or [])
 
 
 async def random_traffic(ls, rng, cycles):
@@ -287,7 +306,8 @@ async def halt_all(ls):
 
 @cocotb.test()
 async def lockstep_random_programs(dut):
-    """Random programs on both engines (the Referee's 64 words + bounds, the Player's 96),
+    """Random programs on both engines (the Referee's P words + bounds + configuration
+    words, the Player's P words; image format 5),
     random pin ownership between them, inputs and host traffic to either engine: RTL ==
     model every cycle. Each round loads both images and runs both, one after the other;
     the host traffic halts and re-runs either engine at random."""
@@ -306,18 +326,18 @@ async def lockstep_random_programs(dut):
         await ls.load(None, imgs[1], ecrc=(refasm.crc16(imgs[1]) ^ 1) if bad[1] else None, e=1)
         for e in rng.sample([0, 1], 2):  # either order; the second check runs while the first engine runs
             await ls.tick(ops=[("run", e)])
-            for _ in range(110):
-                await ls.tick()
+            await run_check(ls, e)
             if ls.md.eng[e].state == "running":
                 started[e] += 1
             else:
                 refused[e] += 1
         await random_traffic(ls, rng, 400)
-    hi = sorted(p for p in ls.player_pcs if p >= 64)
-    dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, Player pcs >= 64: %d",
-                  seeds, started, refused, ls.cycle, len(hi))
+    hi = [sorted(p for p in pcs if p >= 64) for pcs in ls.pcs]
+    dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, pcs >= 64: Referee %d, Player %d",
+                  seeds, started, refused, ls.cycle, len(hi[0]), len(hi[1]))
     assert min(started) > seeds // 2, "most random images should pass the RUN check"
-    assert len(hi) > 16, "random Player programs must run in words 64..95"
+    for e in (0, 1):  # (a 64-word engine has no words above 63)
+        assert len(hi[e]) >= (refasm.program_words(e) - 64) // 3, f"random programs must run in words 64.. of engine {e}"
 
 
 @cocotb.test()
@@ -358,8 +378,7 @@ async def lockstep_i2c_setup_referee(dut):
     img = a.image(a.assemble((ROOT / "firmware" / "engine" / "i2c_setup_referee.s").read_text()))
     await ls.load(refasm.global_image(), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
     sda = scl = 0
 
@@ -387,7 +406,7 @@ async def lockstep_i2c_setup_referee(dut):
 async def no_writes_during_run_check(dut):
     """A13: from RUN until the engine runs or the check fails, image, global config and
     both expected-CRC writes are refused in hardware. Hammer all four write strobes with
-    corrupting values in every cycle of the 105-cycle check: the check must still pass on
+    corrupting values in every cycle of the (8 + P + 39)-cycle check: the check must still pass on
     the original image, and the image, config and expected CRCs must be unchanged
     (RTL == model every cycle, and read back directly). Done for the Referee's check, then
     for the Player's while the Referee runs (the running Referee's image is hammered too)."""
@@ -397,9 +416,12 @@ async def no_writes_during_run_check(dut):
     src = (ROOT / "firmware" / "engine" / "uart_tx.s").read_text().replace(".equ BIT 1s/115200", ".equ BIT 23")
     imgs = [refasm.Assembler(60e6, e).image(refasm.Assembler(60e6, e).assemble(src)) for e in (0, 1)]
     glob = refasm.global_image({0: (1, 1), 1: (2, 1)})
+    imgs[0][refasm.claims_addr(0) + 1:] = [0x0ABC, 0x0123, 0x0FFF, 0x0800, 0x0145, 0x0F0F]  # configuration words
     await ls.load(glob, imgs[0], e=0)
     # the Player's copy drives pin 1 instead of pin 0 (set 0, v -> set 1, v), claims pin 1
-    imgs[1] = [(w | 1) if (w >> 11) == refasm.T.INSTR["set"]["opcode"] else w for w in imgs[1][:96]] + [0b10]
+    pw1, ca1 = refasm.program_words(1), refasm.claims_addr(1)
+    imgs[1] = [(w | 1) if (w >> 11) == refasm.T.INSTR["set"]["opcode"] else w for w in imgs[1][:pw1]] + imgs[1][pw1:]
+    imgs[1][ca1] = 0b10
     await ls.load(None, imgs[1], e=1)
     # Engine 0's check, then engine 1's while engine 0 runs. Every write strobe is
     # hammered (to either engine, and the config) in every check cycle.
@@ -408,9 +430,10 @@ async def no_writes_during_run_check(dut):
         hits = 0
         while ls.md.eng[target].state == "check":
             k = ls.cycle % 5
-            op = [("ew", rng.randrange(97), rng.randrange(1 << 16), target), ("gw", rng.randrange(8), rng.randrange(1 << 16)),
+            op = [("ew", rng.randrange(refasm.image_words(target)), rng.randrange(1 << 16), target),
+                  ("gw", rng.randrange(8), rng.randrange(1 << 16)),
                   ("gcrc", rng.randrange(1 << 16)), ("ecrc", rng.randrange(1 << 16), target),
-                  ("ew", rng.randrange(97), rng.randrange(1 << 16), 1 - target)][k]
+                  ("ew", rng.randrange(refasm.image_words(1 - target)), rng.randrange(1 << 16), 1 - target)][k]
             if op[0] == "ew" and op[3] != target and ls.md.eng[op[3]].state == "halted":
                 op = ("gw", rng.randrange(8), rng.randrange(1 << 16))  # (a halted engine may be written)
             await ls.tick(ops=[op])
@@ -420,11 +443,12 @@ async def no_writes_during_run_check(dut):
     s = dut.u_sys
     for e in (0, 1):
         en, img = ls.engs[e], imgs[e]
-        n = 64 if e == 0 else 96
+        n, ca = refasm.program_words(e), refasm.claims_addr(e)
         assert [int(en.prog[i].value) for i in range(n)] == img[:n]
         if e == 0:
-            assert [int(en.bnd[i].value) for i in range(32)] == img[64:96]
-        assert int(en.claims.value) == img[96]
+            assert [int(en.bnd[i].value) for i in range(32)] == img[n:ca]
+            assert [int(en.cfg[i].value) for i in range(6)] == img[ca + 1:]
+        assert int(en.claims.value) == img[ca]
         assert int(en.crc_exp_e.value) == refasm.crc16(img)
     assert [int(s.glob[i].value) for i in range(8)] == glob
     assert int(s.g_crc_exp.value) == refasm.crc16(glob)
@@ -468,8 +492,7 @@ loop:   tmon 1023, x16
     img = a.image(a.assemble(src))
     await ls.load(refasm.global_image(), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
 
     # instrument the model: what the host pops, and when VERDICT_OVF rises
@@ -526,12 +549,12 @@ loop:   tmon 1023, x16
 async def lockstep_player_alongside_referee(dut):
     """The Player's referee instructions while the Referee judges. The Referee runs the
     section 5.3 referee (firmware/engine/i2c_setup_referee.s) on a synthetic bus; the
-    Player runs random 96-word programs in which half the words are TRIG, REL, TSGET,
+    Player runs random P-word programs in which half the words are TRIG, REL, TSGET,
     JUDGE or WAITS. RTL == model every cycle for both engines: the Player's TRIG must not
     arm anything, its WAITS ends only by its timeout, its TSGET writes 0, its JUDGE
     neither reaches the Referee's VERDICT FIFO and stats nor sets anything, and its RUN
     (it is re-run often) must not clear edge_ts's `missed` under the running Referee.
-    The Player's pc must reach words 64..95 and wrap from 95 to 0."""
+    The Player's pc must reach words 64..P-1 and wrap from P-1 to 0."""
     rng = random.Random(31)
     ls = Lockstep(dut, rng)
     await ls.reset()
@@ -541,17 +564,16 @@ async def lockstep_player_alongside_referee(dut):
     glob = refasm.global_image(pins)
     await ls.load(glob, ref_img, e=0)
     await ls.tick(ops=[("run", 0)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
     sda = scl = 0
     wraps = waits_to = player_runs = 0
     for rnd in range(12):
         img = random_image(rng, pins, 1, referee_heavy=True)
-        # words 64..95 straight-line (no jump, branch, loop or halt) and an occasional
-        # jump to 63, so the pc runs through the top bank and wraps from 95 to 0
+        # words 64..P-1 straight-line (no jump, branch, loop or halt) and an occasional
+        # jump to 63, so the pc runs through the top banks and wraps from P-1 to 0
         ctl = {T.INSTR[m]["opcode"] for m in ("jmp", "br", "loop", "halt")}
-        for w in range(64, 96):
+        for w in range(64, refasm.program_words(1)):
             if img[w] >> 11 in ctl:
                 img[w] = 0  # nop
         for w in rng.sample(range(0, 63), 3):
@@ -573,7 +595,7 @@ async def lockstep_player_alongside_referee(dut):
             before = (p1.state, p1.pc)
             ops = [("in", rng.randrange(256), 1)] if rng.random() < 0.05 else []
             await ls.tick(ui=(sda << 4) | (scl << 5) | rng.randrange(16), ops=ops)
-            if before[0] == "running" and before[1] == 95 and p1.pc == 0:
+            if before[0] == "running" and before[1] == p1.words - 1 and p1.pc == 0:
                 wraps += 1
             if before[0] == "running" and p1.state == "running" and T.OPCODES.get(p1.img[before[1]] >> 11) == "waits" \
                     and p1.pc != before[1]:
@@ -583,7 +605,7 @@ async def lockstep_player_alongside_referee(dut):
     st = ls.md.ref.stats[0]
     hi = sorted(p for p in ls.player_pcs if p >= 64)
     dut._log.info("player alongside referee: Referee %d PASS / %d VIOL / %d INDET, LOST %d; Player: %d pcs >= 64, "
-                  "%d wraps 95 -> 0, %d WAITS timeouts", st[0], st[1], st[2], ls.md.ref.lost, len(hi), wraps, waits_to)
+                  "%d wraps P-1 -> 0, %d WAITS timeouts", st[0], st[1], st[2], ls.md.ref.lost, len(hi), wraps, waits_to)
     assert ls.md.ref.state == "running", "the Referee kept running"
     assert st[0] > 0 and st[1] > 0 and st[2] > 0, "the Referee judged the bus (all three verdicts)"
-    assert len(hi) > 16 and wraps > 0 and waits_to > 0, "the Player ran words 64..95, wrapped and timed out WAITS"
+    assert len(hi) >= (refasm.program_words(1) - 64) // 2 and wraps > 0 and waits_to > 0, "the Player ran words 64.., wrapped and timed out WAITS"

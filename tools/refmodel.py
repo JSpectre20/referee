@@ -15,9 +15,14 @@ What it models, per clock cycle:
     stats (JUDGE in two cycles: issue latches its inputs; the next cycle computes the
     verdict and does the push, VERDICT_OVF, stats and the L clear together)
   - engine 1, the Player (docs/isa-timing.md 0b, diffs 17-20): the same instructions
-    with a 96-word program (pc + 1 wraps after 95; targets 0..63) and no referee
-    hardware: TRIG, REL, JUDGE do nothing, TSGET writes 0, S stays 0
-  - images, the RUN check (CRC + pin claims), halt, open-drain release, per engine
+    with a 96-word program (pc + 1 wraps after the last word; targets 0..63) and no
+    referee hardware: TRIG, REL, JUDGE do nothing, TSGET writes 0, S stays 0
+  - images (ISA v1's format 5, docs/isa-timing.md 0b diff 24: program, 16 x 2 bound
+    words, the claimed-pin mask, 6 configuration words; the Player keeps only its
+    program and the mask, the Referee 12 bits of each configuration word), the RUN
+    check (CRC + pin claims, 8 + P + 39 cycles), halt, open-drain release, per engine
+  - the engine sizes and STATS_MINMAX of the variant under test (tools/refasm.py:
+    isa.yaml's defaults or the environment)
 
 Host operations are methods called between cycles (engine ones take `e`, default 0);
 `step(ui_in, uio_in)` runs one cycle. Per-engine state is in `Model.eng[e]`.
@@ -28,13 +33,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import isa_tables as T  # noqa: E402
-from refasm import ENGINES, IMAGE_WORDS, GLOBAL_WORDS, crc16, decode_word  # noqa: E402
+from refasm import (BOUNDS, ENGINES, GLOBAL_WORDS, claims_addr, crc16, decode_word, image_words,  # noqa: E402
+                    program_words, stats_minmax)
 
 M16 = 0xFFFF
 TS_W = 16
 QUARTER = 1 << (TS_W - 2)
 U_FX = 2 * 16  # u = 2 cycles, in 1/16 cycle
-CHECK_CYCLES = GLOBAL_WORDS + IMAGE_WORDS  # 105
 UO_PINS = [0, 1, 2, 3, 5, 6, 7]  # output pins 8..14 -> uo_out bits
 
 E = T.ENUMS
@@ -117,8 +122,11 @@ class Engine:
         cfg = ENGINES[idx]
         self.sys, self.idx = sysm, idx
         self.referee = cfg["referee_hardware"]
-        self.words = cfg["program_words"]
-        self.img = [0] * IMAGE_WORDS
+        self.words = program_words(idx)  # pc + 1 wraps here
+        self.img = [0] * image_words(idx)
+        self.check_cycles = GLOBAL_WORDS + image_words(idx)  # the RUN check: 159 at 112 words, 143 at 96
+        self.claims_at = claims_addr(idx)
+        self.minmax = bool(self.referee and stats_minmax())
         self.crc_exp = 0
         self.crc_got = [0, 0]  # (global, engine) as computed by this engine's last RUN check
         self.state = "halted"  # halted | check | running
@@ -157,7 +165,7 @@ class Engine:
         return owner == self.idx + 1 and mode != 0 and (p < 8 or mode == 1)
 
     def claims_ok(self):
-        mask = self.img[IMAGE_WORDS - 1]
+        mask = self.img[self.claims_at]
         return all(self.owned(p) for p in range(15) if mask >> p & 1) and not mask >> 15
 
     def _halt(self):
@@ -185,7 +193,7 @@ class Engine:
     def _check_step(self):
         """-> True if the check passes in this cycle (the engine starts this cycle)."""
         start = False
-        if self.check_idx == CHECK_CYCLES - 1:
+        if self.check_idx == self.check_cycles - 1:
             g = self.sys.glob
             ok = (crc16(g) == self.sys.crc_exp_g and crc16(self.img) == self.crc_exp and self.claims_ok())
             self.crc_got = [crc16(g), crc16(self.img)]
@@ -394,9 +402,18 @@ class Model:
         return True
 
     def write_engine(self, addr, word, e=0):
-        if self.eng[e]._state0 != "halted":
+        """Image word addr of engine e, as the engine stores it: the program and the mask (16
+        bits), the Referee's bounds (16 bits) and configuration words (12 bits); the Player keeps
+        neither (they read 0), and an address past the image is dropped."""
+        en = self.eng[e]
+        if en._state0 != "halted":
             return False
-        self.eng[e].img[addr] = word & M16
+        if addr >= len(en.img):
+            return True
+        if addr < en.words or addr == en.claims_at:
+            en.img[addr] = word & M16
+        elif en.referee:
+            en.img[addr] = word & (M16 if addr < en.words + 2 * BOUNDS else 0x0FFF)
         return True
 
     def set_crc(self, sel, value):
@@ -447,7 +464,8 @@ class Model:
 
     def stats_latch(self, slot):
         st = self.ref.stats[slot]
-        self.ref.shadow = [st[0], st[1], st[2], (st[3] or 0) & M16, (st[4] or 0) & M16]
+        mm = self.ref.minmax  # STATS_MINMAX = 0: min / max read 0
+        self.ref.shadow = [st[0], st[1], st[2], (st[3] or 0) & M16 if mm else 0, (st[4] or 0) & M16 if mm else 0]
 
     def stats_read(self, idx):
         return getattr(self.ref, "shadow", [0] * 5)[idx]
