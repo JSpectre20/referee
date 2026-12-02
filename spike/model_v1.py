@@ -32,8 +32,8 @@
   G  non-PASS pulse on a chosen output pin (global word 7)
   stats: count-only counters for all 16 bounds, min / max for bounds 0-3
 Not in the model: NRZI.
-Model(words=64|96|112|128): the engine's program size. The image (format 4) is that program, then
-16 bounds x 2 words, then the claimed-pin mask (asm_v1.image_words: 161 words at 128, so the host's
+Model(words=64|96|112|128): the engine's program size. The image (format 5) is that program, then
+16 bounds x 2 words, the claimed-pin mask and 6 configuration words (asm_v1.image_words: 167 words at 128, so the host's
 engine-image address is 8 bits); the pc wraps at the size; the RUN check takes 8 + image words cycles.
 
 Original docstring:
@@ -230,7 +230,7 @@ class Model:
         self.bitstream = bitstream
         self.depth = depth  # v1 (Q): snapshot queue depth; 2 is the design (owner, 18 Nov); 1 = v0.3, 4 for comparison
         self.words = words  # v1: this engine's program size (Referee 112 or 128, default 128; Player 96); pc wraps here
-        self.check_cycles = GLOBAL_WORDS + image_words(words)  # the RUN check: 8 + 161 cycles at 128 (105 in v0.3)
+        self.check_cycles = GLOBAL_WORDS + image_words(words)  # the RUN check: 8 + 167 cycles at 128 (105 in v0.3)
         self.now = 0
         self.abs_now = 0  # the model's own unwrapped cycle count (for F's level history only)
         self.levels = [[] for _ in range(4)]  # v1 (F): per judge channel, recent edges (abs cycle, kind)

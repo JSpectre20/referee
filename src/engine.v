@@ -177,6 +177,12 @@ module engine #(
   localparam [4:0] OP_JUDGE  = 5'h15;
   localparam [4:0] OP_TMON   = 5'h16;
   localparam [4:0] OP_CMP    = 5'h17;
+  localparam [4:0] OP_CRCP   = 5'h18;
+  localparam [4:0] OP_BSC    = 5'h19;
+  localparam [4:0] OP_TRIGQ  = 5'h1f;
+  localparam [4:0] OP_RESYNC = 5'h1d;
+  localparam [4:0] OP_DESYNC = 5'h1e;
+  localparam [4:0] OP_TSTS   = 5'h1c;
   localparam integer F_P_HI = 3, F_P_LO = 0;
   localparam integer F_Q_HI = 3, F_Q_LO = 0;
   localparam integer F_V_HI = 4, F_V_LO = 4;
@@ -187,29 +193,63 @@ module engine #(
   localparam integer F_N_HI = 10, F_N_LO = 0;
   localparam integer F_T_HI = 9, F_T_LO = 0;
   localparam integer F_X16_HI = 10, F_X16_LO = 10;
-  localparam integer F_A_HI = 5, F_A_LO = 0;
-  localparam integer F_C_HI = 8, F_C_LO = 6;
+  localparam integer F_A_HI = 6, F_A_LO = 0;
+  localparam integer F_C_HI = 10, F_C_LO = 7;
   localparam integer F_IMM_HI = 7, F_IMM_LO = 0;
   localparam integer F_R_HI = 5, F_R_LO = 5;
   localparam integer F_CH_HI = 1, F_CH_LO = 0;
   localparam integer F_E_HI = 3, F_E_LO = 2;
   localparam integer F_B_HI = 3, F_B_LO = 0;
-  localparam [2:0] C_T = 3'd0;
-  localparam [2:0] C_NT = 3'd1;
-  localparam [2:0] C_C = 3'd2;
-  localparam [2:0] C_NC = 3'd3;
-  localparam [2:0] C_E = 3'd4;
-  localparam [2:0] C_NE = 3'd5;
-  localparam [2:0] C_S = 3'd6;
-  localparam [2:0] C_NS = 3'd7;
+  localparam integer F_SM_HI = 6, F_SM_LO = 5;
+  localparam integer F_TAP_HI = 1, F_TAP_LO = 0;
+  localparam integer F_INIT_HI = 3, F_INIT_LO = 2;
+  localparam integer F_ST_HI = 5, F_ST_LO = 4;
+  localparam integer F_INV_HI = 6, F_INV_LO = 6;
+  localparam integer F_TM_HI = 7, F_TM_LO = 4;
+  localparam integer F_LV_HI = 8, F_LV_LO = 8;
+  localparam integer F_O_HI = 9, F_O_LO = 9;
+  localparam integer F_WN_HI = 9, F_WN_LO = 4;
+  localparam integer F_W_HI = 3, F_W_LO = 2;
+  localparam [3:0] C_T = 4'd0;
+  localparam [3:0] C_NT = 4'd1;
+  localparam [3:0] C_C = 4'd2;
+  localparam [3:0] C_NC = 4'd3;
+  localparam [3:0] C_E = 4'd4;
+  localparam [3:0] C_NE = 4'd5;
+  localparam [3:0] C_S = 4'd6;
+  localparam [3:0] C_NS = 4'd7;
+  localparam [3:0] C_Z = 4'd8;
+  localparam [3:0] C_NZ = 4'd9;
+  localparam [3:0] C_U = 4'd10;
+  localparam [3:0] C_NU = 4'd11;
+  localparam [3:0] C_A = 4'd12;
+  localparam [3:0] C_NA = 4'd13;
+  localparam [3:0] C_W = 4'd14;
+  localparam [3:0] C_NW = 4'd15;
   localparam [1:0] E_RISE = 2'd0;
   localparam [1:0] E_FALL = 2'd1;
   localparam [1:0] E_LAST = 2'd2;
+  localparam [1:0] E_ANY = 2'd3;
   localparam [0:0] R_X = 1'd0;
   localparam [0:0] R_Y = 1'd1;
   localparam [1:0] PUSH_ALL = 2'd0;
   localparam [1:0] PUSH_NONPASS = 2'd1;
   localparam [1:0] PUSH_NONE = 2'd2;
+  localparam [1:0] PUSH_FLAG = 2'd3;
+  localparam [1:0] SM_CRC = 2'd1;
+  localparam [1:0] SM_STUFF = 2'd2;
+  localparam [1:0] TAP_OFF = 2'd0;
+  localparam [1:0] TAP_SHO = 2'd1;
+  localparam [1:0] TAP_SHI = 2'd2;
+  localparam [1:0] INIT_KEEP = 2'd0;
+  localparam [1:0] INIT_ZEROS = 2'd1;
+  localparam [1:0] INIT_ONES = 2'd2;
+  localparam [1:0] ST_NOSTUFF = 2'd0;
+  localparam [1:0] ST_CAN = 2'd1;
+  localparam [1:0] ST_USB = 2'd2;
+  localparam [1:0] W_LEVEL = 2'd0;
+  localparam [1:0] W_TRISE = 2'd1;
+  localparam [1:0] W_TFALL = 2'd2;
   /* verilator lint_on UNUSEDPARAM */
   // END GENERATED
 
@@ -386,8 +426,8 @@ module engine #(
   reg wd_stall;
   reg FX, OX, FY, OY;
   reg [1:0] EX, EY;
-  reg trig_en, trig_e;
-  reg [1:0] trig_ch;
+  reg [3:0] trig_m;  // TRIG's channel mask (ISA v1 E1); 0 = no trigger
+  reg [1:0] trig_k;  // TRIG's edge kind: 0 rise, 1 fall, 3 any (2 arms nothing)
   reg lost_since;
   reg [7:0] lost_r;
   reg out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail;
@@ -443,8 +483,9 @@ module engine #(
   wire [10:0] f_n = instr[F_N_HI:F_N_LO];
   wire [ 9:0] f_t = instr[F_T_HI:F_T_LO];
   wire        f_x16 = instr[F_X16_HI];
-  wire [ 5:0] f_a = instr[F_A_HI:F_A_LO];
-  wire [ 2:0] f_c = instr[F_C_HI:F_C_LO];
+  wire [ 6:0] f_a = instr[F_A_HI:F_A_LO];
+  wire [ 3:0] f_c = instr[F_C_HI:F_C_LO];
+  wire [ 3:0] f_tm = instr[F_TM_HI:F_TM_LO];
   wire [ 7:0] f_imm = instr[F_IMM_HI:F_IMM_LO];
   wire        f_r = instr[F_R_HI];
   wire [ 1:0] f_ch = instr[F_CH_HI:F_CH_LO];
@@ -456,15 +497,20 @@ module engine #(
   wire        timed_out = $signed(now - TO) >= 0;
   wire [PC_W-1:0] pc_last = PW[PC_W-1:0] - 1'b1;  // (PW[5:0] - 1 = 63 for 64 words)
   wire [PC_W-1:0] pc_inc = (POW2 != 0 || pc != pc_last) ? pc + 1'b1 : {PC_W{1'b0}};
-  // jump / branch / loop target: the 6-bit field, zero-extended. Until ISA v1
-  // widens `a`, the Player's words 64..95 can't be a target (only fall-through)
-  wire [7:0] f_a8 = {2'b00, f_a};  // (8 bits: wide enough for any PC_W)
-  wire [PC_W-1:0] tgt = f_a8[PC_W-1:0];
+  // jump / branch / loop target: the 7-bit field (ISA v1 C1). A target at or
+  // above the engine's size (an engine of 80, 96 or 112 words, or a 64-word
+  // test engine) sets pc to 0 (ISA-V1-DIFF 7, post-tag diff 3; the assembler
+  // refuses it), so pc < PROG_WORDS always holds.
+  wire [7:0] f_a8 = {1'b0, f_a};  // (8 bits: wide enough for any PC_W)
+  wire [PC_W-1:0] tgt = (f_a8 < PW) ? f_a8[PC_W-1:0] : {PC_W{1'b0}};
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
   wire        sho_bit = f_msb ? SR[15] : SR[0];
   wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  wire        br_flag = (f_c[2:1] == 2'd0) ? T : (f_c[2:1] == 2'd1) ? C : (f_c[2:1] == 2'd2) ? E : S;
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W, which read 0
+  // until their slices (docs/rtl-v1-plan.md), so !Z, !U, !A, !W are always taken
+  wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
+                        (f_c[3:1] == 3'd3) ? S : 1'b0;
 
   // TSGET source
   wire        ts_edge = (f_e == E_LAST) ? sn_last[f_ch] : f_e[0];
@@ -571,6 +617,10 @@ module engine #(
   // ---------------------------------------------------------------------------
   wire lost_now;
   wire rel_now = issue && (op == OP_REL);
+  // the armed edges: rise on the channels of trig_m if the kind is rise or any,
+  // fall if fall or any (kind 2, `last`, arms nothing: the assembler refuses it)
+  wire [3:0] trig_mr = trig_m & {4{trig_k == E_RISE || trig_k == E_ANY}};
+  wire [3:0] trig_mf = trig_m & {4{trig_k == E_FALL || trig_k == E_ANY}};
 
   // RUN check decision, made one cycle ahead and registered.
   // The check reads one word per cycle, chk_idx 0..CHECK_LAST (cycles
@@ -665,10 +715,10 @@ module engine #(
   generate
     if (REFEREE != 0) begin : g_snap
       snapshot #(
-          .N(4), .CH_W(2), .TS_W(16)
+          .N(4), .TS_W(16)
       ) u_snap (
           .clk(clk), .rst_n(rst_n), .clear(start),
-          .arm(running && trig_en), .trig_ch(trig_ch), .trig_e(trig_e), .rel(rel_now),
+          .arm(running), .trig_mr(trig_mr), .trig_mf(trig_mf), .rel(rel_now),
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
           .et_last_fall(et_last_fall),
@@ -696,7 +746,7 @@ module engine #(
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
-                          et_missed, et_last_fall, trig_en, trig_e, trig_ch, rel_now};
+                          et_missed, et_last_fall, trig_mr, trig_mf, rel_now};
     end
   endgenerate
 
@@ -728,8 +778,8 @@ module engine #(
       {FX, OX, FY, OY} <= 4'd0;
       EX <= 2'd0;
       EY <= 2'd0;
-      {trig_en, trig_e} <= 2'b00;
-      trig_ch <= 2'd0;
+      trig_m <= 4'd0;
+      trig_k <= 2'd0;
       lost_since <= 1'b0;
       lost_r <= 8'd0;
       {out_ovf, vf_ovf, in_underrun, pin_fault} <= 4'd0;
@@ -827,9 +877,8 @@ module engine #(
           OP_PUSH: if (!push_ok) out_ovf <= 1'b1;
           OP_TRIG:  // Player: no trigger, TRIG does nothing
           if (REFEREE != 0) begin
-            trig_en <= 1'b1;
-            trig_ch <= f_ch;
-            trig_e  <= f_e[0];
+            trig_m <= f_tm;  // ISA v1 E1: a channel mask and rise / fall / any
+            trig_k <= f_e;
           end
           OP_TSGET:  // (Player: ts_val = 0, ts_f = 1, ts_o = 0, epoch = 0; see g_no_snap)
           if (f_r) begin
@@ -940,8 +989,8 @@ module engine #(
         {FX, OX, FY, OY} <= 4'd0;
         EX <= 2'd0;
         EY <= 2'd0;
-        {trig_en, trig_e} <= 2'b00;
-        trig_ch <= 2'd0;
+        trig_m <= 4'd0;
+        trig_k <= 2'd0;
         lost_since <= 1'b0;
         {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} <= 5'd0;
         // the snapshot, epoch, valid and S are cleared inside u_snap (clear = start)
@@ -950,7 +999,7 @@ module engine #(
   end
 
   // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[9:0], f_e[1], pc_copies, ra_copies, f_a8[7:6],
+  wire _unused = &{1'b0, f_n[10:0], b_lo[9:0], pc_copies, ra_copies, f_a8[7],
                    rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
@@ -972,7 +1021,7 @@ module engine #(
   // RUN, so their reset values are one valid case of "before".)
   wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
       DL == now && TO == now && {T, C, E, wd_stall} == 4'd0 && {FX, OX, FY, OY} == 4'd0 &&
-      EX == 2'd0 && EY == 2'd0 && {trig_en, trig_e} == 2'b00 && trig_ch == 2'd0 && !lost_since &&
+      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && !lost_since &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} == 5'd0 &&
       !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 &&
       sn_rts == 64'd0 && sn_fts == 64'd0 &&
@@ -983,8 +1032,8 @@ module engine #(
   wire f_wait = (op == OP_WAITD) || (op == OP_WAITP) || (op == OP_WAITS);
   wire f_halting_now = (issue && op == OP_HALT) || (h_halt && running);
   // the pc a non-waiting instruction hands over to
-  // (the jump target is the 6-bit field; straight-line code goes to pc + 1,
-  // and from the last word to 0: 63 -> 64 -> ... -> P-1 -> 0)
+  // (the jump target is the 7-bit field, 0 if at or above P; straight-line
+  // code goes to pc + 1, and from the last word to 0)
   wire [PC_W-1:0] f_seq = (pc == PROG_WORDS - 1) ? {PC_W{1'b0}} : pc + 1'b1;
   wire [PC_W-1:0] f_next = (op == OP_JMP) ? tgt :
                            (op == OP_BR && (br_flag ^ f_c[0])) ? tgt :

@@ -133,9 +133,12 @@ def evaluate(expr, names):
 
 
 class Assembler:
-    def __init__(self, clock_hz=None, size=PROGRAM_WORDS):
+    def __init__(self, clock_hz=None, size=PROGRAM_WORDS, player=False):
         self.clock = Fraction(str(clock_hz)) if clock_hz else None
         assert size in ENGINE_SIZES, size
+        # post-tag diff 1 (ISA-V1-DIFF 7): the Player keeps only its program and the claimed-pin mask;
+        # its image's bound and configuration words must be 0, so a Player image writes 0 there
+        self.player = player
         self.engine_words = size  # v1: the engine's program memory (Referee 112 or 128, Player 96); programs over it are refused
         self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # v1: trig channel masks
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, inexact, is_max)
@@ -681,17 +684,20 @@ class Assembler:
     # -- image --------------------------------------------------------------
 
     def image(self, words, size=None):
-        """v1 image format 4 for an engine of `size` words (default: the assembler's size)."""
+        """v1 image format 5 for an engine of `size` words (default: the assembler's size)."""
         size = size or self.engine_words
         if len(words) > size:
             raise AsmError(f"program is {len(words)} words; the engine holds {size}")
         prog = list(words) + [HALT_WORD] * (size - len(words))
         bw = []
-        for n_lo, width, is_max in self.bounds:  # v1 (D): {n_lo[19:4]}; {n_lo[3:0], 0, is_max, width[9:0]}
+        bounds = [(0, 0, 0)] * BOUNDS if self.player else self.bounds  # post-tag diff 1: the Player's are 0
+        for n_lo, width, is_max in bounds:  # v1 (D): {n_lo[19:4]}; {n_lo[3:0], 0, is_max, width[9:0]}
             bw += [(n_lo >> 4) & 0xFFFF, ((n_lo & 0xF) << 12) | (is_max << 10) | width]
         # v1 (review 9): the configuration words, after the claimed-pin mask
         cfg = [(self.twin[ch][1] << 6) | self.twin[ch][0] for ch in range(4)]
         cfg += [(self.short[1] << 6) | self.short[0], (self.short[3] << 6) | self.short[2]]
+        if self.player:  # post-tag diff 1: the Player has no TWIN / SHORT; its configuration words are 0
+            cfg = [0] * CFG_WORDS
         img = prog + bw + [claimed_pins(words)] + cfg
         assert len(img) == image_words(size)
         return img
@@ -765,8 +771,9 @@ def main(argv=None):
     ap.add_argument("--clock-hz", type=float)
     ap.add_argument("--image", action="store_true", help="print the engine image and its CRC")
     ap.add_argument("--words", type=int, default=PROGRAM_WORDS, choices=ENGINE_SIZES, help="the engine's program size")
+    ap.add_argument("--player", action="store_true", help="a Player image (bound and configuration words 0)")
     args = ap.parse_args(argv)
-    asm = Assembler(args.clock_hz, args.words)
+    asm = Assembler(args.clock_hz, args.words, player=args.player)
     try:
         words = asm.assemble(Path(args.source).read_text())
     except AsmError as e:

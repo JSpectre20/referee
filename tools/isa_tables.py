@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encoding tables for the Referee engine ISA (see isa.yaml)."""
 
-VERSION = '0.3'
+VERSION = '1.0-rtl-slice2'
 OPCODE_SHIFT = 11
 
 # field name -> (msb, lsb)
@@ -17,13 +17,23 @@ FIELDS = {
     'n': (10, 0),
     't': (9, 0),
     'x16': (10, 10),
-    'a': (5, 0),
-    'c': (8, 6),
+    'a': (6, 0),
+    'c': (10, 7),
     'imm': (7, 0),
     'r': (5, 5),
     'ch': (1, 0),
     'e': (3, 2),
     'b': (3, 0),
+    'sm': (6, 5),
+    'tap': (1, 0),
+    'init': (3, 2),
+    'st': (5, 4),
+    'inv': (6, 6),
+    'tm': (7, 4),
+    'lv': (8, 8),
+    'o': (9, 9),
+    'wn': (9, 4),
+    'w': (3, 2),
 }
 
 # mnemonic -> spec
@@ -31,8 +41,8 @@ INSTR = {
     'nop': {'name': 'NOP', 'opcode': 0x00, 'operands': [], 'cycles': 1, 'waits': False},
     'halt': {'name': 'HALT', 'opcode': 0x01, 'operands': [], 'cycles': 1, 'waits': False},
     'set': {'name': 'SET', 'opcode': 0x02, 'operands': [('p', False), ('v', False)], 'cycles': 1, 'waits': False},
-    'sho': {'name': 'SHO', 'opcode': 0x03, 'operands': [('p', False), ('msb', True)], 'cycles': 1, 'waits': False},
-    'shi': {'name': 'SHI', 'opcode': 0x04, 'operands': [('q', False), ('msb', True)], 'cycles': 1, 'waits': False},
+    'sho': {'name': 'SHO', 'opcode': 0x03, 'operands': [('p', False), ('msb', True), ('sm', True)], 'cycles': 1, 'waits': False},
+    'shi': {'name': 'SHI', 'opcode': 0x04, 'operands': [('q', False), ('msb', True), ('sm', True)], 'cycles': 1, 'waits': False},
     'tstp': {'name': 'TSTP', 'opcode': 0x05, 'operands': [('q', False)], 'cycles': 1, 'waits': False},
     'mark': {'name': 'MARK', 'opcode': 0x06, 'operands': [], 'cycles': 1, 'waits': False},
     'tmo': {'name': 'TMO', 'opcode': 0x07, 'operands': [('t', False), ('x16', True)], 'cycles': 1, 'waits': False},
@@ -45,21 +55,27 @@ INSTR = {
     'ldrc': {'name': 'LDRC', 'opcode': 0x0e, 'operands': [('imm', False)], 'cycles': 1, 'waits': False},
     'ldsr': {'name': 'LDSR', 'opcode': 0x0f, 'operands': [('imm', False), ('hi', True)], 'cycles': 1, 'waits': False},
     'pull': {'name': 'PULL', 'opcode': 0x10, 'operands': [('hi', True)], 'cycles': 1, 'waits': False},
-    'push': {'name': 'PUSH', 'opcode': 0x11, 'operands': [('hi', True)], 'cycles': 1, 'waits': False},
-    'trig': {'name': 'TRIG', 'opcode': 0x12, 'operands': [('ch', False), ('e', False)], 'cycles': 1, 'waits': False},
+    'push': {'name': 'PUSH', 'opcode': 0x11, 'operands': [('hi', True), ('o', True)], 'cycles': 1, 'waits': False},
+    'trig': {'name': 'TRIG', 'opcode': 0x12, 'operands': [('tm', False), ('e', False)], 'cycles': 1, 'waits': False},
     'rel': {'name': 'REL', 'opcode': 0x13, 'operands': [], 'cycles': 1, 'waits': False},
     'tsget': {'name': 'TSGET', 'opcode': 0x14, 'operands': [('r', False), ('ch', False), ('e', False)], 'cycles': 1, 'waits': False},
     'judge': {'name': 'JUDGE', 'opcode': 0x15, 'operands': [('b', False), ('raw', True), ('push', True)], 'cycles': 1, 'waits': False},
     'tmon': {'name': 'TMON', 'opcode': 0x16, 'operands': [('t', False), ('x16', True)], 'cycles': 1, 'waits': False},
-    'cmp': {'name': 'CMP', 'opcode': 0x17, 'operands': [('imm', False), ('hi', True)], 'cycles': 1, 'waits': False},
+    'cmp': {'name': 'CMP', 'opcode': 0x17, 'operands': [('imm', False), ('hi', True), ('o', True)], 'cycles': 1, 'waits': False},
+    'crcp': {'name': 'CRCP', 'opcode': 0x18, 'operands': [('imm', False), ('hi', True)], 'cycles': 1, 'waits': False},
+    'bsc': {'name': 'BSC', 'opcode': 0x19, 'operands': [('tap', False), ('init', True), ('st', True), ('inv', True)], 'cycles': 1, 'waits': False},
+    'trigq': {'name': 'TRIGQ', 'opcode': 0x1f, 'operands': [('tm', False), ('e', False), ('ch', False), ('lv', False)], 'cycles': 1, 'waits': False},
+    'resync': {'name': 'RESYNC', 'opcode': 0x1d, 'operands': [], 'cycles': 1, 'waits': False},
+    'desync': {'name': 'DESYNC', 'opcode': 0x1e, 'operands': [], 'cycles': 1, 'waits': False},
+    'tsts': {'name': 'TSTS', 'opcode': 0x1c, 'operands': [('ch', False), ('w', False)], 'cycles': 1, 'waits': False},
 }
 
 OPCODES = {v['opcode']: k for k, v in INSTR.items()}
 
-ENUMS = {'c': {'T': 0, 'nT': 1, 'C': 2, 'nC': 3, 'E': 4, 'nE': 5, 'S': 6, 'nS': 7}, 'e': {'rise': 0, 'fall': 1, 'last': 2}, 'r': {'X': 0, 'Y': 1}, 'push': {'all': 0, 'nonpass': 1, 'none': 2}}
-FLAG_KEYWORDS = ['msb', 'hi', 'raw', 'x16']
-ALIASES = {'jt': 'T', 'jnt': 'nT', 'jc': 'C', 'jnc': 'nC', 'je': 'E', 'jne': 'nE', 'js': 'S', 'jns': 'nS'}
-RESERVED_OPCODES = [24, 25, 26, 27]
+ENUMS = {'c': {'T': 0, 'nT': 1, 'C': 2, 'nC': 3, 'E': 4, 'nE': 5, 'S': 6, 'nS': 7, 'Z': 8, 'nZ': 9, 'U': 10, 'nU': 11, 'A': 12, 'nA': 13, 'W': 14, 'nW': 15}, 'e': {'rise': 0, 'fall': 1, 'last': 2, 'any': 3}, 'r': {'X': 0, 'Y': 1}, 'push': {'all': 0, 'nonpass': 1, 'none': 2, 'flag': 3}, 'sm': {'crc': 1, 'stuff': 2}, 'tap': {'off': 0, 'sho': 1, 'shi': 2}, 'init': {'keep': 0, 'zeros': 1, 'ones': 2}, 'st': {'nostuff': 0, 'can': 1, 'usb': 2}, 'w': {'level': 0, 'trise': 1, 'tfall': 2}}
+FLAG_KEYWORDS = ['msb', 'hi', 'raw', 'x16', 'inv', 'o']
+ALIASES = {'jt': 'T', 'jnt': 'nT', 'jc': 'C', 'jnc': 'nC', 'je': 'E', 'jne': 'nE', 'js': 'S', 'jns': 'nS', 'jz': 'Z', 'jnz': 'nZ', 'ju': 'U', 'jnu': 'nU', 'ja': 'A', 'jna': 'nA', 'jw': 'W', 'jnw': 'nW'}
+RESERVED_OPCODES = [26, 27]
 
 # engines in index order (e in host commands; owner code e + 1 in the global config)
 ENGINES = [

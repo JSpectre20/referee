@@ -329,7 +329,7 @@ are free. Operand space: 11 bits.
     - **The two one-cycle relations of W** written into the spec (2.W) with their RTL v1 properties
       (P-W1, P-W2); the review's `wtiming.py` is a regression with both negative controls.
     - **B dropped** (CAN RX rewritten with one counter: 125 words, not a v1 program; C3 then has one
-      v1 user: for the owner). **Referee 112 or 128 words** (image format 4, 8-bit addressing).
+      v1 user: for the owner). **Referee 112 or 128 words** (image format 5, 8-bit addressing).
     - **Measurement 2 as three numbers** with exact definitions (ISA-V1-DIFF section 3): fast bus,
       depth 2: (i) strict band 89.8%, (ii) + the 18 Nov extension 94.4%, (iii) + "u" by the proof
       94.4% (no gross violation lies inside the proof's ordering window; the 18 Nov "u", by the verdict

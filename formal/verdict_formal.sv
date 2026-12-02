@@ -186,9 +186,9 @@ module verdict_formal #(
   wire [2*TS_W-1:0] sn_rts, sn_fts;
   wire [1:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
   snapshot #(
-      .N(2), .CH_W(1), .TS_W(TS_W)
+      .N(2), .TS_W(TS_W)
   ) snap (
-      .clk(clk), .rst_n(rst_n), .clear(1'b0), .arm(1'b1), .trig_ch(1'b1), .trig_e(1'b0), .rel(rel),
+      .clk(clk), .rst_n(rst_n), .clear(1'b0), .arm(1'b1), .trig_mr(2'b10), .trig_mf(2'b00), .rel(rel),
       .et_rise(rise), .et_fall(fall), .et_rise_ts(rise_ts), .et_fall_ts(fall_ts),
       .et_rise_stale(rise_stale), .et_fall_stale(fall_stale), .et_missed(missed), .et_last_fall(2'b00),
       .S(S), .valid(s_valid), .epoch(epoch), .lost_now(lost_now),

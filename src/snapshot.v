@@ -39,6 +39,10 @@
  * the same channel cannot be reported again within 2 cycles anyway (edge_ts
  * needs every level held for >= 4 cycles).
  *
+ * ISA v1 (E1): the trigger is any armed edge (trig_mr / trig_mf: TRIG's channel
+ * mask and rise / fall / any). Every armed edge reported in r is a trigger
+ * edge, so none of them is ORD (tm_r / tm_f hold them all).
+ *
  * Trigger while a snapshot is held (S) or a capture is pending: `lost_now`
  * pulses, the snapshot is unchanged (still one consistent instant).
  *
@@ -50,15 +54,14 @@
 
 module snapshot #(
     parameter integer N    = 4,   // channels
-    parameter integer CH_W = 2,   // width of a channel number
     parameter integer TS_W = 16   // timestamp width
 ) (
     input  wire              clk,
     input  wire              rst_n,
     input  wire              clear,      // a RUN starts: empty everything
-    input  wire              arm,        // trigger enabled (engine running and TRIG issued)
-    input  wire [  CH_W-1:0] trig_ch,
-    input  wire              trig_e,     // 0 rise, 1 fall
+    input  wire              arm,        // the engine is running
+    input  wire [     N-1:0] trig_mr,    // armed rises (ISA v1 E1: TRIG's mask, kind rise or any)
+    input  wire [     N-1:0] trig_mf,    // armed falls (kind fall or any)
     input  wire              rel,        // REL issued: S <- 0 (a capture in the same cycle wins)
 
     // edge_ts: this cycle's report pulses and its registered state
@@ -92,7 +95,7 @@ module snapshot #(
 );
 
   reg [1:0] cap_stage;  // 0 idle; 1 in r+1; 2 in r+2 (capture)
-  reg [N-1:0] tm_r, tm_f;  // the trigger edge reported in r (one-hot)
+  reg [N-1:0] tm_r, tm_f;  // the trigger edges reported in r (every armed edge reported in r)
   // report-pulse history: h1 = last cycle, h2 = 2 cycles ago, h3 = 3 cycles ago
   reg [N-1:0] h1_r, h1_f, h2_r, h2_f, h3_r, h3_f;
 
@@ -102,12 +105,13 @@ module snapshot #(
   assign f_tm_f = tm_f;
 `endif
 
-  wire hit = arm && (trig_e ? et_fall[trig_ch] : et_rise[trig_ch]);
+  wire [N-1:0] hit_r = et_rise & trig_mr;  // armed edges reported this cycle
+  wire [N-1:0] hit_f = et_fall & trig_mf;
+  wire hit = arm && ((hit_r | hit_f) != {N{1'b0}});
   wire busy = S || (cap_stage != 2'd0);
   assign lost_now = hit && busy;
   wire new_pending = hit && !busy;
   wire capture = (cap_stage == 2'd2);
-  wire [N-1:0] sel = {{(N - 1) {1'b0}}, 1'b1} << trig_ch;
 
   always @(posedge clk) begin
     if (!rst_n || clear) begin
@@ -146,8 +150,8 @@ module snapshot #(
 
       cap_stage <= new_pending ? 2'd1 : (cap_stage == 2'd1) ? 2'd2 : 2'd0;
       if (new_pending) begin
-        tm_r <= trig_e ? {N{1'b0}} : sel;
-        tm_f <= trig_e ? sel : {N{1'b0}};
+        tm_r <= hit_r;
+        tm_f <= hit_f;
       end
       {h3_r, h3_f, h2_r, h2_f, h1_r, h1_f} <= {h2_r, h2_f, h1_r, h1_f, et_rise, et_fall};
     end
@@ -202,10 +206,10 @@ module snapshot #(
         //    except the trigger edge itself (its own report in r)
         for (fc = 0; fc < N; fc = fc + 1) begin
           assert (sn_ord_r[fc] == ($past(et_rise[fc], 2) ||
-                                   ($past(et_rise[fc], 3) && !($past(!trig_e && trig_ch == fc, 3))) ||
+                                   ($past(et_rise[fc], 3) && !$past(trig_mr[fc], 3)) ||
                                    $past(et_rise[fc], 4)));
           assert (sn_ord_f[fc] == ($past(et_fall[fc], 2) ||
-                                   ($past(et_fall[fc], 3) && !($past(trig_e && trig_ch == fc, 3))) ||
+                                   ($past(et_fall[fc], 3) && !$past(trig_mf[fc], 3)) ||
                                    $past(et_fall[fc], 4)));
         end
       end

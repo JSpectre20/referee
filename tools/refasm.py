@@ -14,6 +14,8 @@ Source syntax, one instruction per line, `;` or `#` starts a comment:
         jnc  loop              aliases: jt jnt jc jnc je jne js jns  (= br c, a)
         tsget X, 0, last       enums: X/Y, rise/fall/last, all/nonpass/none
         judge 0, raw, nonpass  1-bit options as bare keywords: msb, hi, raw, x16
+        trig CH1|CH0, any      ISA v1 (E1): a channel MASK of the names CH0..CH3 (a bare
+                               number is refused) and rise | fall | any
 
 `waitd` longer than 2047 cycles is split into consecutive WAITDs (exact: each
 one adds to the deadline); the assembler reports how many words that costs.
@@ -26,8 +28,13 @@ environment variables REFEREE_WORDS / PLAYER_WORDS select a hardening variant's
 claimed-pin mask, 6 configuration words (TWIN, SHORT: 0 until ISA v1's W and F), P + 39
 words in all; the Player's bound and configuration words are 0. On the Player, `.bound`
 is an error, the referee instructions assemble (they have defined, inert effects) but are
-reported. Words 64.. can only be reached by falling through from word 63: a jump /
-branch / loop target must be below 64 until ISA v1 widens the address field.
+reported.
+
+Encodings are ISA v1's (RTL v1 slice 2; isa.yaml): 7-bit address (a target must be below the
+engine's size: ISA-V1-DIFF 7, post-tag diff 3), 4-bit branch condition, `trig <mask>, e`, the
+new opcodes. Bounds keep v0.3's {n_lo, inexact, is_max} until ISA v1's D (slice 4); the
+v1-only directives (.bus, .line, .rx, .twin, .tshort, `tnow`) are spike/asm_v1.py's until their
+slices.
 
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
     python3 tools/refasm.py prog.s --image                    the engine image (P + 39 words) + CRC
@@ -76,7 +83,6 @@ def image_words(e):
 def claims_addr(e):
     """Address of the claimed-pin mask in engine e's image."""
     return program_words(e) + 2 * BOUNDS
-ADDR_REACH = 64  # the 6-bit address field `a`: jump targets 0..63 (ISA v1: 7 bits)
 REFEREE_ONLY = ("trig", "rel", "tsget", "judge", "waits")
 GLOBAL_WORDS = 8
 FRAC = 16  # bounds are in 1/16 cycle
@@ -135,7 +141,7 @@ class Assembler:
         self.engine = engine
         self.words_max = program_words(engine)
         self.has_bounds = ENGINES[engine]["bounds"] > 0
-        self.names = {}
+        self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # ISA v1 (E1): trig channel masks
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, inexact, is_max); Referee only
         self.notes = []  # reports: splits, rounding
 
@@ -279,10 +285,13 @@ class Assembler:
             values[f] = self.operand(mnemonic, f, a)
         for a in args[len(required):]:
             key = a.lower()
+            enum_f = [f for f in optional if f in T.ENUMS and a in T.ENUMS[f]]  # ISA v1: any optional enum
+            if (key if key in T.FLAG_KEYWORDS else (enum_f or [None])[0]) in values:
+                raise AsmError(f"{mnemonic}: operand {a!r} repeats or contradicts an earlier one")
             if key in T.FLAG_KEYWORDS and key in optional:
                 values[key] = 1
-            elif "push" in optional and a in T.ENUMS["push"]:
-                values["push"] = T.ENUMS["push"][a]
+            elif enum_f:
+                values[enum_f[0]] = T.ENUMS[enum_f[0]][a]
             else:
                 raise AsmError(f"{mnemonic}: unexpected operand {a!r}")
         if mnemonic in ("tmo", "tmon") and "x16" in values:
@@ -298,8 +307,17 @@ class Assembler:
                 values["t"], values["x16"] = units, 1
             else:
                 values["t"] = cyc
-        if mnemonic == "trig" and values.get("e") == T.ENUMS["e"]["last"]:
-            raise AsmError("trig needs rise or fall")
+        if mnemonic in ("trig", "trigq") and values.get("e") == T.ENUMS["e"]["last"]:
+            raise AsmError(f"{mnemonic} needs rise, fall or any")
+        if mnemonic in ("trig", "trigq") and not re.fullmatch(r"\s*CH[0-3](\s*\|\s*CH[0-3])*\s*", args[0]):
+            # v0.3 wrote a channel NUMBER here (trig 1, rise = channel 1); v1 takes a MASK. Only the
+            # names CH0..CH3 joined by | are accepted (as spike/asm_v1.py), so an old source cannot
+            # silently select a different channel.
+            raise AsmError("trig takes a channel mask in v1: write CH0, CH1, CH0|CH1 ... (not a channel number)")
+        if mnemonic == "tsget" and values.get("e") == T.ENUMS["e"]["any"]:
+            raise AsmError("tsget needs rise, fall or last (`tnow` is ISA v1's T, not built yet)")
+        if mnemonic == "shi" and values.get("sm") == T.ENUMS["sm"]["crc"]:
+            raise AsmError("shi has no crc mode")
         return [encode_word(mnemonic, values)]
 
     def operand(self, mnemonic, f, a):
@@ -311,13 +329,8 @@ class Assembler:
             return 0  # filled in by encode (rounding, x16)
         if f == "imm":
             return self.integer(a, -128, 255, "immediate") & 0xFF
-        if f == "a":
-            v = self.integer(a, 0, self.words_max - 1, "address")
-            if v >= ADDR_REACH:
-                raise AsmError(f"{mnemonic} {a}: target {v} is beyond word {ADDR_REACH - 1}; the address field "
-                               f"reaches 0..{ADDR_REACH - 1} until ISA v1 (words {ADDR_REACH}.."
-                               f"{self.words_max - 1} run only by falling through from word {ADDR_REACH - 1})")
-            return v
+        if f == "a":  # below the engine's size (ISA-V1-DIFF 7, post-tag diff 3: the hardware goes to 0)
+            return self.integer(a, 0, self.words_max - 1, "address")
         return self.integer(a, 0, (1 << width) - 1, f"operand {f}")
 
     # -- image --------------------------------------------------------------

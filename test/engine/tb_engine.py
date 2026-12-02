@@ -471,7 +471,7 @@ async def lockstep_back_to_back_judges(dut):
 .bound 1, max, 200ns
 .bound 2, min, 50ns
 .bound 6, max, 1us             ; slot 6: no stats
-        trig 1, rise
+        trig CH1, rise
 loop:   tmon 1023, x16
         waits
         jt   loop

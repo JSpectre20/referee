@@ -71,3 +71,27 @@ I, L, the symmetric option (owner).
   512,352 um2 (the v0.3 chip: 474,931, hardened at 54.5%). Scaled by the v0.3 chip's
   hardened / synthesized ratio (1.386): A 63%, B 66%, C 59% of the 8x4 core before the v1 units of
   slices 2-11 (estimated +5.4 to +8.2%).
+
+## Slice 2 as built
+
+- `isa.yaml`'s fields, enums, aliases, reserved opcodes and instructions are ISA v1.0's (copied from
+  `spike/isa_v1.yaml`; `test_encodings_are_the_tags` checks the generated tables against the tag's);
+  its other sections still describe the chip as built, with the slice status in its header.
+- C1: `a` is 7 bits, every word of an engine is a target. A target at or above the engine's size
+  (80-, 96-, 112-word engines) sets pc to 0, and the assembler refuses it: `spike/ISA-V1-DIFF.md`
+  section 7, post-tag diff 3 (the tag's model fetched the image word at that address; **awaiting the
+  owner's confirmation**). `c` is 4 bits; Z, U, A and W read 0 until slices 11, 11, 4 / 5 and 8.
+- E1: TRIG keeps a 4-bit mask and the kind (6 flops, was 4); the snapshot takes the armed rises and
+  falls as two masks and remembers every armed edge reported in r (none of them is ORD).
+- New opcodes (CRCP, BSC, TSTS, RESYNC, DESYNC, TRIGQ) and the reserved 0x1A / 0x1B are NOPs (the
+  engine's `default`); `sm`, `o`, push mode 3 and TSGET e = 3 keep their v0.3 effect.
+- Firmware and tests: `trig 1, rise` -> `trig CH1, rise` (the only source change); `tools/refasm.py`
+  takes CH0..CH3 masks, optional enum operands in any order, and refuses `trig` with a number.
+- Lockstep: `tools/refmodel.py` is the two-engine wrapper of `model_v1.Model` (switches `SLICES`,
+  `BUILT = 2`). With every switch on, a wrapped engine equals `model_v1.Model` cycle for cycle on
+  random v1 programs with judge traffic (`test_wrapper_with_every_switch_on_is_the_tags_model`); the
+  run of `spike/tests/test_v1_core.py` and the review 9 / 10 regressions through the wrapper is due
+  once enough switches are on for those programs to mean something (slices 3-9).
+- Spec housekeeping: `spike/ISA-V1-DIFF.md` section 7 (post-tag diffs 1-3 and the text-only
+  corrections); `spike/asm_v1.py` writes 0 in a Player image's bound and configuration words
+  (`player=True`, `--player`).

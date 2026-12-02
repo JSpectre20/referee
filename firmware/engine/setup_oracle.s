@@ -8,7 +8,7 @@
 .bound 0, min, 400ns             ; 16 cycles at 40 MHz, 24 at 60 (exact)
 .bound 1, max, 700ns             ; 28 cycles at 40 MHz, 42 at 60 (exact)
 
-        trig 1, rise
+        trig CH1, rise
 loop:   tmon 1023, x16
         waits
         jt   loop                ; no clock edge for 273 us: wait again

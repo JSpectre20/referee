@@ -6,7 +6,7 @@
 ; Channels: 0 = SDA (ui_in[4]), 1 = SCL (ui_in[5]); non-intrusive.
 .bound 0, min, 100ns         ; Fast-mode tSU;DAT
 
-        trig 1, rise         ; snapshot on every SCL rise
+        trig CH1, rise       ; snapshot on every SCL rise
 loop:   tmon 1023, x16       ; 273 us without an SCL rise = bus idle
         waits
         jt   bus_idle

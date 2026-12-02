@@ -809,12 +809,12 @@ async def player_referee_instructions(dut):
     docs/isa-timing.md 0b diff 17 says: TRIG, REL and JUDGE do nothing, WAITS can only
     time out (T = 1), S is never set. A JUDGE on the Player produces no verdict, stats
     or VERDICT_OVF anywhere (not even in the Referee's FIFO), and the Player answers no
-    drain, stats or LOST command. The program also runs past word 63 by falling through
-    (the address field reaches 0..63 until ISA v1's C1)."""
+    drain, stats or LOST command. The program also runs past word 63 (by falling through).
+    """
     h = await start(dut)
     src = """
         ldsr 0x11
-        trig 1, rise         ; no trigger on the Player
+        trig CH1, rise       ; no trigger on the Player
         rel
         tsget X, 0, rise     ; X <- 0
         judge 0, raw         ; nothing
@@ -892,7 +892,7 @@ async def referee_judges_player_i2c(dut):
     referee = """
 .bound 0, min, 100ns         ; Fast-mode tSU;DAT
 .bound 1, min, 1260ns        ; a bound the bus meets on some rises and breaks on others
-        trig 1, rise         ; channel 1 = SCL
+        trig CH1, rise       ; channel 1 = SCL
 loop:   tmon 1023, x16
         waits
         jt   loop

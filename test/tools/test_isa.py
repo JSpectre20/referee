@@ -16,7 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import isa_tables as T  # noqa: E402
 import refasm  # noqa: E402
+import refmodel  # noqa: E402
 from refmodel import Model, verdict_rule  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "spike"))
+import asm_v1  # noqa: E402
+import model_v1  # noqa: E402
 
 FW = ROOT / "firmware" / "engine"
 
@@ -30,7 +35,7 @@ def test_opcodes_unique_and_reserved_unused():
     ops = [v["opcode"] for v in T.INSTR.values()]
     assert len(ops) == len(set(ops))
     assert not set(ops) & set(T.RESERVED_OPCODES)
-    assert T.RESERVED_OPCODES == [0x18, 0x19, 0x1A, 0x1B]
+    assert T.RESERVED_OPCODES == [0x1A, 0x1B]  # ISA v1: TWIN / TSHORT became image configuration
 
 
 def test_encode_decode_round_trip():
@@ -75,13 +80,27 @@ def test_timeouts_round_up_and_use_x16():
 
 
 def test_aliases_and_enums():
-    _, w = asm("x: jnc x\njt x\ntsget Y, 3, last\njudge 5, raw, nonpass\ntrig 2, fall")
+    _, w = asm("x: jnc x\njt x\ntsget Y, 3, last\njudge 5, raw, nonpass\ntrig CH2, fall\ntrig CH0|CH3, any\njnw x")
     assert refasm.decode_word(w[0]) == ("br", {"c": T.ENUMS["c"]["nC"], "a": 0})
     assert refasm.decode_word(w[1]) == ("br", {"c": T.ENUMS["c"]["T"], "a": 0})
     assert refasm.decode_word(w[2]) == ("tsget", {"r": 1, "ch": 3, "e": 2})
     assert refasm.decode_word(w[3]) == ("judge", {"b": 5, "raw": 1, "push": 1})
-    with pytest.raises(refasm.AsmError):
-        asm("trig 0, last")
+    assert refasm.decode_word(w[4]) == ("trig", {"tm": 4, "e": 1})
+    assert refasm.decode_word(w[5]) == ("trig", {"tm": 9, "e": 3})
+    assert refasm.decode_word(w[6]) == ("br", {"c": T.ENUMS["c"]["nW"], "a": 0})
+    for bad in ("trig CH0, last", "trig 1, rise", "tsget X, 0, any", "shi 3, crc"):
+        with pytest.raises(refasm.AsmError):
+            asm(bad)
+
+
+def test_encodings_are_the_tags():
+    """isa.yaml's encodings (RTL v1 slice 2) are the tag's (spike/isa_v1.yaml, isa-v1.0)."""
+    sys.path.insert(0, str(ROOT / "spike"))
+    import isa_tables_v1 as V
+    assert (T.FIELDS, T.ENUMS, T.ALIASES, T.FLAG_KEYWORDS, T.RESERVED_OPCODES) == \
+        (V.FIELDS, V.ENUMS, V.ALIASES, V.FLAG_KEYWORDS, V.RESERVED_OPCODES)
+    assert {k: (v["opcode"], v["operands"]) for k, v in T.INSTR.items()} == \
+        {k: (v["opcode"], v["operands"]) for k, v in V.INSTR.items()}
 
 
 def test_bounds_two_sided_rounding():
@@ -109,7 +128,7 @@ def test_firmware_examples_assemble():
         for clock in (40e6, 60e6):  # the firmware is clock-independent: both clocks must work
             a = refasm.Assembler(clock)
             words = a.assemble(f.read_text())
-            assert 0 < len(words) <= 64, (f.name, clock)
+            assert 0 < len(words) <= refasm.program_words(0), (f.name, clock)
 
 
 def test_verdict_rule_is_sound_by_brute_force():
@@ -244,7 +263,7 @@ def test_model_spi_sck_half_periods_exact(cpha, cpol, half, cycles):
 def test_player_image_layout_and_limits():
     """Image format 5 for both engines (docs/isa-timing.md 0b, diff 24): P program words, 16 x 2
     bound words (the Player's 0), the claimed-pin mask at P + 32, 6 configuration words (0);
-    P + 39 words. Targets stay below 64 (words 64.. by fall-through only)."""
+    P + 39 words. A target must be below the engine's size (ISA-V1-DIFF 7, post-tag diff 3)."""
     pw = refasm.program_words(refasm.PLAYER)
     a = refasm.Assembler(60e6, refasm.PLAYER)
     src = "set 2, 1\n" + "nop\n" * 62 + "x: set 5, 0\n" + "nop\n" * (pw - 65) + "jmp 0\n"
@@ -261,8 +280,9 @@ def test_player_image_layout_and_limits():
     rimg = r.image(r.assemble(".bound 15, max, 1us\nset 1, 0"))  # 1 us = 60 cycles = 960/16
     assert len(rimg) == rw + 39 and rimg[rw + 32] == 1 << 1
     assert rimg[rw + 30] == 960 >> 4 and rimg[rw + 31] == 1 << 10, "bound 15 = the last two bound words"
-    with pytest.raises(refasm.AsmError, match="beyond word 63"):
-        refasm.Assembler(None, refasm.PLAYER).assemble("nop\n" * 64 + "x: nop\njmp x")
+    assert refasm.Assembler(None, refasm.PLAYER).assemble("nop\n" * 64 + "x: nop\njmp x")[-1] & 0x7F == 64
+    with pytest.raises(refasm.AsmError, match="out of range"):
+        refasm.Assembler(None, refasm.PLAYER).assemble(f"jmp {pw}")
     with pytest.raises(refasm.AsmError, match="no bounds table"):
         refasm.Assembler(60e6, refasm.PLAYER).assemble(".bound 0, min, 100ns\nnop")
     with pytest.raises(refasm.AsmError, match=f"holds {pw}"):
@@ -270,7 +290,7 @@ def test_player_image_layout_and_limits():
     with pytest.raises(refasm.AsmError, match=f"holds {rw}"):
         refasm.Assembler(None, refasm.REFEREE).assemble("nop\n" * (rw + 1))
     b = refasm.Assembler(None, refasm.PLAYER)
-    b.assemble("trig 0, rise\nwaits\njudge 0")
+    b.assemble("trig CH0, rise\nwaits\njudge 0")
     assert sum("on the Player" in n for n in b.notes) == 3, "referee instructions are reported"
 
 
@@ -280,7 +300,7 @@ def test_model_player_semantics():
     JUDGE do nothing, S stays 0, the pc runs 63 -> 64 -> ... -> P-1 -> 0 on both engines,
     and the Player's RUN does not clear edge_ts `missed`. The RUN check takes 8 + P + 39
     cycles (format 5)."""
-    head = "ldsr 0xAB\nldrc 5\ntsget X, 0, rise\ntrig 1, rise\nrel\njudge 0, raw\ntmon 20\nwaits\n"
+    head = "ldsr 0xAB\nldrc 5\ntsget X, 0, rise\ntrig CH1, rise\nrel\njudge 0, raw\ntmon 20\nwaits\n"
     traces = []
     for e in (refasm.REFEREE, refasm.PLAYER):
         a = refasm.Assembler(60e6, e)
@@ -311,3 +331,88 @@ def test_model_player_semantics():
     for pcs, en in (([x[0] for x in tp], p), ([x[0] for x in tr], r)):
         last = en.words - 1
         assert 64 in pcs and last in pcs and pcs[pcs.index(last) + 1] == 0, "63 -> 64 .. P-1 -> 0"
+
+
+# -----------------------------------------------------------------------------
+# The lockstep model: a wrapper of spike/model_v1.py (tools/refmodel.py)
+# -----------------------------------------------------------------------------
+
+
+def _random_v1_image(rng, words, bitstream):
+    a = asm_v1.Assembler(None, words)
+    for b in range(16):
+        n_lo = rng.randrange(-200, 600)
+        a.bounds[b] = (n_lo & 0xFFFFF, rng.randrange(0, 64), rng.randrange(2))
+    a.twin = [[rng.randrange(0, 8), rng.randrange(0, 8)] for _ in range(4)]
+    a.short = [rng.randrange(0, 8) for _ in range(4)]
+    prog = []
+    for _ in range(words):
+        m = rng.choice([n for n in T.INSTR if n != "halt"])
+        vals = {f: rng.randrange(1 << (T.FIELDS[f][0] - T.FIELDS[f][1] + 1)) for f, _ in T.INSTR[m]["operands"]}
+        if m == "waitd":
+            vals["n"] = rng.randrange(0, 12)
+        if m in ("tmo", "tmon"):
+            vals["t"], vals["x16"] = rng.randrange(0, 40), 0
+        prog.append(refasm.encode_word(m, vals))
+    img = a.image(prog)
+    img[words + 32] &= 0xFF  # claim only pins 0..7 (the tests give them to engine 0)
+    return img
+
+
+@pytest.mark.parametrize("bitstream", [False, True])
+def test_wrapper_with_every_switch_on_is_the_tags_model(bitstream):
+    """With every slice's switch on, a wrapped engine is spike/model_v1.Model cycle for cycle
+    (128 words: no jump target at or above the size, so post-tag diff 3 never applies)."""
+    rng = random.Random(11 + bitstream)
+    for _ in range(4):
+        img = _random_v1_image(rng, 128, bitstream)
+        glob = refasm.global_image({p: (1, rng.choice([1, 2])) for p in range(8)}, [0, 0, 0, 0])
+        ours = refmodel.V1Engine(0, 128, True, refmodel.switches(99))
+        ours.bitstream = bitstream
+        tag = model_v1.Model(words=128, depth=2, bitstream=bitstream)
+        for md in (ours, tag):
+            for i, w in enumerate(glob):
+                md.write_global(i, w)
+            for i, w in enumerate(img):
+                md.write_engine(i, w)
+            md.set_crc(0, refasm.crc16(glob))
+            md.set_crc(1, refasm.crc16(img))
+            md.step(0, 0)
+            assert md.run()
+        ui = uio = 0
+        for c in range(3000):
+            if rng.random() < 0.3:
+                ui, uio = rng.randrange(256), rng.randrange(256)
+            for md in (ours, tag):
+                if c % 7 == 0:
+                    md.in_push(c & 0xFF)
+                if c % 5 == 0:
+                    md.out_pop()
+                    md.verdict_pop()
+                md.step(ui, uio)
+            o, t = model_v1.Model.observe(ours), tag.observe()
+            assert o == t, (c, {k: (o[k], t[k]) for k in o if o[k] != t[k]})
+        assert ours.ran and not ours.crc_fail
+
+
+def test_wrapper_slice2_jump_past_the_size_goes_to_0():
+    """ISA-V1-DIFF 7, post-tag diff 3: a JMP target at or above the engine's size sets pc to 0."""
+    en = refmodel.V1Engine(1, 96, False, refmodel.switches())
+    en.img[:3] = [refasm.encode_word("nop", {}), refasm.encode_word("jmp", {"a": 100}), refasm.encode_word("halt", {})]
+    en.state = "running"
+    pcs = []
+    for _ in range(3):
+        en.step(0, 0)
+        pcs.append(en.pc)
+    assert pcs == [1, 0, 1]
+
+
+def test_asm_v1_player_image_writes_zero_bounds_and_configuration():
+    """ISA-V1-DIFF 7, post-tag diff 1: a Player image's words P..P+38 other than the pin mask are 0."""
+    src = ".bound 0, min, 100ns\n.twin 0, 5, any\n.tshort 1, 9\nset 2, 1"
+    for player in (False, True):
+        a = asm_v1.Assembler(60e6, 96, player=player)
+        img = a.image(a.assemble(src))
+        assert img[96 + 32] == 1 << 2
+        others = img[96:96 + 32] + img[96 + 33:]
+        assert (any(others) if not player else others == [0] * 38), player

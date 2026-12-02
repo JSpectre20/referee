@@ -1154,3 +1154,25 @@ guards).
 | **Total** | **about 33,600 (2.8% of the 8x4 core) with T, 33,200 without**, before G and the stats counters (37,600; section 5), and the Referee's program memory (112 / 128 words: +48 / +64 words x 16 bits over the RTL's 64; Claude's synthesis estimate decides) |
 
 The plan's budget for the ISA v1 additions was 28,000 um2 (it predates W, M and the per-channel F).
+
+## 7. Post-tag diffs (v1.1, under the change gate)
+
+Numbered changes after the tag `isa-v1.0`, each with its date and who decided it. The RTL, the
+tools and `spike/` follow them; the tag's text above is unchanged except where noted.
+
+1. **Player image (owner, 2 Dec 2026; RTL v1 slice 1).** Player: image words P..P+38 other than the
+   pin mask must be 0; the RUN check refuses otherwise. (The Player stores only its program and the
+   claimed-pin mask; the other words read 0, so the CRC the RUN check computes differs from the
+   host's.) `spike/asm_v1.py` writes 0 there for `Assembler(..., player=True)` / `--player`.
+2. **Configuration words (owner, 2 Dec 2026; RTL v1 slice 1).** Bits 15:12 of the six configuration
+   words (P+33..P+38) must be 0; the RUN check refuses otherwise (they are stored as 12 bits).
+3. **A jump target at or above the engine's size (RTL v1 slice 2, 2 Dec 2026; awaiting the owner's
+   confirmation).** The 7-bit address `a` can name a word at or above P in an engine of 80, 96 or
+   112 words. JMP, BR and LOOP with such a target set pc to 0 (the assembler refuses the target).
+   The tag's model fetched the image word at that address (a bound or configuration word), which
+   the hardware does not have in its program memory.
+
+Text-only corrections (no semantics): `isa_v1.yaml` global word 1 "format version (4)" -> (5), the
+`per_engine` comment "image format 4" -> 5, `edge_ts_snapshot.seen` "8 + P + 33" -> "8 + P + 39";
+`asm_v1.Assembler.image` docstring "format 4" -> 5; `model_v1.py` docstring "format 4, 161 words" ->
+"format 5, 167 words" (and the RUN-check comment, 8 + 167); `spike/README.md` "image format 4" -> 5.
