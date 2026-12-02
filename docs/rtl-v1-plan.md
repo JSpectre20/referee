@@ -1,0 +1,73 @@
+# RTL v1: slices from ISA v0.3 to ISA v1.0
+
+Written 2 December 2026. The spec is the tag `isa-v1.0` (`spike/ISA-V1-DIFF.md`, `spike/isa_v1.yaml`,
+`spike/model_v1.py`). Dates: first v1 hardening about 10 December, feature complete 18 December, RTL
+freeze 21 December (`docs/fallback.md`).
+
+**The rule for every slice.** A slice is merged only when it leaves a working chip: Verilator
+`-Wall` clean, the chip tests (`test/`, `make`) and the engine lockstep (`pytest engine`) green, the
+formal jobs it touches passing, and `isagen --check` clean. So whatever is merged on 18 December is
+a coherent chip, and its claims are exactly the merged slices (the fallback page's "adjusted feature
+by feature"). Every slice keeps the three hardening variants buildable by parameters alone: A
+(Referee 112 / Player 96 / min-max on), B (128 / 96 / on), C (112 / 80 / off).
+
+**Lockstep model.** Slice 1 keeps the v0.3 model (`tools/refmodel.py`, two engines), extended with
+the image format, the sizes and the stats switch: `spike/model_v1.py` is a one-engine model that
+decodes v1 encodings, and the RTL still executes v0.3 encodings in slice 1, so lockstep against it
+would fail on every branch. Slice 2 switches the decode to v1 and, with it, the harness: a two-engine
+wrapper of `model_v1.Model` (Referee `bitstream=False`, Player `bitstream=True`) with one feature
+switch per later slice. Each slice turns its switch on; with every switch on the wrapper is the tag's
+model (checked by running `spike/tests/test_v1_core.py` and the review 9 / 10 regressions through
+it). Model switches that do not exist yet are added in the wrapper, never in `spike/`.
+
+## The slices (must-haves first, in dependency order)
+
+| # | Slice | Spec (ISA-V1-DIFF) | RTL files | Gate: tests and formal (2.V) | Days |
+| --- | --- | --- | --- | --- | --- |
+| 1 | **Foundation (done):** sizes and min / max stats as parameters; image format 5, 8-bit image address; host `W` / `w`, CRC at `r` 0xFF | 5 (image format 5, Referee memory), stats parameter | engine.v, engine_sys.v, project.v, host_port.v; isagen, refasm, refmodel, referee_host | lockstep at 112 / 96, 128 / 96, 112 / 80 without min / max, 64 / 128; chip tests; engine.sby `prove`, `cover`, `tie_timeout` (properties 6, 6b, 7, 12b at 8 bits) | 1 |
+| 2 | **v1 decode cutover:** 7-bit `a`, 4-bit `c` (Z, U, A, W read 0 until their slices), the `trig` mask (E1), new opcodes decode (NOP until their slice), firmware ported to v1 sources | C1, E1 | engine.v, isa.yaml becomes the v1 text, isagen, firmware/engine, test.py | lockstep vs the model_v1 wrapper; chip tests with v1 firmware; engine.sby | 2 |
+| 3 | **Soundness core: queue and poison:** snapshot queue depth 2, REL pops, the released head stays readable (F6), gap mark, poison / `resync` / `desync`, header bit 10, LOST redefined, tag reset F = 1 (F2), epoch-reuse invalidation (F7, P-E1) | Q, P, 2.M (F2 / F7 parts) | snapshot.v (queue), engine.v | P / Q row: snapshot lemma per entry, queue constancy, LOST, gap poisons exactly at the head, RESYNC needs S and the read mark; test_poison_*, test_f6_*, test_f7_* in lockstep | 2.5 |
+| 4 | **Verdict: guard band and flag JUDGE:** signed n_lo + 10-bit width, `judge b, flag` (C / A written at the end of the cycle after issue) | D, J | verdict.v, engine.v; verdict.sby comb tasks | verdict `comb` re-proved with width (D is brute-forced in the spike); J timing in lockstep; I2C referee J tests | 1 |
+| 5 | **Snapshot tests and the second trigger term:** `tsts` + flag A, `trigq` | E2, K | snapshot.v, engine.v | lockstep with `i2c_fm_referee.s` on synthetic waves; snap formal (level / trig / armed copied with the entry) | 1 |
+| 6 | **Candidate M:** SEEN per register (cleared by the Referee's start only), OLD-OK / YOUNG at TSGET, `m_rule` (+-8,192), the SEEN rule of reporting JUDGEs, (O2) +-64 for flag JUDGEs | M | edge_ts.v, snapshot.v, engine.v, verdict.v | M1-M6 (M4 / M5 in the prove4 / prove8 harness, free mux word); negative controls (young = fresh; pre-RUN X; fresh not-SEEN end exact) | 2 |
+| 7 | **Per-channel short-level taint:** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
+| 8 | **Close-edge windows:** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
+| 9 | **`tnow`:** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
+| 10 | **CUT FIRST:** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
+| 11 | **SHOULD:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
+
+Total about 16 days. Slices 1-5 (about 7.5 days) are in for the first hardening run on about 10
+December: they carry the decode, the queue (the largest area item, about 14,000 um2) and the verdict
+path, which is what the area and timing estimate is least sure of. Slices 6-9 follow on 11-17
+December; 10 and 11 only if the must-haves are green with time left.
+
+**Cut order if time runs out** (each cut leaves the chip of the slices before it): first slice 10
+(16 counters for bounds 4..15, then the G pin), then slice 11 (C2 first, then A: without A the SPI
+referee's `cmp 1, o` becomes `cmp 1` on the single SR, an equivalent program). The must-haves 1-9
+are not cut; if one of them is not green on 18 December, the green build before it ships and its
+features are claimed as "modelled, not in silicon" (`docs/fallback.md`). Within the must-haves, W
+(8) is soundness and stays ahead of T (9), which adds coverage. Variant C's switch
+(`STATS_MINMAX = 0`, Player 80 words) is the area valve, independent of the cuts.
+
+**Dropped, not planned:** B (second loop counter), C3 (bit stuffing) and the CAN programs, C4, H,
+I, L, the symmetric option (owner).
+
+## Slice 1 as built
+
+- Parameters `REFEREE_WORDS` (112), `PLAYER_WORDS` (96), `STATS_MINMAX` (1) on the top module, passed
+  through `engine_sys` to `engine`; the defaults are generated from `isa.yaml` `engines.kinds`. Tests
+  pick a variant with the same names as environment variables (test/Makefile, test_engine.py), and
+  `variant_parameters_match_the_tools` checks the RTL and the tools agree.
+- Image format 5 for both engines: program, 16 x 2 bound words, mask at P + 32, 6 configuration words
+  (12 bits kept, not used yet); the Player keeps only its program and mask (other words read 0). The
+  image, readback and RUN-check addresses are 8 bits; the check takes 8 + P + 39 cycles.
+- Host: `W` (0x57) the Referee's image, `w` (0x77) the Player's, A = 8-bit address; an engine's
+  computed CRC moved from `r` addr 0x80 (now an image word) to 0xFF (`docs/isa-timing.md` 0b, diff 24).
+- The ISA is still v0.3: jump targets 0..63, words 64.. of both engines by falling through.
+- Measured (Yosys, IHP sg13g2 typical liberty, synthesis before place and route): Referee engine
+  304,569 / 327,139 / 353,308 um2 at 96 / 112 / 128 words, +267 flip-flops per 16 words at every
+  step (nothing pruned: every image address is in range), about 1,520 um2 per word; min / max off
+  saves 14,008 um2. Player 152,476 / 177,304 at 80 / 96. Whole chip: A 552,050, B 577,553, C
+  512,352 um2 (the v0.3 chip: 474,931, hardened at 54.5%). Scaled by the v0.3 chip's
+  hardened / synthesized ratio (1.386): A 63%, B 66%, C 59% of the 8x4 core before the v1 units of
+  slices 2-11 (estimated +5.4 to +8.2%).
