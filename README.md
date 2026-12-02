@@ -66,7 +66,7 @@ start bit), so until the proof for falling edges is done they rest on the eviden
 not on the proof. Rules with intervals over 273 µs (a 1-Wire reset pulse, infrared remote
 codes) wait for long-interval timestamps.
 
-## Status (26 November 2026)
+## Status (2 December 2026)
 
 | Part | State |
 | --- | --- |
@@ -76,6 +76,7 @@ codes) wait for long-interval timestamps.
 | Tests | 17 chip-level tests through the pins (cocotb), including an independent oracle that checks every verdict against the interval it generated; 39 unit and lockstep tests, including the engine RTL run in lockstep with a reference model (the model's tables and the RTL's are generated from the same ISA file). One of the 39 covers `seq`, an earlier sequencer that is no longer in the chip |
 | Proofs | verdict soundness, edge timestamps, engine properties, UART; each has negative controls that must fail |
 | Hardening | Two engines on 8x4 tiles, the competition's final size (run 44425384876, 19 November): hardening, the Tiny Tapeout precheck and the gate-level tests pass, the gate-level tests both with every flip-flop starting at X and with them starting at 0, at 1 and at random. 60 MHz is met at the slow corner with +1.34 ns (typical +6.9 ns), hold is clean, and the design uses 54.4% of the core. Three earlier runs missed (by 1.77 ns, 0.19 ns, then a gate-level failure); each cause and fix is in the [write-up's bug ledger](docs/writeup.md#8-bug-ledger), rows 15, 16, 30 and 31. The one-engine chip (13 November) had +2.7 ns at 34.5% |
+| ISA v1 | **specified and checked on the reference model, tagged `isa-v1.0` (1 December), not in the RTL yet.** It adds the declared bus envelope, the per-channel short-level flag, idle-safe judging, `tnow`, the snapshot queue and event-loss poison, and referees for eight of the nine I2C Fast-mode rules, SPI and UART. The RTL work is under way; [`docs/fallback.md`](docs/fallback.md) says what ships and what is claimed if it misses the 20 December release candidate |
 | Real hardware | none yet: no chip, no FPGA run, no bench measurement |
 
 ## Try it
@@ -135,12 +136,19 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 2. **November:** size the next ISA by writing the firmware first, on the reference model:
    I2C and SPI targets, UART with parity, CAN, and the full I2C Fast-mode rule set. An
    instruction-set addition that fewer than two real programs use is dropped.
-3. **By 14 December:** ISA v1 in the RTL (the soundness set, idle-safe judging, the per-channel
-   short-level threshold, a larger Referee), hardening runs around 5, 10 and 13 December, then the
-   RTL freeze on 14 December (moved once from 7 December).
-4. **After the freeze:** protocols and timing rules written against the frozen chip, to show
-   what it can do that it was not designed for; a timing report on a real third-party I2C bus.
-5. **January 2027:** final hardening and submission.
+3. **Done (1 December):** ISA v1.0 specified and checked on the reference model, tagged `isa-v1.0`
+   after the tenth independent review ([`spike/ISA-V1-DIFF.md`](spike/ISA-V1-DIFF.md)).
+4. **By 21 December:** ISA v1 in the RTL (the soundness set, idle-safe judging, the per-channel
+   short-level threshold, a 112-word Referee). The first v1 hardening, around 10 December, builds
+   three variants in parallel. Feature complete on 18 December, release candidate on 20 December,
+   RTL freeze on 21 December (moved twice: from 7 December to 14 December, then to 21 December).
+   If no v1 build is green by 18 December, the release candidate is today's chip, with the claims
+   in [`docs/fallback.md`](docs/fallback.md).
+5. **22 December - 5 January:** protocols and timing rules written against the frozen chip, to
+   show what it can do that it was not designed for; a timing report on a real third-party I2C
+   bus; board runs; proofs on the frozen RTL.
+6. **6 - 15 January 2027:** final hardening, write-up, video; submission on 15 January (the
+   deadline is 18 January).
 
 ## License
 

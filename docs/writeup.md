@@ -234,10 +234,18 @@ ISA v1.0 tag on 21 November). **Everything in this section is in the model, not 
 - **The short-level taint.** A timestamp next to a level that, as sampled, lasted 5 cycles or less
   is flagged, so its verdict is CAN'T TELL. The proofs assume levels of at least 4 cycles; this
   puts a hardware flag on that assumption instead of trusting it.
-- **The Referee gets 112 or 128 words** (owner, 18 November; first set at 96, but the stateless
-  I2C referee then used 96 of 96, leaving no room for a firmware fix after the freeze): 128 if a
-  local synthesis estimate of the full v1 projects a build under about 4 hours with at least +1 ns
-  of slack, otherwise 112. The Player stays at 96. The RTL change needs another hardening run.
+- **The Referee gets 112 words** (owner, 18 November: 112 or 128; first set at 96, but the
+  stateless I2C referee then used 96 of 96, leaving no room for a firmware fix after the freeze).
+  Decided on 2 December from a synthesis estimate of the full v1: about 67-71% of the core at
+  112 words, 69-74% at 128 (per-module synthesis with the IHP cell library, calibrated to the
+  two-engine chip's hardened area; the v1 additions are counted from flip-flop numbers, so they
+  are uncertain by about 40%). Memory sizes and the min / max statistics are RTL parameters. The
+  first v1 hardening builds three variants in parallel: Referee 112 / Player 96 (the plan),
+  128 / 96 (taken only if it meets the same rule: at least +1 ns, under about 4 hours) and
+  112 / 80 without min / max statistics (the safety valve). The estimate also settled queue depth 2
+  (depth 4 adds 3-4%) and dropped the symmetric option (both engines with CRC and bit stuffing,
+  +5.5-6.5%). Bit stuffing (C3) and the CAN programs go with it; the CRC unit stays on the
+  Player for UART parity.
 - **The stateless I2C referee (in the model; under independent review, not yet committed).** The
   earlier referee (82 words) kept one bit of protocol state; the stateless one reads it from the
   snapshot with J, so an ambiguous event skips its own verdict instead of poisoning those after it.
@@ -344,7 +352,7 @@ the generated programs must pass the same tests; rules that need state stay hand
 labelled as such. The time-boxed firmware proof is to target the generated template (sound for any
 channels and bound), not one hand-written program; a bounded proof is the honest fallback.
 
-**Planned (after the 14 December RTL freeze): 4-5 new referees written from datasheets as tables**,
+**Planned (after the 21 December RTL freeze): 4-5 new referees written from datasheets as tables**,
 on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
 lines each took logged. That is the test of the thesis: rules written after the hardware was fixed.
 
@@ -388,7 +396,7 @@ corrected, and how, is part of the method.
 | 29 | Measurement 2's headline (96.3%, target 95%) combined two widened definitions: a band extension (a START / STOP whose own SCL fall is in the 300 ns band) and a new "u" category (gross violations within the verdict rule's own uncertainty); with the strict 300 ns band alone it is 89.8%. The slow bus's misses were wrongly explained by edge spacing; most sit inside bound 12's own guard band | review 5's recomputation | a target met by redefining the measurement | all three numbers reported with their definitions: 89.8% (strict band), 94.4% (with the band extension), 96.3% (also excluding "u"); "u" kept only if it is exactly the edges within the proved ordering window, to be confirmed by measurement; the slow-bus cause corrected in section 6 with the next model commit (in progress) |
 | 30 | A NAKed host command still returned a data byte read from image memory; a test passed only because earlier tests had written that memory | the first two-engine gate-level run (12 of 17 tests failed), then running each test alone | stale memory in host replies; a test suite that depended on its order | every NAK's data byte is the command byte (spec diff 23; a refused RUN replies 15 52); every NAK in every chip test is checked; every chip test also runs on its own (17 single runs pass); the new checks fail on the old RTL and on the old netlist; hardening run 44425384876 green |
 | 31 | Gate-level X pessimism: one bit of the Referee's CRC register stayed X through reset (the synthesized reset path computes NOT(q AND NOT q): 1 in silicon, X in simulation), so the RUN check could not be shown at gate level | the same gate-level run, diagnosed in a local gate-level simulation (the first failing test, `no_pin_driven_before_first_run`, passes with flip-flops powering up 0 and with 1) | none in silicon, but a gate that could not show the RUN check | the CRC registers rewritten as one next-state expression each, the seed forced through its own term with the update nets kept as a synthesis cut point (cycle-identical: formal property 14, a mutant fails it); gate-level tests also run with flip-flops powering up at 0, at 1 and at random (two fixed seeds); the X-start run stays required; any future case needs an explicit, reviewed per-flop waiver, never a relaxed gate. Hardening run 44425384876: the X-start run and all four power-up runs pass |
-| 32 | Planning mistakes in our own plan, caught by checking it against the code: the cost of a 128-word Referee was estimated at +25k µm² from 96 words; the RTL Referee has 64. Claude's first correction (about +50k) was also too low: a local synthesis (64 vs 80 words, every address still in range) gives about 1,290 µm² per word before hardening, about 1,580 after (each word has a write enable and two read ports), so +64 words is about +100k µm², 54.5% to about 63% of the core before the other v1 additions. Also, the rule-table front end was scheduled before RTL v1 | Claude's check of the plan against the code, then a synthesis measurement | an area overrun; hardware work squeezed against the then-planned 7 December freeze (now 14 December) | a local synthesis estimate of the full v1 decides 112 or 128 words; RTL v1 before the front end (software keeps improving after the freeze) |
+| 32 | Planning mistakes in our own plan, caught by checking it against the code: the cost of a 128-word Referee was estimated at +25k µm² from 96 words; the RTL Referee has 64. Claude's first correction (about +50k) was also too low: a local synthesis (64 vs 80 words, every address still in range) gives about 1,290 µm² per word before hardening, about 1,580 after (each word has a write enable and two read ports), so +64 words is about +100k µm², 54.5% to about 63% of the core before the other v1 additions. That too was low: on 2 December, a synthesis with the IHP cell library, calibrated against the whole two-engine chip (474,931 µm² synthesized, 658,377 µm² hardened: a factor of 1.39), gives 1,460-1,590 µm² per word before hardening and about 1,800-2,200 after, so +64 words is +9.4% to +11.7% of the core. Also, the rule-table front end was scheduled before RTL v1 | Claude's check of the plan against the code, then a synthesis measurement | an area overrun; hardware work squeezed against the then-planned 7 December freeze (now 21 December) | the full-v1 estimate (2 December) decided 112 words, with 128 built in parallel and taken only if it meets the same rule; RTL v1 before the front end (software keeps improving after the freeze) |
 
 ## 9. Independent review
 
@@ -493,12 +501,16 @@ is where the AI's part is stated.
 | 18 November | two-engine hardening: -1.77 ns, fixed to -0.19 ns (build 1 h 54 min, 55.2% of the core), then +1.80 ns (1 h 44 min, 54.5%) with the gate-level test red (rows 30, 31); the two reviews' holes fixed in the model; option A; queue depth 2; three measurements; the stateless I2C referee and its review (not yet committed); soundness claims narrowed to the declared bus envelope |
 | 19 November | gate-level fixes; two-engine hardening green throughout (+1.34 ns, 54.4%, 1 h 43 min; gate level with X / 0 / 1 / random start); in the model: the STOP fix, candidate M (idle-safe judging), the per-channel short-level threshold, B dropped, 112- / 128-word Referee (not yet reviewed or committed) |
 | 26 November | two engines merged into `integration` and `main`; RTL freeze moved once, to 14 December, with the scope frozen |
+| 1 December | the tenth independent review of the ISA v1 model: one wrong-verdict path found (a `tnow` kept across four captures) and fixed; ISA v1.0 tagged (`isa-v1.0`) |
+| 2 December | full-v1 area estimate: a 112-word Referee, queue depth 2, no symmetric option; the fallback written down in advance ([`docs/fallback.md`](fallback.md)); RTL freeze moved to 21 December, the extra week for RTL v1 and its verification only |
 
-Planned, in order: the independent review of the ISA v1 model work, its fixes and the ISA v1.0 tag;
-the RTL for ISA v1, must-haves first (the soundness set, candidate M, the per-channel short-level
-threshold, the larger Referee with image format 4, 7-bit addresses), in lockstep with the v1 model,
-with hardening runs around 5, 10 (feature complete) and 13 December (release candidate) and the
-freeze on 14 December; a miss on 13 December ships the last green build's scope. After the freeze:
+Planned, in order: the RTL for ISA v1, must-haves first (the soundness set, candidate M, the
+per-channel short-level threshold, the 112-word Referee with image format 5, 7-bit addresses), in
+lockstep with the v1 model; the first v1 hardening around 10 December (three variants in parallel),
+feature complete on 18 December, release candidate on 20 December, freeze on 21 December. If no v1
+build is green by 18 December, the release candidate is the fallback chip ([`docs/fallback.md`](fallback.md)).
+The extra week goes to RTL v1 and its verification only: no new model features and no further
+review rounds before the freeze. After the freeze (22 December - 5 January):
 a held-out round in which every drawn protocol gets both a speaking program and a referee, the
 rule-table front end, and the time-boxed firmware proof. Also planned:
 one command that reproduces every claim in the README and this write-up and ends PASSED or FAILED,
@@ -506,10 +518,12 @@ and a mutation campaign on the verdict, snapshot, timestamp and poison logic.
 
 | Target date | Milestone |
 | --- | --- |
-| 21 November (missed; the tag now follows the independent review and its fixes) | ISA v1.0 tagged; later changes are numbered diffs under a change gate |
+| 21 November (missed; done 1 December, after the tenth independent review) | ISA v1.0 tagged; later changes are numbered diffs under a change gate |
 | late November | two engines hardened green (done, 19 November); first FPGA run judging a real I2C bus (not yet) |
-| 5, 10, 13 December | hardening runs: first v1 build; feature complete; release candidate (a miss ships the last green build's scope) |
-| 14 December | RTL freeze (moved once from 7 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
-| 20 December | proofs closed, or named as bounded |
+| about 10 December | first v1 hardening: three variants in parallel (Referee 112 / Player 96; 128 / 96; 112 / 80 without min / max statistics) |
+| 18 December | feature complete; if no v1 build is green, the release candidate is the fallback chip |
+| 20 December | release candidate |
+| 21 December | RTL freeze (moved twice: from 7 to 14 December, then to 21 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
+| 22 December - 5 January | held-out round (every drawn protocol gets a speaking program and a referee), board runs, proofs on the frozen RTL closed or named as bounded |
 | after the freeze | new referees written from datasheets as tables (section 7) |
-| January 2027 | final hardening and submission |
+| 6 - 15 January 2027 | final hardening, write-up, video; submission on 15 January (deadline 18 January) |
