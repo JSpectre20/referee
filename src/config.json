@@ -36,6 +36,11 @@
   "PL_RESIZER_SETUP_SLACK_MARGIN": 1.5,
   "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.2,
 
+  "//": "Referee: never use the chip's output pad cells as logic. The PDK's pad library does not mark them",
+  "//": "dont_use and LibreLane offers it to synthesis, which used one as a buffer inside the core; global",
+  "//": "placement then stopped with RSZ-2001 (run 47121094212, LibreLane 3.1.0.dev8).",
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPadOut4mA", "sg13cmos5l_IOPadOut16mA", "sg13cmos5l_IOPadOut30mA"],
+
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
