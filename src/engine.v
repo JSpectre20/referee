@@ -278,6 +278,33 @@ module engine #(
   // Image (flip-flops; contents undefined until loaded: the CRC check guards RUN)
   // ---------------------------------------------------------------------------
   reg [15:0] prog [0:PROG_WORDS-1];
+  // Every program word at a constant index, for the two read ports (fetch and
+  // readback). The ports select from these wires with explicit muxes (mux16)
+  // and never index `prog` with a register. Why: for a read `prog[reg]`, Yosys's
+  // memory_dff absorbs the address register into the read port and rebuilds it
+  // as ONE register for all banks, so the per-bank address copies below (kept)
+  // ended up driving nothing. That was so in every hardened netlist up to run
+  // 46853949136: one copy drove the ~400 loads of all banks, the others drove
+  // zero. test/tools/test_fanout.py checks the synthesized netlist.
+  wire [16*PROG_WORDS-1:0] prog_w;
+  genvar kw;
+  generate
+    for (kw = 0; kw < PROG_WORDS; kw = kw + 1) begin : g_word
+      assign prog_w[16*kw+:16] = prog[kw];
+    end
+  endgenerate
+  // word s of a 16-word bank
+  function [15:0] mux16(input [255:0] v, input [3:0] s);
+    reg [127:0] a;
+    reg [63:0] b;
+    reg [31:0] c;
+    begin
+      a = s[3] ? v[255:128] : v[127:0];
+      b = s[2] ? a[127:64] : a[63:0];
+      c = s[1] ? b[63:32] : b[31:0];
+      mux16 = s[0] ? c[31:16] : c[15:0];
+    end
+  endfunction
   // Bounds table: Referee only. In the Player it is never written (REFEREE gates
   // the write) and nothing reads it, so synthesis removes it.
   reg [15:0] bnd  [0:31];
@@ -336,11 +363,7 @@ module engine #(
       // one (* keep *) process per copy, as the pc copies (opt_merge would fold them)
       (* keep *) reg [3:0] ra_q;
       (* keep *) always @(posedge clk) ra_q <= !rst_n ? 4'd0 : ra_d[3:0];
-      localparam [7:0] RBASE = 16 * kr;
-      wire [7:0] raddr8 = RBASE | {4'd0, ra_q};
-      wire [PC_W-1:0] raddr = raddr8[PC_W-1:0];
-      wire _unused_ra = &{1'b0, raddr8[7:PC_W]};
-      assign rq[16*kr+:16] = prog[raddr];
+      assign rq[16*kr+:16] = mux16(prog_w[256*kr+:256], ra_q);
       assign ra_copies[4*kr+:4] = ra_q;
     end
   endgenerate
@@ -409,17 +432,27 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------------
-  // The pc, plus one copy per 16-word bank that only addresses the program
-  // read port (4 copies in the Referee, 6 in the Player). Fetching reads 64
-  // words x 16 bits, so a single pc bit drove ~100 mux inputs through a chain
-  // of 9 small buffers: 4.8 ns at the slow corner, the first third of the
-  // critical path. Each copy addresses one bank (16 words) and `pc` picks the
-  // bank. All copies load the same next pc (pc_d) in every cycle; (* keep *)
-  // stops synthesis from merging the identical flip-flops back into one (one
-  // kept process per copy, in g_bank below), and formal asserts the copies
-  // always equal pc.
+  // The pc, plus copies of its bits that only address the program read port.
+  // Fetching reads 64 to 128 words x 16 bits, so a single pc bit drove ~100 mux
+  // inputs through a chain of 9 small buffers: 4.8 ns at the slow corner, the
+  // first third of the critical path. So each 16-word bank has its own copies
+  // of pc[3:0], and the upper bits pick the bank.
+  //
+  // The 112-word Referee (7 banks) still missed 60 MHz by 0.14 ns (hardening
+  // run 46853949136, 2 December 2026). In its worst path one copy per bank
+  // still took 4.4 ns (5 buffers in a row), and then one fetched bit, which
+  // also drives the whole datapath, took another 5.4 ns before the next-pc
+  // logic even started. Hence:
+  //   - two copies of pc[3:0] per bank, one per half of the instruction word
+  //     (g_bank below), each with half the load;
+  //   - pc_sel, a copy of the upper bits that picks the bank for the next-pc
+  //     logic only (instr_n below), so the pc loop does not wait for nets that
+  //     drive the datapath.
+  // All copies load the same next pc (pc_d) in every cycle; (* keep *) stops
+  // synthesis from merging the identical flip-flops back into one (one kept
+  // process per copy), and formal asserts the copies always equal pc.
   reg [PC_W-1:0] pc;
-  wire [PC_W*NBANK-1:0] pc_copies;  // every bank's copy, for formal and lint
+  wire [8*NBANK-1:0] pc_copies;  // every bank's two copies of pc[3:0], for formal and lint
   reg [15:0] X, Y, SR, DL, TO;
   reg [7:0] RC;
   reg T, C, E;
@@ -445,9 +478,9 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Program read port (fetch) and decode
   // ---------------------------------------------------------------------------
-  // It always reads prog[pc]: nothing but the pc and its copies is in front
+  // It always reads word pc of the program: nothing but the pc and its copies is in front
   // of the mux (no `running`, no host address). Bank k (words 16k..16k+15)
-  // is addressed by its own pc copy, then pc[PC_W-1:4] picks the bank. While
+  // is addressed by its own pc copies, then pc[PC_W-1:4] picks the bank. While
   // the engine is not running the fetched word is ignored (every use below is
   // gated by `issue`, which implies running), so it does not matter what the
   // pc points at. (In the Player, pc[6:4] = 6 or 7 would select no bank; the pc
@@ -459,19 +492,25 @@ module engine #(
     for (k = 0; k < NBANK; k = k + 1) begin : g_bank
       // One (* keep *) process per copy: Yosys's opt_merge would otherwise fold
       // flip-flops with identical inputs into one (a keep on the reg alone only
-      // keeps the wire name, which then becomes `assign pc_q = pc`). Checked in
-      // the synthesized netlist: (NBANK + 1) x PC_W flip-flops.
-      (* keep *) reg [PC_W-1:0] pc_q;
-      (* keep *) always @(posedge clk) pc_q <= !rst_n ? {PC_W{1'b0}} : pc_d;
-      localparam [7:0] BASE = 16 * k;  // first word of this bank
-      wire [7:0] addr8 = BASE | {4'd0, pc_q[3:0]};  // {k, the copy's low 4 bits}
-      wire [PC_W-1:0] addr = addr8[PC_W-1:0];
-      wire _unused_a = &{1'b0, addr8[7:PC_W]};  // above the pc width
-      assign pq[16*k+:16] = prog[addr];
-      assign pc_copies[PC_W*k+:PC_W] = pc_q;
+      // keeps the wire name, which then becomes `assign pc_l = pc`). Checked in
+      // the synthesized netlist (docs/rtl-v1-plan.md, "Timing fix").
+      (* keep *) reg [3:0] pc_l;  // addresses the low byte of this bank's words
+      (* keep *) reg [3:0] pc_h;  // addresses the high byte
+      (* keep *) always @(posedge clk) pc_l <= !rst_n ? 4'd0 : pc_d[3:0];
+      (* keep *) always @(posedge clk) pc_h <= !rst_n ? 4'd0 : pc_d[3:0];
+      wire [15:0] word_l = mux16(prog_w[256*k+:256], pc_l);
+      wire [15:0] word_h = mux16(prog_w[256*k+:256], pc_h);
+      assign pq[16*k+:16] = {word_h[15:8], word_l[7:0]};
+      wire _unused_w = &{1'b0, word_l[15:8], word_h[7:0]};  // the halves the other copy reads
+      assign pc_copies[8*k+:8] = {pc_h, pc_l};
     end
   endgenerate
   wire [15:0] instr = pq[16*pc[PC_W-1:4]+:16];
+  // The same word again, for the next-pc logic only (op_n, f_a_n, ... at pc_d
+  // below): its own bank select and its own copy of the fields.
+  (* keep *) reg [PC_W-5:0] pc_sel;
+  (* keep *) always @(posedge clk) pc_sel <= !rst_n ? {(PC_W - 4) {1'b0}} : pc_d[PC_W-1:4];
+  wire [15:0] instr_n = pq[16*pc_sel+:16];
   wire [ 4:0] op = instr[15:11];
   wire [ 3:0] f_p = instr[F_P_HI:F_P_LO];
   wire [ 3:0] f_q = instr[F_Q_HI:F_Q_LO];
@@ -483,8 +522,7 @@ module engine #(
   wire [10:0] f_n = instr[F_N_HI:F_N_LO];
   wire [ 9:0] f_t = instr[F_T_HI:F_T_LO];
   wire        f_x16 = instr[F_X16_HI];
-  wire [ 6:0] f_a = instr[F_A_HI:F_A_LO];
-  wire [ 3:0] f_c = instr[F_C_HI:F_C_LO];
+  wire [ 3:0] f_c = instr_n[F_C_HI:F_C_LO];  // (BR only: next-pc logic)
   wire [ 3:0] f_tm = instr[F_TM_HI:F_TM_LO];
   wire [ 7:0] f_imm = instr[F_IMM_HI:F_IMM_LO];
   wire        f_r = instr[F_R_HI];
@@ -501,7 +539,8 @@ module engine #(
   // above the engine's size (an engine of 80, 96 or 112 words, or a 64-word
   // test engine) sets pc to 0 (ISA-V1-DIFF 7, post-tag diff 3; the assembler
   // refuses it), so pc < PROG_WORDS always holds.
-  wire [7:0] f_a8 = {1'b0, f_a};  // (8 bits: wide enough for any PC_W)
+  // (From instr_n: only the next pc uses the target.)
+  wire [7:0] f_a8 = {1'b0, instr_n[F_A_HI:F_A_LO]};  // (8 bits: wide enough for any PC_W)
   wire [PC_W-1:0] tgt = (f_a8 < PW) ? f_a8[PC_W-1:0] : {PC_W{1'b0}};
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
@@ -511,6 +550,10 @@ module engine #(
   // until their slices (docs/rtl-v1-plan.md), so !Z, !U, !A, !W are always taken
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
                         (f_c[3:1] == 3'd3) ? S : 1'b0;
+  // the next-pc logic's own opcode and `waitp` / `waits` event (same values as
+  // op and wait_event: instr_n == instr)
+  wire [ 4:0] op_n = instr_n[15:11];
+  wire        wait_event_n = (op_n == OP_WAITP) ? (in_sync[instr_n[F_Q_HI:F_Q_LO]] == instr_n[F_V_HI]) : S;
 
   // TSGET source
   wire        ts_edge = (f_e == E_LAST) ? sn_last[f_ch] : f_e[0];
@@ -694,9 +737,9 @@ module engine #(
     pc_d = pc;
     if (issue) begin
       pc_d = pc_inc;
-      case (op)
+      case (op_n)
         OP_HALT: pc_d = pc;
-        OP_WAITP, OP_WAITS: if (!wait_event && !timed_out) pc_d = pc;  // keep waiting
+        OP_WAITP, OP_WAITS: if (!wait_event_n && !timed_out) pc_d = pc;  // keep waiting
         OP_JMP: pc_d = tgt;
         OP_BR: if (br_flag ^ f_c[0]) pc_d = tgt;
         OP_LOOP: if (RC != 8'd0) pc_d = tgt;
@@ -706,7 +749,7 @@ module engine #(
     if (start) pc_d = {PC_W{1'b0}};
   end
 
-  // the pc itself (its copies are in g_bank above)
+  // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
   (* keep *) always @(posedge clk) pc <= !rst_n ? {PC_W{1'b0}} : pc_d;
 
 `ifdef FORMAL
@@ -1163,7 +1206,9 @@ module engine #(
       //        16-word bank) always equal pc (they exist only to split its
       //        fanout), and the pc stays inside the program (a 7-bit pc of a
       //        112- or 96-word engine never reaches the words that do not exist)
-      assert (pc_copies == {NBANK{pc}});
+      assert (pc_copies == {(2 * NBANK) {pc[3:0]}});
+      assert (pc_sel == pc[PC_W-1:4]);
+      assert (instr_n == instr);
       assert (pc < PROG_WORDS);
       // -- 12b. the readback address copies always equal ra, and during the RUN
       //         check ra is exactly the word the check means to read

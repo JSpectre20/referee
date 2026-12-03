@@ -95,3 +95,34 @@ I, L, the symmetric option (owner).
 - Spec housekeeping: `spike/ISA-V1-DIFF.md` section 7 (post-tag diffs 1-3 and the text-only
   corrections); `spike/asm_v1.py` writes 0 in a Player image's bound and configuration words
   (`player=True`, `--player`).
+
+## Timing fix (3 December, between slices 2 and 3)
+
+The first hardening of slice 1 (run 46853949136, Referee 112 / Player 96) used 63.2% of the core and
+missed 60 MHz at the slow corner by 0.14 ns, on paths that all start and end at the
+Referee's pc. The next-worst paths had +1.0 ns and started at the same flip-flop. In the worst path:
+
+| Part | Delay (slow corner) |
+| --- | --- |
+| pc copy and 5 fan-out buffers in a row | 4.4 ns |
+| bank mux and bank select | 1.4 ns |
+| one fetched bit (the pin field of `waitp`) that also drives the datapath | 5.4 ns |
+| pin select, wait decision, next pc | 2.3 ns |
+| the next-pc net to all copies | 2.1 ns |
+
+Cause of the first part: the per-bank pc copies drove nothing, because synthesis had moved every bank
+onto one address register (write-up, bug ledger row 33).
+
+What changed (no change in behaviour, cycle for cycle):
+- **The read ports use explicit muxes** over constant-index word wires (`prog_w`, `mux16`), so the copies
+  survive synthesis. This also covers the readback port.
+- **Two fetch-address copies per bank**, one per half of the instruction word. Each address bit now drives
+  about one 16-word x 8-bit mux.
+- **The next-pc logic has its own bank select** (`pc_sel`, `instr_n`), so it no longer waits for nets that
+  drive the datapath.
+- **`src/config.json`:** the placement density target and the setup-slack margins of the timing repair (a
+  separate commit). By default the repair stops at +0.05 ns (+0.025 ns after routing), so it never aimed at
+  the +1 ns the green rule asks for.
+
+Cost before hardening: +10 flip-flops in the Referee, +9 in the Player, about 1% of each engine's area.
+**Not verified yet:** the slack. Only a hardening run can show it; none has been made since the change.
