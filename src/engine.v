@@ -485,7 +485,7 @@ module engine #(
   // gated by `issue`, which implies running), so it does not matter what the
   // pc points at. (In the Player, pc[6:4] = 6 or 7 would select no bank; the pc
   // never gets there: formal asserts pc < PROG_WORDS.)
-  reg  [PC_W-1:0] pc_d;  // next pc, loaded by pc and every copy (computed below)
+  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and every copy (computed below)
   wire [16*NBANK-1:0] pq;  // bank k's word at pq[16k +: 16]
   genvar k;
   generate
@@ -496,8 +496,8 @@ module engine #(
       // the synthesized netlist (docs/rtl-v1-plan.md, "Timing fix").
       (* keep *) reg [3:0] pc_l;  // addresses the low byte of this bank's words
       (* keep *) reg [3:0] pc_h;  // addresses the high byte
-      (* keep *) always @(posedge clk) pc_l <= !rst_n ? 4'd0 : pc_d[3:0];
-      (* keep *) always @(posedge clk) pc_h <= !rst_n ? 4'd0 : pc_d[3:0];
+      (* keep *) always @(posedge clk) pc_l <= pc_d[3:0];
+      (* keep *) always @(posedge clk) pc_h <= pc_d[3:0];
       wire [15:0] word_l = mux16(prog_w[256*k+:256], pc_l);
       wire [15:0] word_h = mux16(prog_w[256*k+:256], pc_h);
       assign pq[16*k+:16] = {word_h[15:8], word_l[7:0]};
@@ -509,7 +509,7 @@ module engine #(
   // The same word again, for the next-pc logic only (op_n, f_a_n, ... at pc_d
   // below): its own bank select and its own copy of the fields.
   (* keep *) reg [PC_W-5:0] pc_sel;
-  (* keep *) always @(posedge clk) pc_sel <= !rst_n ? {(PC_W - 4) {1'b0}} : pc_d[PC_W-1:4];
+  (* keep *) always @(posedge clk) pc_sel <= pc_d[PC_W-1:4];
   wire [15:0] instr_n = pq[16*pc_sel+:16];
   wire [ 4:0] op = instr[15:11];
   wire [ 3:0] f_p = instr[F_P_HI:F_P_LO];
@@ -732,25 +732,35 @@ module engine #(
     crc_got_e <= crc_e_upd | {16{crc_init}};
   end
 
-  // next pc, loaded by pc and every copy (pc_d is declared with the fetch port)
+  // Next pc, loaded by pc and every copy (pc_d is declared with the fetch port).
+  // Two steps: pc_nxt, where the fetched instruction goes if it issues in this
+  // cycle, then pc_d, which takes it, holds the pc, or forces 0 (reset, or the
+  // start of a RUN). pc_nxt is a kept net, a cut point for synthesis (as
+  // crc_*_upd above), for the same reason: in hardening run 47125009922 (3
+  // December 2026) the Player's pc[6:5] and pc_sel[2:1] stayed X through reset
+  // in the gate-level test, because reset was folded into next-pc logic that
+  // reads the pc itself (0 in silicon after a few reset cycles, proved on the
+  // netlist, but X in an X-propagating simulation). With the cut, a pc bit's D
+  // is a function of four signals: its pc_nxt bit, its own value, issue and
+  // pc_clr.
+  reg [PC_W-1:0] pc_nxt_c;
   always @(*) begin
-    pc_d = pc;
-    if (issue) begin
-      pc_d = pc_inc;
-      case (op_n)
-        OP_HALT: pc_d = pc;
-        OP_WAITP, OP_WAITS: if (!wait_event_n && !timed_out) pc_d = pc;  // keep waiting
-        OP_JMP: pc_d = tgt;
-        OP_BR: if (br_flag ^ f_c[0]) pc_d = tgt;
-        OP_LOOP: if (RC != 8'd0) pc_d = tgt;
-        default: ;
-      endcase
-    end
-    if (start) pc_d = {PC_W{1'b0}};
+    pc_nxt_c = pc_inc;
+    case (op_n)
+      OP_HALT: pc_nxt_c = pc;
+      OP_WAITP, OP_WAITS: if (!wait_event_n && !timed_out) pc_nxt_c = pc;  // keep waiting
+      OP_JMP: pc_nxt_c = tgt;
+      OP_BR: if (br_flag ^ f_c[0]) pc_nxt_c = tgt;
+      OP_LOOP: if (RC != 8'd0) pc_nxt_c = tgt;
+      default: ;
+    endcase
   end
+  (* keep *) wire [PC_W-1:0] pc_nxt = pc_nxt_c;
+  (* keep *) wire pc_clr = !rst_n || start;
+  always @(*) pc_d = pc_clr ? {PC_W{1'b0}} : issue ? pc_nxt : pc;
 
   // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
-  (* keep *) always @(posedge clk) pc <= !rst_n ? {PC_W{1'b0}} : pc_d;
+  (* keep *) always @(posedge clk) pc <= pc_d;
 
 `ifdef FORMAL
   wire [1:0] f_snap_stage;

@@ -125,4 +125,14 @@ What changed (no change in behaviour, cycle for cycle):
   the +1 ns the green rule asks for.
 
 Cost before hardening: +10 flip-flops in the Referee, +9 in the Player, about 1% of each engine's area.
-**Not verified yet:** the slack. Only a hardening run can show it; none has been made since the change.
+**Result (hardening run 47125009922, 3 December, variant A with slices 1-2):** +2.92 ns at the slow corner
+(it was -0.14), 64.2% of the core, 1 h 54 min, precheck passes. The gain is the RTL change, the config change
+and newer tools together (Tiny Tapeout moved to LibreLane 3.1.0.dev8 and a newer PDK that day); they were not
+measured apart. An earlier run that day (47121094212) stopped in placement because synthesis had used an
+output pad cell as a buffer; `src/config.json` now excludes those cells.
+
+The gate-level test with every flip-flop starting at X failed in the three chip tests that run the Player:
+four of its pc bits stayed X through reset (simulation only, proved on the netlist; write-up, bug ledger row
+34). The next pc now goes through a kept net (`pc_nxt`), and reset / start, hold and issue are the last step in
+front of the pc and all its copies. This adds a little delay to the pc loop; **its slack and its gate-level
+test need the next hardening run.**
