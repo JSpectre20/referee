@@ -134,5 +134,11 @@ output pad cell as a buffer; `src/config.json` now excludes those cells.
 The gate-level test with every flip-flop starting at X failed in the three chip tests that run the Player:
 four of its pc bits stayed X through reset (simulation only, proved on the netlist; write-up, bug ledger row
 34). The next pc now goes through a kept net (`pc_nxt`), and reset / start, hold and issue are the last step in
-front of the pc and all its copies. This adds a little delay to the pc loop; **its slack and its gate-level
-test need the next hardening run.**
+front of the pc and all its copies.
+
+**Result with that fix (hardening run 47214949132, 3-4 December, commit 1600240, variant A with slices 1-2):
+every check of the green rule passes for what is built so far.** +2.50 ns at the slow corner, 64.4% of the core,
+1 h 51 min, DRC, LVS and antenna clean, precheck passes. The gate-level tests pass from all five starts (X, 0, 1
+and two random seeds: 16 passed, 2 skipped each). 83 max-slew violations remain at the slow corner (178 in the
+run before). The gate-level jobs took 3.4 to 5.2 hours; GitHub stops a job at 6 hours, so the later slices may
+need these tests split over more jobs.
