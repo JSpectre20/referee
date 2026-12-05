@@ -128,6 +128,11 @@ I, L, the symmetric option (owner).
   the head, RESYNC needs S and the read mark; ghosts written from the spec), `prove` (P-E1 with a ghost
   capture index, PC_FAULT, JUDGE invalid / bit 10), verdict `prove4` checks the tick-level lemma on
   every entry in the cycle after its capture, in the slot it went to.
+- Mutants (each restored after): the queue at depth 1, v0.3's acceptance, a gap that does not poison,
+  the released head cleared by REL, JUDGE ignoring the poison and usable tags at RUN fail the random
+  lockstep; no epoch invalidation and no PC_FAULT fail the directed lockstep test
+  (`lockstep_queue_poison_tags_and_pc_fault`); REL not clearing the read mark is equivalent at depth 2
+  (the head change clears it too) and fails formal `snap`.
 - **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 342,655 um2, 3,719
   flip-flops: +15,515 um2 over slice 1 (327,139), of which +11,902 (+159 flip-flops) is slice 3 over
   slice 2 with the timing fix (330,752). Hardened at x1.386 about 16,500 um2, 1.4% of the core (the
