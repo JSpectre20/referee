@@ -8,9 +8,10 @@ implemented; each is marked with its date. 27 Nov: the seventh independent revie
 7"), and `tnow` prototyped against the owner's change gate (2.T). 27 Nov evening: the ninth review's
 findings fixed (marked "review 9"): the NOW path's wrap (F1), unloaded registers (F2), TWIN and SHORT
 as IMAGE CONFIGURATION instead of instructions (F3 / F5), E3's runt band (F4), REL's released head
-(F6), the 2-bit epoch reuse (F7), S6.1-S6.11; the formal properties in one table (2.V).** Everything here was built and tested on the reference model only (`spike/model_v1.py`,
-`spike/asm_v1.py`, `spike/isa_v1.yaml`); nothing is in the RTL yet (RTL v1 follows the tag, soundness
-set first). `diff tools/refmodel.py spike/model_v1.py` is the exact behaviour of every item. After
+(F6), the 2-bit epoch reuse (F7), S6.1-S6.11; the formal properties in one table (2.V).** Everything here was built and tested on the reference model (`spike/model_v1.py`,
+`spike/asm_v1.py`, `spike/isa_v1.yaml`). RTL v1 is built from it slice by slice
+(`docs/rtl-v1-plan.md`); as of 5 Dec 2026 slices 1-2 (C1, E1, image format 5, the memory sizes) are in
+the RTL and the rest is in the model only. `diff tools/refmodel.py spike/model_v1.py` is the exact behaviour of every item. After
 the tag, changes are numbered diffs (v1.1, ...) under the change gate (owner, 18 Nov).
 
 **The rule (owner, 12 Nov):** an ISA addition used by fewer than two real programs is dropped. A

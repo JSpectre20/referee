@@ -1,7 +1,10 @@
 # Recorded board runs
 
 One folder per run of the FPGA build on a real bus, with everything needed to re-check the
-chip's verdicts against the ILA's independent capture later, without the board:
+chip's verdicts against the ILA's independent capture later, without the board. **No run is
+recorded yet** (5 December 2026): the folder holds only this README.
+
+To check recorded runs:
 
 ```bash
 python3 tools/ila_check.py fpga/runs/<run>          # one run: per-verdict table, ends PASSED / FAILED
@@ -17,7 +20,7 @@ once a run is recorded.
 
 ```
 fpga/runs/
-  2026-12-01_zedboard_400k-btnl/      <date>_<board>_<what>, one folder per capture
+  <date>_<board>_<what>/              one folder per capture, e.g. YYYY-MM-DD_zedboard_400k-btnl
     run.json         the parameters below (required)
     ila.csv          the ILA capture: fpga/ila_capture.tcl (write_hw_ila_data -csv_file)
     ila.ila          the same in Vivado's format (open it in the hardware manager; optional)
