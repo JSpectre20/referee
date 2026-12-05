@@ -4,6 +4,11 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
+*Status of this page (5 December 2026): it describes the RTL v1 branch part-way through. Built and
+hardened: the memory sizes and image format 5 (slice 1) and the ISA v1 instruction decode (slice 2).
+Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
+at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
+
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under

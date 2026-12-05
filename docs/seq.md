@@ -1,9 +1,10 @@
 # seq: the four-instruction sequencer
 
 `src/seq.v` is the seed of the Referee engine: the first block where a protocol is a
-*program* rather than fixed logic. It is a standalone module with its own tests and proofs;
-it is not wired into `tt_um_shreyansh_referee` yet (that happens once the UART console's
-register bus is on `main`, so the host can load programs through it).
+*program* rather than fixed logic. It is a standalone module with its own tests and proofs.
+**Historical:** in October the first UART host port loaded and ran it in the top module; the
+timing engine (`src/engine.v`, `docs/isa-timing.md`) then replaced it, and `src/seq.v` is no
+longer in `info.yaml`'s source list. This page and its tests are kept as a record.
 
 ## Instructions
 

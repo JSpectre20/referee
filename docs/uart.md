@@ -1,7 +1,8 @@
 # UART and host port
 
 `src/uart_tx.v`, `src/uart_rx.v` and `src/host_port.v` are the chip's link to its host. In
-the top module (`src/project.v`) they load and run `seq` (see `docs/seq.md`). The host side
+the top module (`src/project.v`) the host port loads, checks and runs the two engines in
+`src/engine_sys.v` (an earlier version drove `seq`, now historical: `docs/seq.md`). The host side
 is `tools/referee_host.py`, and the datasheet (`docs/info.md`) lists the commands.
 
 ## Transmitter (`uart_tx`)
@@ -29,7 +30,7 @@ is `tools/referee_host.py`, and the datasheet (`docs/info.md`) lists the command
 ## Host port (`host_port`)
 
 4-byte commands `CMD A B C`, 2-byte replies `STATUS DATA` (see the table in `docs/info.md`).
-Program and shift-register writes are refused (NAK) while the sequencer runs. A partial
+Image writes are refused (NAK) while the engine they target runs. A partial
 packet is dropped after 2^17 cycles (3.3 ms) of silence, or on a framing error, so a host
 that lost count recovers by pausing. A packet that arrives while a reply is still going out is
 dropped and flagged as `overrun` in the status byte.

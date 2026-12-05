@@ -7,7 +7,9 @@ an engine can wait on. It is the hardware the referee's verdicts rest on: a setu
 one subtraction (clock-rise timestamp minus data's last-edge timestamp), and no edge is lost
 while firmware is busy.
 
-It is a standalone module, not wired into `tt_um_shreyansh_referee` yet.
+It is the chip's timestamp unit: `src/engine_sys.v` instantiates it on the four judge channels
+(16-bit timestamps), and the Referee's snapshot (`src/snapshot.v`) captures its state. The
+contract below is for the module on its own, as its tests and proof check it.
 
 ## Contract
 
