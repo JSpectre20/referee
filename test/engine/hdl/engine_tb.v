@@ -22,10 +22,11 @@ module engine_tb #(
   reg h_in_push = 0, h_out_pop = 0, h_vf_pop = 0;
   reg [7:0] h_in_data = 0;
   wire in_full, out_empty;
-  wire [7:0] out_data, lost, status;
+  wire [7:0] out_data, lost;
+  wire [8:0] status;
   wire [15:0] vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [3:0] vf_count;
-  reg h_stats_latch = 0, h_stats_clear = 0, h_lost_clear = 0, h_status_clear = 0;
+  reg h_stats_latch = 0, h_stats_clear = 0, h_lost_clear = 0, h_status_clear = 0, h_fault_clear = 0;
   reg [1:0] h_stats_slot = 0;
   reg [2:0] h_stats_idx = 0;
   wire ni;
@@ -45,7 +46,7 @@ module engine_tb #(
       .h_vf_pop(h_vf_pop), .vf_data(vf_data), .vf_count(vf_count),
       .h_stats_latch(h_stats_latch), .h_stats_slot(h_stats_slot), .h_stats_idx(h_stats_idx),
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
-      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear),
+      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
       .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
   );

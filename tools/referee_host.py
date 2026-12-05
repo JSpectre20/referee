@@ -147,8 +147,10 @@ def pkt_baud(div):
     return _p(0x42, div >> 8, div)
 
 
-def pkt_status(port=False, e=0):
-    return _p(0x51, e, 1 if port else 0)
+def pkt_status(port=False, e=0, fault=False):
+    """'Q' e sel: sel 0 engine e's status (read-and-clear of its sticky bits), 1 the port status,
+    2 engine e's fault status {PC_FAULT, 0000000} (read-and-clear of PC_FAULT; ISA-V1-DIFF 7, diff 3)."""
+    return _p(0x51, e, 2 if fault else 1 if port else 0)
 
 
 def decode_status(data):
@@ -162,7 +164,7 @@ def decode_verdict(hdr):
     msat = hdr & 7
     return {
         "verdict": VERDICT[hdr >> 14], "FX": hdr >> 13 & 1, "FY": hdr >> 12 & 1, "TAG": hdr >> 11 & 1,
-        "L": hdr >> 10 & 1, "NI": hdr >> 9 & 1, "raw": hdr >> 8 & 1, "b": hdr >> 4 & 0xF,
+        "P": hdr >> 10 & 1, "NI": hdr >> 9 & 1, "raw": hdr >> 8 & 1, "b": hdr >> 4 & 0xF,
         "ORD": hdr >> 3 & 1, "m3": msat - 8 if msat & 4 else msat,
     }
 

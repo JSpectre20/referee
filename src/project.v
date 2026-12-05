@@ -87,11 +87,12 @@ module tt_um_shreyansh_referee #(
   // Host port v2 <-> engine subsystem
   // ---------------------------------------------------------------------------
   wire h_gwe, h_gcrc_we, h_we, h_crc_we, h_run, h_halt, h_in_push, h_out_pop, h_vf_pop;
-  wire h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear;
+  wire h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear, h_fault_clear;
   wire [2:0] h_gaddr, h_stats_idx;
   wire [7:0] h_addr, h_raddr;
   wire [15:0] h_gwdata, h_gcrc, h_wdata, h_crc, h_grdata, h_rdata, vf_data, stats_rdata, crc_got_g, crc_got_e;
-  wire [7:0] h_in_data, out_data, lost, status;
+  wire [7:0] h_in_data, out_data, lost;
+  wire [8:0] status;
   wire [1:0] h_stats_slot;
   wire [3:0] vf_count;
   wire in_full, out_empty, ni, h_e;
@@ -112,7 +113,7 @@ module tt_um_shreyansh_referee #(
       .h_vf_pop(h_vf_pop), .vf_data(vf_data), .vf_count(vf_count),
       .h_stats_latch(h_stats_latch), .h_stats_slot(h_stats_slot), .h_stats_idx(h_stats_idx),
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
-      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear),
+      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
       .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
   );
@@ -132,7 +133,7 @@ module tt_um_shreyansh_referee #(
       .h_vf_pop(h_vf_pop), .vf_data(vf_data), .vf_count(vf_count),
       .h_stats_latch(h_stats_latch), .h_stats_slot(h_stats_slot), .h_stats_idx(h_stats_idx),
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
-      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear),
+      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
       .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
   );

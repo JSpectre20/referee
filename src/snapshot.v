@@ -10,15 +10,15 @@
  *
  * Timing (r = the cycle in which the trigger edge is REPORTED by edge_ts)
  * ---------------------------------------------------------------------------
- *   r     `hit` and no snapshot held or pending: the capture is scheduled
+ *   r     `hit` and no capture in its r+1 cycle: the capture is scheduled
  *         (cap_stage <- 1) and the trigger edge is remembered (tm_r / tm_f).
  *   r+1   cap_stage == 1.
  *   r+2   cap_stage == 2: the snapshot registers load edge_ts's registers.
  *         In cycle r+2 those registers hold exactly the state edge_ts latched
  *         at the END OF CYCLE r+1 (edges reported up to and including r+1;
  *         an edge reported in r+2 is latched only at the end of r+2, so it is
- *         not in the snapshot). S, epoch and valid update at the end of r+2,
- *         so S is visible from r+3.
+ *         not in the snapshot). The queue, S, epoch and valid update at the
+ *         end of r+2, so the entry (and S) is visible from r+3.
  *
  * Why r+1 and not r: two edges' report latencies differ by less than 2
  * cycles, in either direction. An edge that truly came before the trigger
@@ -43,11 +43,32 @@
  * mask and rise / fall / any). Every armed edge reported in r is a trigger
  * edge, so none of them is ORD (tm_r / tm_f hold them all).
  *
- * Trigger while a snapshot is held (S) or a capture is pending: `lost_now`
- * pulses, the snapshot is unchanged (still one consistent instant).
+ * ISA v1 Q (RTL v1 slice 3): a QUEUE of depth 2. A trigger is accepted whenever
+ * no capture is in its r + 1 cycle (an armed edge reported one cycle after an
+ * accepted trigger is inside that snapshot, flagged ORD, so it is not lost).
+ * The capture in r + 2 goes into the queue if it has room after this cycle's
+ * REL; otherwise it is LOST (`lost_now`): only an event that finds no slot is
+ * lost. The head of the queue is the sn_* registers, the second entry q1; REL
+ * pops the head (q1 moves into the head registers unchanged). When REL empties
+ * the queue the popped head stays in sn_* (still readable, ISA-V1-DIFF 2.P /
+ * review 9 F6) until the next capture replaces it; S = 0 meanwhile. The epochs
+ * of the entries are consecutive: the counter ctr is the last capture's epoch
+ * and the head's is ctr - 1 while two entries are queued, else ctr.
+ *
+ * Poison (ISA v1 P): `poison` is set by RUN (clear), by DESYNC, and when a
+ * snapshot with a gap before it (a capture lost since the previous capture
+ * that got a slot) becomes the head; that last one after this cycle's
+ * instruction, so it wins over a RESYNC. RESYNC clears it only while S and the
+ * read mark: a TSGET of the head since the last REL and since the head last
+ * changed (REL clears the mark: the 2-bit epoch hazard). `inv_v` / `inv_e`: a
+ * capture took a slot with epoch inv_e; the engine invalidates the X / Y tags
+ * of that epoch (review 9 F7, P-E1).
+ *
+ * Reset and RUN (`clear`) are the last step in front of every register (one
+ * next-state expression each, then reset), as for the engine's pc.
  *
  * `clear` (a RUN starting) empties everything: no valid snapshot, epoch 0,
- * no pending capture, and the 2- and 3-cycle report history.
+ * no pending capture, poisoned, and the 2- and 3-cycle report history.
  */
 
 `default_nettype none
@@ -62,7 +83,10 @@ module snapshot #(
     input  wire              arm,        // the engine is running
     input  wire [     N-1:0] trig_mr,    // armed rises (ISA v1 E1: TRIG's mask, kind rise or any)
     input  wire [     N-1:0] trig_mf,    // armed falls (kind fall or any)
-    input  wire              rel,        // REL issued: S <- 0 (a capture in the same cycle wins)
+    input  wire              rel,        // REL issued: pop the head (a capture in the same cycle can take the slot)
+    input  wire              rd,         // TSGET issued: the program reads the head (RESYNC's read mark)
+    input  wire              resync,     // RESYNC issued
+    input  wire              desync,     // DESYNC issued
 
     // edge_ts: this cycle's report pulses and its registered state
     input  wire [     N-1:0] et_rise,
@@ -74,88 +98,119 @@ module snapshot #(
     input  wire [     N-1:0] et_missed,
     input  wire [     N-1:0] et_last_fall,
 
-    output reg               S,          // a snapshot is held
+    output wire              S,          // the queue holds a snapshot
     output reg               valid,      // a snapshot was taken since the RUN started
-    output reg  [       1:0] epoch,
-    output wire              lost_now,   // a trigger arrived while S or a capture was pending
-    output reg  [N*TS_W-1:0] sn_rts,
-    output reg  [N*TS_W-1:0] sn_fts,
-    output reg  [     N-1:0] sn_rstale,
-    output reg  [     N-1:0] sn_fstale,
-    output reg  [     N-1:0] sn_missed,
-    output reg  [     N-1:0] sn_last,    // 1: the last edge latched was a fall
-    output reg  [     N-1:0] sn_ord_r,   // rise is order-ambiguous with the trigger
-    output reg  [     N-1:0] sn_ord_f
+    output wire [       1:0] epoch,      // the head's epoch
+    output wire              lost_now,   // a capture found the queue full
+    output reg               poison,
+    output wire              inv_v,      // a capture took a slot this cycle ...
+    output wire [       1:0] inv_e,      // ... with this epoch
+    // the head (the released head after a REL that emptied the queue)
+    output wire [N*TS_W-1:0] sn_rts,
+    output wire [N*TS_W-1:0] sn_fts,
+    output wire [     N-1:0] sn_rstale,
+    output wire [     N-1:0] sn_fstale,
+    output wire [     N-1:0] sn_missed,
+    output wire [     N-1:0] sn_last,    // 1: the last edge latched was a fall
+    output wire [     N-1:0] sn_ord_r,   // rise is order-ambiguous with the trigger
+    output wire [     N-1:0] sn_ord_f
 `ifdef FORMAL
     ,
     output wire [       1:0] f_cap_stage,
     output wire [     N-1:0] f_tm_r,
-    output wire [     N-1:0] f_tm_f
+    output wire [     N-1:0] f_tm_f,
+    output wire [       1:0] f_n,        // entries queued
+    output wire              f_cap_ok,   // a capture takes a slot this cycle ...
+    output wire              f_to_q1,    // ... the second one (else the head)
+    output wire [2*N*TS_W+6*N-1:0] f_q1  // the second entry, laid out as the head
 `endif
 );
+
+  localparam integer EW = 2 * N * TS_W + 6 * N;  // one entry
 
   reg [1:0] cap_stage;  // 0 idle; 1 in r+1; 2 in r+2 (capture)
   reg [N-1:0] tm_r, tm_f;  // the trigger edges reported in r (every armed edge reported in r)
   // report-pulse history: h1 = last cycle, h2 = 2 cycles ago, h3 = 3 cycles ago
   reg [N-1:0] h1_r, h1_f, h2_r, h2_f, h3_r, h3_f;
+  reg [EW-1:0] hd, q1;  // the head and the second entry
+  reg q1_gap;  // a capture was lost between the head's capture and q1's
+  reg gap_pend;  // a capture was lost since the last capture that got a slot
+  reg [1:0] n;  // entries queued, 0..2
+  reg [1:0] ctr;  // the last capture's epoch
+  reg rd_mark;  // RESYNC's read mark
+
+  assign {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = hd;
+
+  wire [N-1:0] hit_r = et_rise & trig_mr;  // armed edges reported this cycle
+  wire [N-1:0] hit_f = et_fall & trig_mf;
+  wire hit = arm && ((hit_r | hit_f) != {N{1'b0}});
+  wire new_pending = hit && (cap_stage != 2'd1);
+`ifdef SNAPSHOT_MUTANT_EARLY
+  // Negative control for formal/engine.sby: capture one cycle early (at r + 1,
+  // the v0.3 timing). The snapshot properties must FAIL when this is defined.
+  wire capture = (cap_stage == 2'd1);
+`else
+  wire capture = (cap_stage == 2'd2);
+`endif
+  wire pop = rel && (n != 2'd0);
+  wire [1:0] n1 = n - {1'b0, pop};  // entries left after this cycle's REL
+  wire cap_ok = capture && !n1[1];  // (n1 < 2: a slot is free)
+  assign lost_now = capture && n1[1];
+  wire shift = rel && (n == 2'd2);  // q1 becomes the head
+  wire cap_hd = cap_ok && (n1 == 2'd0);  // the capture becomes the head
+  wire cap_q1 = cap_ok && (n1 == 2'd1);
+  wire head_new = shift || cap_hd;
+  wire head_gap = shift ? q1_gap : gap_pend;
+  assign S = (n != 2'd0);
+  assign epoch = ctr - {1'b0, n == 2'd2};
+  assign inv_v = cap_ok;
+  assign inv_e = ctr + 2'd1;
+
+  // the entry a capture writes: edge_ts as latched at the end of r + 1, ORD from the history
+  wire [EW-1:0] ent = {et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale, et_missed, et_last_fall,
+                       h1_r | (h2_r & ~tm_r) | h3_r, h1_f | (h2_f & ~tm_f) | h3_f};
+
+  // next state (reset and RUN are applied after this, below)
+  wire [EW-1:0] hd_d = cap_hd ? ent : shift ? q1 : hd;
+  wire [EW-1:0] q1_d = cap_q1 ? ent : q1;
+  wire q1_gap_d = cap_q1 ? gap_pend : q1_gap;
+  wire gap_pend_d = lost_now || (gap_pend && !cap_ok);
+  wire [1:0] n_d = n1 + {1'b0, cap_ok};
+  wire [1:0] ctr_d = ctr + {1'b0, cap_ok};
+  wire valid_d = valid || cap_ok;
+  wire poison_d = (head_new && head_gap) || desync || (poison && !(resync && S && rd_mark));
+  wire rd_mark_d = !rel && !head_new && (rd_mark || (rd && valid));
+  wire [1:0] cap_stage_d = new_pending ? 2'd1 : (cap_stage == 2'd1) ? 2'd2 : 2'd0;
+  wire clr = !rst_n || clear;
+
+  always @(posedge clk) begin
+    hd <= clr ? {EW{1'b0}} : hd_d;
+    q1 <= clr ? {EW{1'b0}} : q1_d;
+    q1_gap <= !clr && q1_gap_d;
+    gap_pend <= !clr && gap_pend_d;
+    n <= clr ? 2'd0 : n_d;
+    ctr <= clr ? 2'd0 : ctr_d;
+    valid <= !clr && valid_d;
+    poison <= clr || poison_d;
+    rd_mark <= !clr && rd_mark_d;
+    cap_stage <= clr ? 2'd0 : cap_stage_d;
+    tm_r <= clr ? {N{1'b0}} : new_pending ? hit_r : tm_r;
+    tm_f <= clr ? {N{1'b0}} : new_pending ? hit_f : tm_f;
+    {h3_r, h3_f, h2_r, h2_f} <= clr ? {4 * N{1'b0}} : {h2_r, h2_f, h1_r, h1_f};
+    // h1 keeps recording during a RUN start (as before the split), not in reset
+    h1_r <= rst_n ? et_rise : {N{1'b0}};
+    h1_f <= rst_n ? et_fall : {N{1'b0}};
+  end
 
 `ifdef FORMAL
   assign f_cap_stage = cap_stage;
   assign f_tm_r = tm_r;
   assign f_tm_f = tm_f;
+  assign f_n = n;
+  assign f_cap_ok = cap_ok;
+  assign f_to_q1 = cap_q1;
+  assign f_q1 = q1;
 `endif
-
-  wire [N-1:0] hit_r = et_rise & trig_mr;  // armed edges reported this cycle
-  wire [N-1:0] hit_f = et_fall & trig_mf;
-  wire hit = arm && ((hit_r | hit_f) != {N{1'b0}});
-  wire busy = S || (cap_stage != 2'd0);
-  assign lost_now = hit && busy;
-  wire new_pending = hit && !busy;
-  wire capture = (cap_stage == 2'd2);
-
-  always @(posedge clk) begin
-    if (!rst_n || clear) begin
-      S <= 1'b0;
-      valid <= 1'b0;
-      epoch <= 2'd0;
-      cap_stage <= 2'd0;
-      {tm_r, tm_f} <= {2 * N{1'b0}};
-      sn_rts <= {N * TS_W{1'b0}};
-      sn_fts <= {N * TS_W{1'b0}};
-      {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} <= {6 * N{1'b0}};
-      {h3_r, h3_f, h2_r, h2_f} <= {4 * N{1'b0}};
-      // h1 keeps recording during reset release / RUN start (as before the split)
-      h1_r <= rst_n ? et_rise : {N{1'b0}};
-      h1_f <= rst_n ? et_fall : {N{1'b0}};
-    end else begin
-`ifdef SNAPSHOT_MUTANT_EARLY
-      // Negative control for formal/engine.sby: capture one cycle early (at r + 1,
-      // the v0.3 timing). The snapshot properties must FAIL when this is defined.
-      if (cap_stage == 2'd1) begin
-`else
-      if (capture) begin
-`endif
-        sn_rts <= et_rise_ts;
-        sn_fts <= et_fall_ts;
-        sn_rstale <= et_rise_stale;
-        sn_fstale <= et_fall_stale;
-        sn_missed <= et_missed;
-        sn_last <= et_last_fall;
-        sn_ord_r <= h1_r | (h2_r & ~tm_r) | h3_r;
-        sn_ord_f <= h1_f | (h2_f & ~tm_f) | h3_f;
-        epoch <= epoch + 2'd1;
-        S <= 1'b1;
-        valid <= 1'b1;
-      end else if (rel) S <= 1'b0;
-
-      cap_stage <= new_pending ? 2'd1 : (cap_stage == 2'd1) ? 2'd2 : 2'd0;
-      if (new_pending) begin
-        tm_r <= hit_r;
-        tm_f <= hit_f;
-      end
-      {h3_r, h3_f, h2_r, h2_f, h1_r, h1_f} <= {h2_r, h2_f, h1_r, h1_f, et_rise, et_fall};
-    end
-  end
 
 `ifdef SNAPSHOT_PROPS
   // ===========================================================================
@@ -183,59 +238,111 @@ module snapshot #(
   end
 
   // f_r3: this is cycle r + 3, r = the cycle a trigger was accepted
-  // (new_pending). f_up >= 4: no reset or clear in cycles r - 1 .. r + 2, so
-  // the capture happened and the report history back to r - 1 is real.
-  reg f_r3;
-  always @(*) f_r3 = (f_up >= 3'd4) && f_np3;
+  // (new_pending), and its capture in r + 2 took a slot. f_up >= 4: no reset
+  // or clear in cycles r - 1 .. r + 2, so the report history back to r - 1 is real.
   reg f_np1, f_np2, f_np3;  // new_pending 1, 2, 3 cycles ago
-  always @(posedge clk) {f_np3, f_np2, f_np1} <= {f_np2, f_np1, new_pending};
+  reg f_cap1, f_q1_1;  // cap_ok / cap_q1 last cycle
+  always @(posedge clk) {f_np3, f_np2, f_np1, f_cap1, f_q1_1} <= {f_np2, f_np1, new_pending, cap_ok, cap_q1};
+  wire f_r3 = (f_up >= 3'd4) && f_np3 && f_cap1;
+  // the entry that capture wrote: the head, or q1 if one entry was left after that cycle's REL
+  wire [EW-1:0] f_ent = f_q1_1 ? q1 : hd;
+  wire [N*TS_W-1:0] fe_rts, fe_fts;
+  wire [N-1:0] fe_rstale, fe_fstale, fe_missed, fe_last, fe_ord_r, fe_ord_f;
+  assign {fe_rts, fe_fts, fe_rstale, fe_fstale, fe_missed, fe_last, fe_ord_r, fe_ord_f} = f_ent;
+
+  // Ghosts for poison (P), written from the spec, not from the RTL's registers:
+  //   fg_lost  a capture was lost since the last capture that got a slot
+  //   fg_hd / fg_q1  the gap of the head / of the second entry: fg_lost when it was captured
+  //   fg_ok    a RESYNC succeeded since the head last changed
+  reg fg_lost, fg_hd, fg_q1, fg_ok;
+  always @(posedge clk) begin
+    if (!rst_n || clear) {fg_lost, fg_hd, fg_q1, fg_ok} <= 4'd0;
+    else begin
+      fg_lost <= lost_now || (fg_lost && !cap_ok);
+      if (cap_hd) fg_hd <= fg_lost;
+      else if (shift) fg_hd <= fg_q1;
+      if (cap_q1) fg_q1 <= fg_lost;
+      fg_ok <= !head_new && (fg_ok || (resync && S && rd_mark));
+    end
+  end
+  // ghost read mark: a TSGET while a snapshot exists, since the last REL and the last head change
+  reg fg_rd;
+  always @(posedge clk) fg_rd <= !(!rst_n || clear) && !rel && !head_new && (fg_rd || (rd && valid));
 
   integer fc;
   always @(posedge clk) begin
     if (rst_n && f_up != 3'd0) begin
-      // -- a trigger reported in r is captured exactly once, as the edge_ts
-      //    state as of the END OF CYCLE r + 1, and becomes visible in r + 3
+      // -- (snapshot lemma, per entry) a trigger reported in r is captured once,
+      //    as the edge_ts state as of the END OF CYCLE r + 1, into the queue's
+      //    free slot, and is visible in r + 3
       if (f_r3) begin
         // (during r + 3, f_end_* = the edge_ts state as of the end of r + 1)
-        assert (sn_rts == f_end_rts && sn_fts == f_end_fts);
-        assert (sn_rstale == f_end_rstale && sn_fstale == f_end_fstale);
-        assert (sn_missed == f_end_missed && sn_last == f_end_last);
-        assert (S && valid && epoch == $past(epoch) + 2'd1);
-        assert (!$past(S));  // S was not visible before r + 3
+        assert (fe_rts == f_end_rts && fe_fts == f_end_fts);
+        assert (fe_rstale == f_end_rstale && fe_fstale == f_end_fstale);
+        assert (fe_missed == f_end_missed && fe_last == f_end_last);
+        assert (S && valid && ctr == $past(ctr) + 2'd1);
+        // its epoch: the head's if it went to the head, else the head's + 1
+        assert (f_q1_1 ? (n == 2'd2 && epoch + 2'd1 == ctr) : (n == 2'd1 && epoch == ctr));
         // -- ORD is set exactly on the edges reported in r - 1, r or r + 1,
         //    except the trigger edge itself (its own report in r)
         for (fc = 0; fc < N; fc = fc + 1) begin
-          assert (sn_ord_r[fc] == ($past(et_rise[fc], 2) ||
+          assert (fe_ord_r[fc] == ($past(et_rise[fc], 2) ||
                                    ($past(et_rise[fc], 3) && !$past(trig_mr[fc], 3)) ||
                                    $past(et_rise[fc], 4)));
-          assert (sn_ord_f[fc] == ($past(et_fall[fc], 2) ||
+          assert (fe_ord_f[fc] == ($past(et_fall[fc], 2) ||
                                    ($past(et_fall[fc], 3) && !$past(trig_mf[fc], 3)) ||
                                    $past(et_fall[fc], 4)));
         end
       end
-      // -- S, the snapshot and the epoch change only at a capture (r + 2) or,
-      //    for S, a REL: constant while S
-      if (!$past(clear) && !$past(capture)) begin
-        assert (sn_rts == $past(sn_rts) && sn_fts == $past(sn_fts));
-        assert ({sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} ==
-                $past({sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f}));
-        assert (epoch == $past(epoch));
+      // -- queue constancy (Q): the head changes only when a capture takes the
+      //    empty queue or a REL moves q1 into it, unchanged; q1 only when a
+      //    capture takes it; the count moves by REL and captures only
+      if (!$past(clear)) begin
+        if (!$past(head_new)) assert (hd == $past(hd));
+        if ($past(shift)) assert (hd == $past(q1));
+        if (!$past(cap_q1)) assert (q1 == $past(q1));
+        assert (n == $past(n) - {1'b0, $past(rel && n != 2'd0)} + {1'b0, $past(cap_ok)});
+        assert (ctr == $past(ctr) + {1'b0, $past(cap_ok)});
         if ($past(S) && !$past(rel)) assert (S);
+        // the released head stays readable (F6): a REL that empties the queue keeps it
+        if ($past(rel && n == 2'd1) && !$past(cap_ok)) assert (!S && hd == $past(hd) && epoch == $past(epoch));
       end
-      // -- a capture happens only 2 cycles after an accepted trigger, and none
-      //    is accepted while S or a capture is pending (those are lost)
+      assert (n <= 2'd2 && S == (n != 2'd0) && epoch == ctr - {1'b0, n == 2'd2});
+      if (!valid) assert (n == 2'd0 && ctr == 2'd0);
+      // -- a capture happens only 2 cycles after an accepted trigger; a
+      //    trigger is accepted whenever no capture is in its r + 1 cycle
       if (capture) assert ($past(new_pending, 2) || f_up < 3'd2);
-      if (new_pending) assert (!S && cap_stage == 2'd0);
-      assert (lost_now == (hit && (S || cap_stage != 2'd0)));
+      assert (new_pending == (hit && cap_stage != 2'd1));
+      // -- LOST (redefined): exactly a capture that finds no slot after this cycle's REL
+      assert (lost_now == (capture && n - {1'b0, rel && n != 2'd0} == 2'd2));
+      // -- poison (P): a lost capture poisons exactly when the snapshot after
+      //    the gap becomes the head (and from then on until a RESYNC after
+      //    reading it); poison rises only by RUN, DESYNC or that, and falls only
+      //    by a RESYNC while S and the read mark
+      assert (q1_gap == fg_q1 && gap_pend == fg_lost && rd_mark == fg_rd);
+      if (S && fg_hd && !fg_ok) assert (poison);
+      if (!$past(clear)) begin
+        if (poison && !$past(poison)) assert ($past(desync) || $past(head_new && head_gap));
+        if (!poison && $past(poison)) assert ($past(resync && S && rd_mark));
+        if ($past(head_new) && $past(head_gap)) assert (poison);
+      end
+      // -- RESYNC needs the read mark: a TSGET of the head since the last REL
+      //    and since the head last changed (REL clears it: the epoch hazard)
+      if ($past(rel)) assert (!rd_mark);
+      if (rd_mark) assert (valid);
     end
+    if (rst_n && $past(clear)) assert (poison && !S && !valid && !rd_mark);
   end
 
   always @(posedge clk) begin
     if (rst_n && f_up != 3'd0) begin
-      cover (f_r3 && sn_ord_r[0] && !$past(et_rise[0], 3));  // ORD from r - 1 or r + 1
-      cover (f_r3 && $past(et_rise[0], 3) && !sn_ord_r[0]);  // the trigger edge, not ORD
-      cover (f_r3 && sn_ord_f[1]);
-      cover (lost_now && !S);  // lost while a capture is pending
+      cover (f_r3 && fe_ord_r[0] && !$past(et_rise[0], 3));  // ORD from r - 1 or r + 1
+      cover (f_r3 && $past(et_rise[0], 3) && !fe_ord_r[0]);  // the trigger edge, not ORD
+      cover (f_r3 && fe_ord_f[1]);
+      cover (f_r3 && f_q1_1);  // a capture into the second slot
+      cover (lost_now);  // the queue is full
+      cover ($past(shift) && poison && !$past(poison));  // a gap poisons when its snapshot becomes the head
+      cover (!poison && $past(poison));  // RESYNC after a read
     end
   end
 `endif

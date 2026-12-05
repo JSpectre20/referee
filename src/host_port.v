@@ -53,6 +53,9 @@
  *                                          (Player: S and VERDICT_OVF are always 0)
  *                                        sel 1: port status {overrun, 0000000},
  *                                          read-and-clear
+ *                                        sel 2: engine e's fault status
+ *                                          {PC_FAULT, 0000000}, read-and-clear
+ *                                          (a RUN clears it too; sel 0 does not)
  *   other                                NAK                                    CMD
  *
  * The DATA column is the data byte of an ACK. A NAK's data byte is ALWAYS the
@@ -141,12 +144,13 @@ module host_port #(
     output wire        h_lost_clear,
     input  wire [ 7:0] lost,
     output wire        h_status_clear,
+    output wire        h_fault_clear,
     input  wire [ 1:0] halted,     // per engine
     input  wire [ 1:0] running,
     input  wire [ 1:0] checking,
     input  wire [15:0] crc_got_g,  // of engine h_e (as is everything below except running / checking / halted)
     input  wire [15:0] crc_got_e,
-    input  wire [ 7:0] status,     // {checking, running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF}
+    input  wire [ 8:0] status,     // {PC_FAULT, checking, running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF}
     input  wire        ni
 );
 
@@ -283,8 +287,8 @@ module host_port #(
         if (new_div < 16'd6) st = NAK;
       end
       C_Q: begin
-        dt = bb[0] ? {overrun, 7'd0} : {status[6:0], ni};
-        if (!e_ok || bb > 8'd1) st = NAK;
+        dt = bb[1] ? {status[8], 7'd0} : bb[0] ? {overrun, 7'd0} : {status[6:0], ni};
+        if (!e_ok || bb > 8'd2) st = NAK;
       end
       default: st = NAK;
     endcase
@@ -366,7 +370,8 @@ module host_port #(
   assign h_stats_idx = bb[2:0];  // read side ('s'): packet cycle
   // read-and-clear: in the packet cycle, together with the read (0b, diff 6)
   assign h_lost_clear = go && cmd == C_LOST && bb[0];
-  assign h_status_clear = go && cmd == C_Q && !bb[0];
+  assign h_status_clear = go && cmd == C_Q && bb[1:0] == 2'd0;
+  assign h_fault_clear = go && cmd == C_Q && bb[1:0] == 2'd2;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -446,7 +451,7 @@ module host_port #(
     end
   end
 
-  wire _unused = &{1'b0, status[7], c[7:1], pe[7:1]};
+  wire _unused = &{1'b0, status[7], c[7:1], pe[7:1], bb[7:2]};
 
 endmodule
 

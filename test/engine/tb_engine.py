@@ -27,7 +27,7 @@ from refmodel import Model  # noqa: E402
 
 ST = {"halted": 0, "check": 1, "running": 2}
 STROBES = ["h_gwe", "h_gcrc_we", "h_we", "h_crc_we", "h_run", "h_halt", "h_in_push", "h_out_pop",
-           "h_vf_pop", "h_stats_latch", "h_stats_clear", "h_lost_clear", "h_status_clear"]
+           "h_vf_pop", "h_stats_latch", "h_stats_clear", "h_lost_clear", "h_status_clear", "h_fault_clear"]
 
 
 def op_engine(op):
@@ -37,7 +37,7 @@ def op_engine(op):
         return op[3] if len(op) > 3 else 0
     if k in ("ecrc", "in"):
         return op[2] if len(op) > 2 else 0
-    if k in ("run", "halt", "out", "stclear"):
+    if k in ("run", "halt", "out", "stclear", "fclear"):
         return op[1] if len(op) > 1 else 0
     return 0
 
@@ -87,7 +87,9 @@ class Lockstep:
                 "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "S": int(e.S.value),
                 "epoch": int(e.epoch.value), "lost": int(e.lost.value),
                 "n_in": int(e.fin_n.value), "n_out": int(e.fout_n.value), "n_v": int(e.vf_count.value),
-                "status": int(e.status.value),
+                "status": int(e.status.value), "poison": int(e.poison.value),
+                "FX": int(e.FX.value), "OX": int(e.OX.value), "EX": int(e.EX.value),
+                "FY": int(e.FY.value), "OY": int(e.OY.value), "EY": int(e.EY.value),
             }
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
@@ -135,7 +137,7 @@ class Lockstep:
                 continue
             live.append(op)
         ops = live
-        sel = {op_engine(op) for op in ops if op[0] in ("ew", "ecrc", "in", "run", "halt", "out", "stclear")}
+        sel = {op_engine(op) for op in ops if op[0] in ("ew", "ecrc", "in", "run", "halt", "out", "stclear", "fclear")}
         assert len(sel) <= 1, f"ops for two engines in one cycle: {ops}"
         en = sel.pop() if sel else 0
         d.h_e.value = en
@@ -183,6 +185,9 @@ class Lockstep:
             elif kind == "stclear":
                 d.h_status_clear.value = 1
                 post.append(lambda: md.status_clear(en))
+            elif kind == "fclear":
+                d.h_fault_clear.value = 1
+                post.append(lambda: md.fault_clear(en))
         md.step(self.ui, self.uio)
         for f in post:
             f()
@@ -207,15 +212,17 @@ class Lockstep:
 # -----------------------------------------------------------------------------
 
 
-def random_word(rng, referee_heavy=False):
+def random_word(rng, referee_heavy=False, words=128):
     names = [n for n in T.INSTR if n != "halt"] + (["halt"] if rng.random() < 0.05 else [])
     if referee_heavy and rng.random() < 0.5:
-        names = list(refasm.REFEREE_ONLY)
+        names = list(refasm.REFEREE_ONLY) + ["resync", "desync"]
     m = rng.choice(names)
     vals = {}
     for f, _ in T.INSTR[m]["operands"]:
         hi, lo = T.FIELDS[f]
         vals[f] = rng.randrange(1 << (hi - lo + 1))
+    if m in ("jmp", "br", "loop") and rng.random() < 0.97:
+        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT
     if m == "waitd":
         vals["n"] = rng.randrange(0, 12)
     if m in ("tmo", "tmon"):
@@ -243,7 +250,7 @@ def random_image(rng, pins, e=0, referee_heavy=False):
     if a.has_bounds:
         for b in range(16):
             a.bounds[b] = (rng.randrange(0, 600), rng.randrange(2), rng.randrange(2))
-    prog = [random_word(rng, referee_heavy) for _ in range(a.words_max)]
+    prog = [random_word(rng, referee_heavy, a.words_max) for _ in range(a.words_max)]
     img = a.image(prog)
     # Claim only owned pins most of the time, so RUN usually passes its check.
     owned = {p for p, (o, m) in pins.items() if o == e + 1 and (p < 8 or m == 1)}
@@ -287,8 +294,10 @@ async def random_traffic(ls, rng, cycles):
             ops.append(("sclear", rng.randrange(4)))
         elif r < 0.24:
             ops.append(("lclear",))
-        elif r < 0.245:
+        elif r < 0.243:
             ops.append(("stclear", e))
+        elif r < 0.245:
+            ops.append(("fclear", e))
         elif r < 0.247:
             ops.append(("halt", e))
         elif r < 0.25:
@@ -457,12 +466,14 @@ async def no_writes_during_run_check(dut):
 @cocotb.test()
 async def lockstep_back_to_back_judges(dut):
     """JUDGE is two pipeline cycles (src/engine.v): cycle 2 does the verdict, the push and
-    its FIFO-full check, VERDICT_OVF, the stats update and the L-bit clear together. This
-    runs eight JUDGEs in a row on every clock rise (mixed raw / push modes / stats and
-    non-stats slots), so cycle 2 of one overlaps cycle 1 of the next, with clock rises
-    close enough to lose triggers (L bit), and the host popping, latching and clearing
+    its FIFO-full check, VERDICT_OVF and the stats update together. This runs eight
+    JUDGEs in a row on every clock rise (mixed raw / push modes / stats and non-stats
+    slots), so cycle 2 of one overlaps cycle 1 of the next, with clock rises close enough
+    to fill the snapshot queue and lose captures (ISA v1 P: the snapshot after the gap
+    poisons; the first two JUDGEs of each event come before its RESYNC, so they are
+    poisoned exactly then and after RUN), and the host popping, latching and clearing
     stats and clearing status in the same cycles. RTL == model every cycle, and every
-    popped verdict slot (header with L, and raw m) must equal the model's."""
+    popped verdict slot (header with bit 10 = poisoned, and raw m) must equal the model's."""
     rng = random.Random(21)
     ls = Lockstep(dut, rng)
     await ls.reset()
@@ -479,6 +490,7 @@ loop:   tmon 1023, x16
         tsget Y, 1, rise
         judge 0, raw           ; eight JUDGEs back to back: up to 12 slots per rise
         judge 1
+        resync                 ; the snapshot is read: the rest are not poisoned
         judge 2, raw, nonpass
         judge 6, raw
         judge 0, none
@@ -506,10 +518,10 @@ loop:   tmon 1023, x16
 
     ls.md.verdict_pop = pop
     j2 = ls.md.ref._judge2
-    l_reports = []  # cycle-2s that reported (and cleared) lost_since = 1
+    l_reports = []  # every cycle 2: was its JUDGE poisoned (header bit 10)
 
     def judge2(jp):
-        l_reports.append(ls.md.ref.lost_since)
+        l_reports.append(jp["poison"])
         j2(jp)
 
     ls.md.ref._judge2 = judge2
@@ -537,12 +549,13 @@ loop:   tmon 1023, x16
             ls.latched = bool(ops) and ops[0][0] == "latch"
             ovf += ls.md.ref.sticky["VERDICT_OVF"]
     hdrs = [v for v in popped if v is not None]
-    dut._log.info("back-to-back judges: %d JUDGEs, %d with L = 1, %d slots popped, LOST %d, "
+    dut._log.info("back-to-back judges: %d JUDGEs, %d poisoned, %d slots popped, LOST %d, "
                   "%d cycles with VERDICT_OVF", len(l_reports), sum(l_reports), len(hdrs), ls.md.ref.lost, ovf)
     assert len(l_reports) >= 400, "eight JUDGEs per clock rise that wasn't lost"
     assert len(hdrs) > 100, "the host should drain plenty of verdicts"
     assert ovf > 0, "the FIFO should overflow (eight JUDGEs per clock rise)"
-    assert ls.md.ref.lost > 0 and sum(l_reports) > 0, "close clock rises should lose triggers, reported in L"
+    assert ls.md.ref.lost > 0 and sum(l_reports) > 1, "close clock rises should fill the queue and poison"
+    assert sum(l_reports) < len(l_reports) - 300, "JUDGEs after RESYNC are not poisoned"
 
 
 @cocotb.test()

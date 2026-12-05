@@ -10,6 +10,7 @@ loop:   tmon 1023, x16       ; 273 us without an SCL rise = bus idle
         jt   bus_idle
         tsget X, 0, last     ; SDA's latest edge before this SCL rise
         tsget Y, 1, rise     ; this SCL rise
+        resync               ; ISA v1 P: this verdict depends on this snapshot alone
         judge 0, nonpass     ; only VIOLATION / INDETERMINATE reach the host
         rel
         jmp  loop

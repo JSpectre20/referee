@@ -857,6 +857,33 @@ far:    nop
         assert (await h.transact(p))[0] == host.NAK
 
 
+@cocotb.test()
+async def pc_fault_halts_and_the_host_reads_it(dut):
+    """ISA-V1-DIFF 7, post-tag diff 3 (owner, 2 Dec): a taken jump to a word at or above the
+    engine's size halts the engine with the sticky PC_FAULT, never a silent restart. The image
+    is made by hand (the assembler refuses such a target). The host reads PC_FAULT with 'Q' e 2,
+    which clears it; the 'Q' e 0 status read (which clears the other sticky bits) leaves it set.
+    Both engines (the Referee only if it has fewer than 128 words: a 7-bit target cannot miss)."""
+    h = await start(dut)
+    for e in (0, 1):
+        words = host.refasm.program_words(e)
+        if words >= 128:
+            continue
+        img = assemble("        ldsr 0x5A\n        push\nloop:   jmp  loop\n", e)
+        img[2] = host.refasm.encode_word("jmp", {"a": words})  # the first word past the program
+        for p in host.load_packets(host.refasm.global_image(), img, e=e):
+            await h.must(p)
+        assert await h.must(host.pkt_status(e=e, fault=True)) == 0x00, "no PC_FAULT before the RUN"
+        assert await run_engine(h, e)
+        assert await pop_out(h, e=e) == 0x5A, "the program ran up to the jump"
+        await ClockCycles(dut.clk, 20)
+        st = await engine_status(h, e)
+        assert not st["running"] and not st["pin_fault"], st
+        assert await h.must(host.pkt_status(e=e, fault=True)) == 0x80, f"engine {e}: PC_FAULT set, kept by 'Q' e 0"
+        assert await h.must(host.pkt_status(e=e, fault=True)) == 0x00, f"engine {e}: 'Q' e 2 cleared it"
+        assert not (await engine_status(h, e))["running"], "still halted"
+
+
 async def watch_i2c(dut, rises):
     """Record, for every SCL rise on the bus wires, the time since SDA's latest edge (ns),
     i.e. the true interval the Referee's tsget X, 0, last / tsget Y, 1, rise measures."""
@@ -898,6 +925,7 @@ loop:   tmon 1023, x16
         jt   loop
         tsget X, 0, last     ; channel 0 = SDA: its latest edge before this SCL rise
         tsget Y, 1, rise
+        resync               ; ISA v1 P: RUN starts poisoned
         judge 0, nonpass
         judge 1, none
         rel

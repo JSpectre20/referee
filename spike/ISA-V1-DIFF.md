@@ -1166,11 +1166,15 @@ tools and `spike/` follow them; the tag's text above is unchanged except where n
    host's.) `spike/asm_v1.py` writes 0 there for `Assembler(..., player=True)` / `--player`.
 2. **Configuration words (owner, 2 Dec 2026; RTL v1 slice 1).** Bits 15:12 of the six configuration
    words (P+33..P+38) must be 0; the RUN check refuses otherwise (they are stored as 12 bits).
-3. **A jump target at or above the engine's size (RTL v1 slice 2, 2 Dec 2026; awaiting the owner's
-   confirmation).** The 7-bit address `a` can name a word at or above P in an engine of 80, 96 or
-   112 words. JMP, BR and LOOP with such a target set pc to 0 (the assembler refuses the target).
-   The tag's model fetched the image word at that address (a bound or configuration word), which
-   the hardware does not have in its program memory.
+3. **A jump target at or above the engine's size (owner, 2 Dec 2026; RTL v1 slices 2, 3).** The
+   7-bit address `a` can name a word at or above P in an engine of 80, 96 or 112 words. A TAKEN
+   JMP, BR or LOOP with such a target **halts the engine with the sticky PC_FAULT**: as HALT does
+   (the pc stays on the jump, LOOP does not count, open-drain pins are released), plus PC_FAULT, which
+   the host reads in the engine status ('Q' e 2) and clears like the other sticky status bits (its
+   read clears it, and so does a RUN). Reason: a bad image must fail loudly, never restart silently
+   (slice 2 set pc to 0). The assembler still refuses such a target, so only a hand-made image
+   reaches it. The tag's model fetched the image word at that address (a bound or configuration
+   word), which the hardware does not have in its program memory. A halted pc stays in range.
 
 Text-only corrections (no semantics): `isa_v1.yaml` global word 1 "format version (4)" -> (5), the
 `per_engine` comment "image format 4" -> 5, `edge_ts_snapshot.seen` "8 + P + 33" -> "8 + P + 39";

@@ -13,8 +13,10 @@ engine), not a model of its own (docs/rtl-v1-plan.md, "Lockstep model"):
     wrapper behave as the v0.3 machine does for that item, which is what the RTL does until the
     slice lands; each slice turns its switch on, and with every switch on the engines are the
     tag's model (test/tools/test_isa.py checks that). Switches are added here, never in spike/;
-  - ISA-V1-DIFF 7, post-tag diff 3 (always): a JMP / BR / LOOP target at or above the engine's
-    size sets pc to 0;
+  - ISA-V1-DIFF 7, post-tag diff 3 (always; owner, 2 Dec): a TAKEN JMP / BR / LOOP whose target
+    is at or above the engine's size halts the engine as HALT does (the pc stays on the jump, RC is
+    not decremented) and sets the sticky PC_FAULT: status bit 8, which the host reads and clears
+    with 'Q' e 2 (fault_clear); a RUN clears it too, the 'Q' e 0 clear does not;
   - the image as the chip stores it (format 5: the Player keeps only its program and the
     claimed-pin mask, the Referee 12 bits of each configuration word; ISA-V1-DIFF 7, diffs 1, 2),
     the engine sizes and STATS_MINMAX of the variant under test (tools/refasm.py: isa.yaml's
@@ -45,7 +47,7 @@ UO_PINS = model_v1.UO_PINS
 E = T.ENUMS
 OPC = {k: v["opcode"] for k, v in T.INSTR.items()}
 
-# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slice 2 (C1, E1) is in.
+# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1) and 3 (QP) are in.
 SLICES = {
     "QP": 3,     # snapshot queue (depth 2), poison / RESYNC / DESYNC, header bit 10 = poisoned, LOST
                  # redefined, tag reset F = 1 (review 9 F2), epoch-reuse invalidation (F7)
@@ -62,7 +64,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 2  # the last RTL v1 slice built
+BUILT = 3  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -103,6 +105,7 @@ class V1Engine(model_v1.Model):
 
     def _reset_core(self):
         super()._reset_core()
+        self.pc_fault = 0  # post-tag diff 3: cleared by reset and by a RUN
         self.SR = 0  # (A off: SRO and SRI are one register)
         if not self.sw["QP"]:
             self.poison = 0
@@ -125,8 +128,6 @@ class V1Engine(model_v1.Model):
     def _substitute(self, w):
         m, f = model_v1.decode_word(w)
         sw = self.sw
-        if m in ("jmp", "br", "loop") and f["a"] >= self.words:  # post-tag diff 3
-            return _field(w, "a", 0)
         if not self.referee and m in ("trig", "trigq", "rel", "judge"):
             return _NOP  # the Player has no referee hardware
         if (m in ("resync", "desync") and not sw["QP"]) or (m == "tsts" and not sw["E2"]) \
@@ -143,10 +144,15 @@ class V1Engine(model_v1.Model):
         if a_off:
             self.SRO = self.SRI = self.SR
         self.img[pc0] = w2
+        rc0 = self.RC[0]
         try:
             rel = super()._execute(now, inp)
         finally:
             self.img[pc0] = w
+        if self.pc >= self.words:  # post-tag diff 3: a taken jump to a missing word halts, PC_FAULT
+            self.pc, self.RC[0] = pc0, rc0
+            self._halt()
+            self.pc_fault = 1
         if a_off:  # one shift register: at most one of the two changed
             self.SR = self.SRO if self.SRO != self.SR else self.SRI
             self.SRO = self.SRI = self.SR
@@ -254,11 +260,21 @@ class V1Engine(model_v1.Model):
         self.lost_since = 0
         return None
 
+    def status(self):
+        return super().status() | self.pc_fault << 8
+
+    def fault_clear(self):
+        self.pc_fault = 0
+
     def observe(self):
         """The registers the RTL has (one SR while A is off)."""
         o = {"state": self.state, "pc": self.pc, "X": self.X, "Y": self.Y, "RC": self.RC[0], "DL": self.DL,
              "TO": self.TO, "T": self.T, "C": self.C, "E": self.E, "S": self.S, "epoch": self.epoch,
              "lost": self.lost, "n_in": len(self.fifo_in), "n_out": len(self.fifo_out), "n_v": len(self.fifo_v)}
+        if self.sw["QP"]:  # (and the X / Y tags: F, O, epoch; review 9 F2 / F7)
+            o["poison"] = self.poison
+            for r in ("X", "Y"):
+                o["F" + r], o["O" + r], o["E" + r] = self.tag[r][:3]
         if self.sw["A"]:
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:
@@ -380,6 +396,9 @@ class Model:
 
     def status(self, e=0):
         return self.eng[e].status()
+
+    def fault_clear(self, e=0):
+        self.eng[e].fault_clear()
 
     # -- observable outputs -----------------------------------------------------------------
 

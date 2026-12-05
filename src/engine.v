@@ -137,12 +137,13 @@ module engine #(
     input  wire        h_lost_clear,
     output wire [ 7:0] lost,
     input  wire        h_status_clear,
+    input  wire        h_fault_clear,    // host 'Q' e 2: read-and-clear of PC_FAULT
     output wire        halted,
     output wire        running,
     output wire        checking,
     output reg  [15:0] crc_got_g,
     output reg  [15:0] crc_got_e,
-    output wire [ 7:0] status
+    output wire [ 8:0] status
 `ifdef FORMAL
     // for the pad properties in engine_sys.v (formal/engine.sby)
     ,
@@ -461,18 +462,19 @@ module engine #(
   reg [1:0] EX, EY;
   reg [3:0] trig_m;  // TRIG's channel mask (ISA v1 E1); 0 = no trigger
   reg [1:0] trig_k;  // TRIG's edge kind: 0 rise, 1 fall, 3 any (2 arms nothing)
-  reg lost_since;
   reg [7:0] lost_r;
   reg out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail;
+  reg pc_fault;  // a taken JMP / BR / LOOP named a word at or above P (post-tag diff 3)
 
   // snapshot (src/snapshot.v; instantiated below)
-  wire S, valid;
-  wire [1:0] epoch;
+  wire S, valid, poison, inv_v;
+  wire [1:0] epoch, inv_e;
   wire [63:0] sn_rts, sn_fts;
   wire [3:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
 
-  // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0)
-  assign status = {checking, running, S, crc_fail, pin_fault, in_underrun, (REFEREE != 0) && vf_ovf, out_ovf};
+  // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0).
+  // Bit 8, PC_FAULT, reaches the host through 'Q' e 2 (the 'Q' e 0 byte is full).
+  assign status = {pc_fault, checking, running, S, crc_fail, pin_fault, in_underrun, (REFEREE != 0) && vf_ovf, out_ovf};
   assign lost = (REFEREE != 0) ? lost_r : 8'd0;
 
   // ---------------------------------------------------------------------------
@@ -535,13 +537,16 @@ module engine #(
   wire        timed_out = $signed(now - TO) >= 0;
   wire [PC_W-1:0] pc_last = PW[PC_W-1:0] - 1'b1;  // (PW[5:0] - 1 = 63 for 64 words)
   wire [PC_W-1:0] pc_inc = (POW2 != 0 || pc != pc_last) ? pc + 1'b1 : {PC_W{1'b0}};
-  // jump / branch / loop target: the 7-bit field (ISA v1 C1). A target at or
-  // above the engine's size (an engine of 80, 96 or 112 words, or a 64-word
-  // test engine) sets pc to 0 (ISA-V1-DIFF 7, post-tag diff 3; the assembler
-  // refuses it), so pc < PROG_WORDS always holds.
-  // (From instr_n: only the next pc uses the target.)
+  // jump / branch / loop target: the 7-bit field (ISA v1 C1). A TAKEN jump to
+  // a target at or above the engine's size (an engine of 80, 96 or 112 words,
+  // or a 64-word test engine) halts the engine as HALT does, with the pc on
+  // the jump, and sets the sticky PC_FAULT (ISA-V1-DIFF 7, post-tag diff 3,
+  // owner 2 Dec: a bad image fails loudly; the assembler refuses such a
+  // target). So pc < PROG_WORDS always holds.
+  // (From instr_n: only the next pc and the fault use the target.)
   wire [7:0] f_a8 = {1'b0, instr_n[F_A_HI:F_A_LO]};  // (8 bits: wide enough for any PC_W)
-  wire [PC_W-1:0] tgt = (f_a8 < PW) ? f_a8[PC_W-1:0] : {PC_W{1'b0}};
+  wire        tgt_bad = !(f_a8 < PW);
+  wire [PC_W-1:0] tgt = tgt_bad ? pc : f_a8[PC_W-1:0];
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
   wire        sho_bit = f_msb ? SR[15] : SR[0];
@@ -550,6 +555,10 @@ module engine #(
   // until their slices (docs/rtl-v1-plan.md), so !Z, !U, !A, !W are always taken
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
                         (f_c[3:1] == 3'd3) ? S : 1'b0;
+  // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
+  wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
+                           ((op == OP_LOOP) && (RC != 8'd0));
+  wire        pc_fault_now = issue && jump_taken && tgt_bad;
   // the next-pc logic's own opcode and `waitp` / `waits` event (same values as
   // op and wait_event: instr_n == instr)
   wire [ 4:0] op_n = instr_n[15:11];
@@ -568,7 +577,7 @@ module engine #(
   // words of bound b. Cycle 2 (the next cycle, whatever issues in it) computes
   // the verdict from these registers and does every effect of the JUDGE at
   // once: the push and its FIFO-full check, VERDICT_OVF, the stats update and
-  // the clear of lost_since (whose value goes into the header's L bit). A JUDGE
+  // nothing else (header bit 10 is the poison as of the issue cycle). A JUDGE
   // in every cycle works: cycle 2 of one overlaps cycle 1 of the next.
   // Why: the issue cycle already holds fetch + decode + the 16:1 bounds mux;
   // the verdict compare, FIFO write and stats increment after it made the
@@ -580,7 +589,7 @@ module engine #(
   reg  [ 5:0] j_blo;  // b_lo[15:10]: n_lo's 4 fraction bits, inexact, is_max
   reg  [ 3:0] j_b;
   reg  [ 1:0] j_push;
-  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni;
+  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni, j_poison;
 
   // JUDGE, cycle 2
   wire [15:0] m = j_m;
@@ -604,7 +613,7 @@ module engine #(
   wire [ 1:0] vcode = v_pass ? 2'd1 : v_viol ? 2'd2 : 2'd0;
   wire [ 2:0] msat = ($signed(m) < -16'sd4) ? 3'b100 : ($signed(m) > 16'sd3) ? 3'b011 : m[2:0];
   wire        do_push = j_v && ((j_push == PUSH_ALL) || ((j_push == PUSH_NONPASS) && !v_pass));
-  wire [15:0] vhdr = {vcode, j_fx, j_fy, j_tagbad, lost_since, j_ni, j_raw, j_b, j_ord, msat};
+  wire [15:0] vhdr = {vcode, j_fx, j_fy, j_tagbad, j_poison, j_ni, j_raw, j_b, j_ord, msat};
 
   // ---------------------------------------------------------------------------
   // FIFOs
@@ -660,6 +669,9 @@ module engine #(
   // ---------------------------------------------------------------------------
   wire lost_now;
   wire rel_now = issue && (op == OP_REL);
+  wire rd_now = issue && (op == OP_TSGET);  // (TSGET e = 3 reads the fall until slice 9's tnow)
+  wire resync_now = issue && (op == OP_RESYNC);
+  wire desync_now = issue && (op == OP_DESYNC);
   // the armed edges: rise on the channels of trig_m if the kind is rise or any,
   // fall if fall or any (kind 2, `last`, arms nothing: the assembler refuses it)
   wire [3:0] trig_mr = trig_m & {4{trig_k == E_RISE || trig_k == E_ANY}};
@@ -763,7 +775,7 @@ module engine #(
   (* keep *) always @(posedge clk) pc <= pc_d;
 
 `ifdef FORMAL
-  wire [1:0] f_snap_stage;
+  wire [1:0] f_snap_stage, f_snap_n;
 `endif
   generate
     if (REFEREE != 0) begin : g_snap
@@ -772,34 +784,40 @@ module engine #(
       ) u_snap (
           .clk(clk), .rst_n(rst_n), .clear(start),
           .arm(running), .trig_mr(trig_mr), .trig_mf(trig_mf), .rel(rel_now),
+          .rd(rd_now), .resync(resync_now), .desync(desync_now),
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
           .et_last_fall(et_last_fall),
-          .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now),
+          .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
           .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f)
 `ifdef FORMAL
-          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f()
+          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
       );
     end else begin : g_no_snap
       // Player: no snapshot, no trigger. It behaves as a Referee whose trigger
       // never fires: S = 0 forever (WAITS can only time out, `js` is never
       // taken), and TSGET reads "no valid snapshot": value 0, F = 1, O = 0,
-      // epoch 0 (docs/isa-timing.md 0b, diff 17).
+      // epoch 0 (docs/isa-timing.md 0b, diff 17). Always poisoned (RESYNC
+      // needs S); nothing reads it, JUDGE does nothing here.
       assign S = 1'b0;
       assign valid = 1'b0;
       assign epoch = 2'd0;
       assign lost_now = 1'b0;
+      assign poison = 1'b1;
+      assign inv_v = 1'b0;
+      assign inv_e = 2'd0;
       assign sn_rts = 64'd0;
       assign sn_fts = 64'd0;
       assign {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = 24'd0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
+      assign f_snap_n = 2'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
-                          et_missed, et_last_fall, trig_mr, trig_mf, rel_now};
+                          et_missed, et_last_fall, trig_mr, trig_mf, rel_now, rd_now, resync_now, desync_now};
     end
   endgenerate
 
@@ -828,14 +846,13 @@ module engine #(
       {X, Y, SR, DL, TO} <= 80'd0;
       RC <= 8'd0;
       {T, C, E, wd_stall} <= 4'd0;
-      {FX, OX, FY, OY} <= 4'd0;
+      {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2: no timestamp loaded yet (F = 1)
       EX <= 2'd0;
       EY <= 2'd0;
       trig_m <= 4'd0;
       trig_k <= 2'd0;
-      lost_since <= 1'b0;
       lost_r <= 8'd0;
-      {out_ovf, vf_ovf, in_underrun, pin_fault} <= 4'd0;
+      {out_ovf, vf_ovf, in_underrun, pin_fault, pc_fault} <= 5'd0;
       out_val <= {15{1'b1}};
       {fin_rp, fin_wp, fout_rp, fout_wp} <= 8'd0;
       fin_n <= 3'd0;
@@ -848,7 +865,7 @@ module engine #(
       j_blo <= 6'd0;
       j_b <= 4'd0;
       j_push <= 2'd0;
-      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni} <= 7'd0;
+      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni, j_poison} <= 8'd0;
       st_seen <= 4'd0;
       for (i = 0; i < 4; i = i + 1) begin
         st_pass[i] <= 16'd0;
@@ -915,7 +932,7 @@ module engine #(
 `endif
             // neither: keep waiting (pc_d holds the pc)
           end
-          OP_LOOP: if (RC != 8'd0) RC <= RC - 8'd1;
+          OP_LOOP: if (RC != 8'd0 && !tgt_bad) RC <= RC - 8'd1;  // (a bad target: PC_FAULT below)
           OP_LDRC: RC <= f_imm;
           OP_LDSR: if (f_hi) SR[15:8] <= f_imm; else SR[7:0] <= f_imm;
           OP_CMP: C <= (sr_byte == f_imm);
@@ -939,9 +956,20 @@ module engine #(
           end else begin
             X <= ts_val; FX <= ts_f; OX <= ts_o; EX <= epoch;
           end
-          default: ;  // NOP, JMP, BR (pc_d), REL (below), JUDGE (below), reserved opcodes
+          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), JUDGE (below), reserved opcodes
         endcase
       end
+      // ---- PC_FAULT: a taken jump to a missing word halts as HALT does ---------
+      if (pc_fault_now) begin
+        st <= ST_HALTED;
+        pc_fault <= 1'b1;
+        for (i = 0; i < 8; i = i + 1) if (od_mode[i]) out_val[i] <= 1'b1;
+      end
+      // ---- epoch reuse (review 9 F7, P-E1): a capture that takes epoch e
+      //      invalidates the X / Y tags of epoch e (a TSGET in the same cycle
+      //      loads the head's epoch, which is never e: it wins)
+      if (inv_v && EX == inv_e && !(rd_now && !f_r)) FX <= 1'b1;
+      if (inv_v && EY == inv_e && !(rd_now && f_r)) FY <= 1'b1;
 
       // ---- JUDGE cycle 1: latch its inputs ---------------------------------------
       j_v <= is_judge;
@@ -956,11 +984,12 @@ module engine #(
         j_fy <= FY;
         j_tagbad <= (EX != EY);
         j_ord <= OX | OY;
-        j_invalid <= FX | FY | OX | OY | (EX != EY);
+        j_invalid <= FX | FY | OX | OY | (EX != EY) | poison;  // ISA v1 P: poisoned = INDETERMINATE
         j_ni <= ni;
+        j_poison <= poison;
       end
 
-      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats, L clear (below) ------
+      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats ----------------------
       if (do_push && !vf_room) vf_ovf <= 1'b1;
       if (stats_upd) begin
         if (v_pass) st_pass[j_b[1:0]] <= (&st_pass[j_b[1:0]]) ? st_pass[j_b[1:0]] : st_pass[j_b[1:0]] + 16'd1;
@@ -1015,14 +1044,11 @@ module engine #(
 
       // ---- lost triggers (the snapshot itself is in src/snapshot.v) ---------------
       if (lost_now) lost_r <= (&lost_r) ? lost_r : lost_r + 8'd1;
-      // a JUDGE reports lost_since in its header's L bit and clears it in its
-      // cycle 2; a trigger lost in that same cycle sets it again (set wins)
-      if (lost_now) lost_since <= 1'b1;
-      else if (j_v) lost_since <= 1'b0;
 
       // ---- host clears win over same-cycle sets ----------------------------------
       if (h_status_clear) {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} <= 5'd0;
       if (h_lost_clear) lost_r <= 8'd0;
+      if (h_fault_clear) pc_fault <= 1'b0;
 
       // ---- host halt ------------------------------------------------------------
       if (h_halt && running) begin
@@ -1039,14 +1065,13 @@ module engine #(
         DL <= now + 16'd1;
         TO <= now + 16'd1;
         {T, C, E, wd_stall} <= 4'd0;
-        {FX, OX, FY, OY} <= 4'd0;
+        {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2
         EX <= 2'd0;
         EY <= 2'd0;
         trig_m <= 4'd0;
         trig_k <= 2'd0;
-        lost_since <= 1'b0;
-        {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} <= 5'd0;
-        // the snapshot, epoch, valid and S are cleared inside u_snap (clear = start)
+        {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} <= 6'd0;
+        // the queue, epoch, valid, S and the poison are reset inside u_snap (clear = start)
       end
     end
   end
@@ -1068,25 +1093,25 @@ module engine #(
 
   // The state a successful RUN leaves, in the cycle of the first issue
   // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SR, RC, flags,
-  // tags, trigger, sticky bits 0; DL = TO = NOW; no snapshot, epoch 0, no
-  // capture pending; both CRCs matched; every claimed pin owned in a driving
+  // trigger, sticky bits 0; tags F = 1 (review 9 F2); DL = TO = NOW; no
+  // snapshot, epoch 0, no capture pending, an empty queue, poisoned; both CRCs matched; every claimed pin owned in a driving
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
   wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
-      DL == now && TO == now && {T, C, E, wd_stall} == 4'd0 && {FX, OX, FY, OY} == 4'd0 &&
-      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && !lost_since &&
-      {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} == 5'd0 &&
-      !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 &&
+      DL == now && TO == now && {T, C, E, wd_stall} == 4'd0 && {FX, OX, FY, OY} == 4'b1010 &&
+      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 &&
+      {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
+      !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 && f_snap_n == 2'd0 && poison &&
       sn_rts == 64'd0 && sn_fts == 64'd0 &&
       {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} == 24'd0 &&
       crc_got_g == g_crc_exp && crc_got_e == crc_exp_e && claims_ok &&
       !j_v && !start_r;  // no JUDGE in flight, no second start
 
   wire f_wait = (op == OP_WAITD) || (op == OP_WAITP) || (op == OP_WAITS);
-  wire f_halting_now = (issue && op == OP_HALT) || (h_halt && running);
+  wire f_halting_now = (issue && op == OP_HALT) || pc_fault_now || (h_halt && running);
   // the pc a non-waiting instruction hands over to
-  // (the jump target is the 7-bit field, 0 if at or above P; straight-line
-  // code goes to pc + 1, and from the last word to 0)
+  // (the jump target is the 7-bit field; straight-line code goes to pc + 1,
+  // and from the last word to 0; a taken jump at or above P faults, below)
   wire [PC_W-1:0] f_seq = (pc == PROG_WORDS - 1) ? {PC_W{1'b0}} : pc + 1'b1;
   wire [PC_W-1:0] f_next = (op == OP_JMP) ? tgt :
                            (op == OP_BR && (br_flag ^ f_c[0])) ? tgt :
@@ -1132,6 +1157,17 @@ module engine #(
     end
   end
 
+  // P-E1 (review 9 F7): ghost capture index since the RUN (8 bits), the head's,
+  // and the index of the snapshot each tag was read from
+  reg  [7:0] f_cnt, f_ix, f_iy;
+  wire [7:0] f_hidx = f_cnt - {7'd0, f_snap_n == 2'd2};
+  always @(posedge clk) begin
+    if (!rst_n || start) f_cnt <= 8'd0;
+    else if (inv_v) f_cnt <= f_cnt + 8'd1;
+    if (rd_now && !f_r) f_ix <= f_hidx;
+    if (rd_now && f_r) f_iy <= f_hidx;
+  end
+
   wire       f_want = (f_push_2 == PUSH_ALL) || ((f_push_2 == PUSH_NONPASS) && !f_pass_1);
   wire [3:0] f_need = 4'd1 + {3'd0, f_raw_2};
 
@@ -1139,12 +1175,22 @@ module engine #(
     if (f_ok) begin
       // -- 1. every non-waiting instruction issues in 1 cycle: the next one
       //       issues in the very next cycle, at the right pc
-      if ($past(issue) && !$past(f_wait) && $past(op) != OP_HALT && !$past(h_halt)) begin
+      if ($past(issue) && !$past(f_wait) && $past(op) != OP_HALT && !$past(h_halt) && !$past(pc_fault_now)) begin
         assert (issue);
         assert (pc == $past(f_next));
       end
       // the program only runs while running
       if (issue) assert (running);
+      // -- 1b. post-tag diff 3: a taken JMP / BR / LOOP whose target is at or
+      //        above P halts with the pc on the jump and sets PC_FAULT; nothing
+      //        else sets it; the host's 'Q' e 2 or a RUN clears it
+      if ($past(issue) && ($past(op) == OP_JMP || ($past(op) == OP_BR && $past(br_flag ^ f_c[0])) ||
+                           ($past(op) == OP_LOOP && $past(RC) != 8'd0)) && $past(f_a8) >= PW) begin
+        assert (!running && pc == $past(pc) && RC == $past(RC));
+        if (!$past(h_fault_clear)) assert (pc_fault);
+      end
+      if (pc_fault && !$past(pc_fault)) assert ($past(pc_fault_now));
+      if (!pc_fault && $past(pc_fault)) assert ($past(h_fault_clear) || $past(start));
 
       // -- 2. WAITD issued at t: DL <- DL + n and the next instruction issues
       //       at max(t + 1, DL): at t + 1 if DL is already due, else exactly
@@ -1236,9 +1282,22 @@ module engine #(
       assert (j_v == $past(is_judge));
       if ($past(is_judge)) begin
         assert (j_m == $past(Y - X));
-        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY)));
+        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY) | poison));
+        assert (j_poison == $past(poison) && vhdr[10] == j_poison);
         assert (j_b == $past(f_b) && j_raw == $past(f_raw) && j_push == $past(f_push));
         assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:10])});
+      end
+
+      // -- P-E1. a capture that takes epoch e invalidates the tags of epoch e,
+      //       so a usable tag (F = 0) is from one of the last 4 captures and its
+      //       epoch is that capture's: two usable tags with equal epochs were
+      //       read from the SAME capture (what EX == EY is trusted for)
+      if (REFEREE != 0) begin
+        assert (epoch == f_hidx[1:0]);
+        if (inv_v) assert (inv_e == f_cnt[1:0] + 2'd1);
+        if (!FX) assert (EX == f_ix[1:0] && f_cnt - f_ix < 8'd4);
+        if (!FY) assert (EY == f_iy[1:0] && f_cnt - f_iy < 8'd4);
+        if (!FX && !FY && EX == EY) assert (f_ix == f_iy);
       end
 
       // -- 11. JUDGE's cycle 2 does all of its effects together, consistently,
@@ -1259,10 +1318,6 @@ module engine #(
         if (f_want && $past(fv_n) + f_need > 4'd8 && !$past(h_status_clear)) assert (vf_ovf);
       end else assert (fv_n == $past(fv_n) - {3'd0, $past(host_v)});
       if (vf_ovf && !$past(vf_ovf)) assert ($past(j_v) && f_want && $past(fv_n) + f_need > 4'd8);
-      //   lost_since is cleared by a cycle 2 (unless a trigger is lost in it)
-      //   and set only by a lost trigger
-      if ($past(j_v) && !$past(lost_now)) assert (!lost_since);
-      if (lost_since && !$past(lost_since)) assert ($past(lost_now));
       //   a stats slot's counts change only in a cycle 2 for that slot, by
       //   the verdict that cycle computes, or by a host clear of the slot
       if (!$past(h_stats_clear && h_stats_slot == f_slot)) begin
@@ -1272,8 +1327,8 @@ module engine #(
           assert ($past(stats_upd && j_b[1:0] == f_slot && !v_pass && !v_viol));
       end
 
-      // -- 9. LOST counts exactly the triggers that arrive while a snapshot is
-      //       held or pending, saturating; only the host clears it
+      // -- 9. LOST counts exactly the captures that find the queue full
+      //       (src/snapshot.v), saturating; only the host clears it
       if ($past(h_lost_clear)) assert (lost_r == 8'd0);
       else if ($past(lost_now) && $past(lost_r) != 8'hff) assert (lost_r == $past(lost_r) + 8'd1);
       else assert (lost_r == $past(lost_r));
@@ -1318,6 +1373,8 @@ module engine #(
       cover ($past(running && wd_stall && !issue) && issue);  // a WAITD that really waited
       cover ($past(issue) && $past(op) == OP_WAITP && $past(in_bit) == $past(f_v) && $past(timed_out));  // a tie
       if (REFEREE != 0) cover (lost == 8'd2);
+      cover (pc_fault);  // a taken jump to a missing word
+      if (REFEREE != 0) cover (j_v && !j_invalid);  // a JUDGE neither poisoned nor flagged
       // both engines run past word 63 by falling through; the Player wraps after its
       // last word (the 112-word Referee's wrap needs about 50 steps, past the cover
       // depth of 40: the engine lockstep covers it)

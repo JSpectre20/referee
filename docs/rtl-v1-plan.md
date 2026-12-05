@@ -78,9 +78,10 @@ I, L, the symmetric option (owner).
   `spike/isa_v1.yaml`; `test_encodings_are_the_tags` checks the generated tables against the tag's);
   its other sections still describe the chip as built, with the slice status in its header.
 - C1: `a` is 7 bits, every word of an engine is a target. A target at or above the engine's size
-  (80-, 96-, 112-word engines) sets pc to 0, and the assembler refuses it: `spike/ISA-V1-DIFF.md`
-  section 7, post-tag diff 3 (the tag's model fetched the image word at that address; **awaiting the
-  owner's confirmation**). `c` is 4 bits; Z, U, A and W read 0 until slices 11, 11, 4 / 5 and 8.
+  (80-, 96-, 112-word engines) set pc to 0 in slice 2, and the assembler refuses it:
+  `spike/ISA-V1-DIFF.md` section 7, post-tag diff 3 (the tag's model fetched the image word at that
+  address). The owner's decision (2 Dec), built in slice 3: such a taken jump halts the engine with
+  the sticky PC_FAULT instead. `c` is 4 bits; Z, U, A and W read 0 until slices 11, 11, 4 / 5 and 8.
 - E1: TRIG keeps a 4-bit mask and the kind (6 flops, was 4); the snapshot takes the armed rises and
   falls as two masks and remembers every armed edge reported in r (none of them is ORD).
 - New opcodes (CRCP, BSC, TSTS, RESYNC, DESYNC, TRIGQ) and the reserved 0x1A / 0x1B are NOPs (the
@@ -95,6 +96,42 @@ I, L, the symmetric option (owner).
 - Spec housekeeping: `spike/ISA-V1-DIFF.md` section 7 (post-tag diffs 1-3 and the text-only
   corrections); `spike/asm_v1.py` writes 0 in a Player image's bound and configuration words
   (`player=True`, `--player`).
+
+## Slice 3 as built
+
+- **Queue, depth 2** (`src/snapshot.v`): the head is the snapshot registers TSGET always read (no read mux
+  on the TSGET path); the second entry `q1` (152 flip-flops) moves into them unchanged when REL pops the
+  head. A trigger is accepted whenever no capture is in its r + 1 cycle; the capture in r + 2 takes a
+  slot if one is free after that cycle's REL, else it is lost (LOST counts exactly those). A REL that
+  empties the queue leaves the popped head in the registers (readable, S = 0: F6). Epochs are
+  consecutive, so none is stored per entry: a 2-bit counter of captures, the head's epoch is it minus
+  1 while two entries are queued.
+- **Poison** (in `src/snapshot.v`, inputs TSGET / RESYNC / DESYNC issued): set by RUN, DESYNC and a gap
+  (a lost capture before the snapshot that becomes the head; one bit per pending gap and per queued
+  entry); RESYNC clears it only while S and a one-bit read mark (TSGET of the head since the last REL
+  and since the head changed: equal to the model's epoch compare at depth 2). JUDGE: invalid includes
+  the poison, header bit 10 = the poison at issue (`lost_since`, the v0.3 L bit, is gone); with the
+  slice-10 counters still off, a poisoned JUDGE counts as INDETERMINATE.
+- **Tags:** X / Y reset to F = 1 at reset and RUN (F2); a capture that takes epoch e sets F on a tag of
+  epoch e (F7, P-E1). NOW tags (slice 9) go through the same tag registers, so the invalidation covers
+  them when `tnow` lands.
+- **Post-tag diff 3 changed (owner, 2 Dec):** a taken JMP / BR / LOOP to a word at or above P halts as
+  HALT does (pc stays on the jump, LOOP does not count) and sets the sticky PC_FAULT, engine status bit
+  8; the host reads and clears it with 'Q' e 2 (`{PC_FAULT, 0000000}`; the 'Q' e 0 byte has no free bit,
+  and its clear leaves PC_FAULT set); a RUN clears it. The pc structure of the timing fix is unchanged
+  (the fault target is `pc` inside pc_nxt; the halt enters the run state like HALT).
+- Firmware: `resync` after the TSGETs in the three judging programs (RUN starts poisoned).
+- Model: `BUILT = 3`; the wrapper compares the poison and the X / Y tags every cycle as well;
+  `test/tools/test_wrapper_spike.py` runs the spike's queue / gap, REL read-mark, F6 and F7 regressions
+  through the wrapper (the poison-stats, TSTS, flag-JUDGE, M and N1 ones need slices 4-10).
+- Formal: `snap` (per-entry capture lemma, queue constancy, released head, LOST, gap poisons exactly at
+  the head, RESYNC needs S and the read mark; ghosts written from the spec), `prove` (P-E1 with a ghost
+  capture index, PC_FAULT, JUDGE invalid / bit 10), verdict `prove4` checks the tick-level lemma on
+  every entry in the cycle after its capture, in the slot it went to.
+- **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 342,655 um2, 3,719
+  flip-flops: +15,515 um2 over slice 1 (327,139), of which +11,902 (+159 flip-flops) is slice 3 over
+  slice 2 with the timing fix (330,752). Hardened at x1.386 about 16,500 um2, 1.4% of the core (the
+  plan's 14,000 / 1.2% for the queue). Player 96: 180,063 (slice 1: 177,304).
 
 ## Timing fix (3 December, between slices 2 and 3)
 

@@ -395,16 +395,34 @@ def test_wrapper_with_every_switch_on_is_the_tags_model(bitstream):
         assert ours.ran and not ours.crc_fail
 
 
-def test_wrapper_slice2_jump_past_the_size_goes_to_0():
-    """ISA-V1-DIFF 7, post-tag diff 3: a JMP target at or above the engine's size sets pc to 0."""
-    en = refmodel.V1Engine(1, 96, False, refmodel.switches())
-    en.img[:3] = [refasm.encode_word("nop", {}), refasm.encode_word("jmp", {"a": 100}), refasm.encode_word("halt", {})]
-    en.state = "running"
-    pcs = []
-    for _ in range(3):
-        en.step(0, 0)
-        pcs.append(en.pc)
-    assert pcs == [1, 0, 1]
+def test_wrapper_jump_past_the_size_halts_with_pc_fault():
+    """ISA-V1-DIFF 7, post-tag diff 3 (owner, 2 Dec): a TAKEN JMP / BR / LOOP whose target is at or
+    above the engine's size halts as HALT does (pc stays on the jump, RC kept) and sets PC_FAULT
+    (status bit 8); 'Q' e 2 (fault_clear) and a RUN clear it, the 'Q' e 0 clear does not. A jump
+    that is not taken does nothing special."""
+    enc = refasm.encode_word
+    for jump, rc in ((enc("jmp", {"a": 100}), 0), (enc("loop", {"a": 127}), 3), (enc("br", {"c": 1, "a": 96}), 0)):
+        en = refmodel.V1Engine(1, 96, False, refmodel.switches())
+        en.img[:4] = [enc("ldrc", {"imm": rc}), jump, enc("halt", {}), enc("halt", {})]
+        en.state = "running"
+        pcs = []
+        for _ in range(3):
+            en.step(0, 0)
+            pcs.append(en.pc)
+        assert pcs == [1, 1, 1] and en.state == "halted" and en.RC[0] == rc, (jump, pcs, en.state)
+        assert en.status() >> 8 == 1
+        en.status_clear()
+        assert en.status() >> 8 == 1, "the 'Q' e 0 clear keeps PC_FAULT"
+        en.fault_clear()
+        assert en.status() >> 8 == 0
+    # not taken: LOOP with RC = 0 and BR on a false flag fall through
+    for jump in (enc("loop", {"a": 127}), enc("br", {"c": 0, "a": 96})):  # (c 0: T, which is 0)
+        en = refmodel.V1Engine(1, 96, False, refmodel.switches())
+        en.img[:3] = [enc("nop", {}), jump, enc("halt", {})]
+        en.state = "running"
+        for _ in range(3):
+            en.step(0, 0)
+        assert en.state == "halted" and en.pc == 2 and en.pc_fault == 0, jump
 
 
 def test_asm_v1_player_image_writes_zero_bounds_and_configuration():

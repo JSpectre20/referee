@@ -11,6 +11,7 @@
 #                (push / FIFO-full / VERDICT_OVF / stats / L clear, back to back),
 #                the pc copies (one per 16-word bank) equal pc and pc < program size,
 #                the computed-CRC registers equal their pre-18-Nov form (14),
+#                PC_FAULT (1b), P-E1 (a usable tag's epoch names one capture),
 #                LOST, HALT releases open-drain pins; two engines: one owner per pin,
 #                a pin follows only its owner, per-engine "ran", only the Referee's
 #                RUN clears edge_ts missed; the Player: no referee hardware, WAITS
@@ -19,10 +20,14 @@
 #                post-RUN state (ENGINE_FORMAL_START_RUNNING) instead of a 106-cycle
 #                RUN check: claims constrained valid, and the first cycle must
 #                satisfy f_post_run, the predicate `prove` asserts after every real RUN
-#   snap         snapshot alone, every input free: capture == edge_ts state as of
-#                the end of r+1, visible in r+3; ORD exactly r-1..r+1 except the
-#                trigger edge; constant while S; lost triggers (k-induction)
-#   snap_cover   ORD from r-1 / r+1, the trigger edge without ORD, a lost trigger
+#   snap         snapshot queue alone, every input free: each capture == edge_ts
+#                state as of the end of r+1, in its slot, visible in r+3; ORD exactly
+#                r-1..r+1 except the trigger edge; queue constancy (entries move
+#                unchanged, the released head stays); LOST = a capture with no slot;
+#                poison: a gap poisons exactly at the head, RESYNC needs S and the
+#                read mark (k-induction)
+#   snap_cover   ORD from r-1 / r+1, the trigger edge without ORD, a capture into
+#                the second slot, a lost capture, a gap poisoning, a RESYNC
 #   snap_early   negative control: capture at r+1 (v0.3 timing).
 #                EXPECTED TO FAIL.
 #   tie_timeout  negative control: the timeout wins a WAITP tie (starts running).

@@ -84,9 +84,10 @@ module engine_sys #(
     output wire [ 7:0] out_data,
     output wire        out_empty,
     input  wire        h_status_clear,
+    input  wire        h_fault_clear,
     output wire [15:0] crc_got_g,
     output wire [15:0] crc_got_e,
-    output wire [ 7:0] status,
+    output wire [ 8:0] status,
     // per engine, bit e = engine e
     output wire [ 1:0] halted,
     output wire [ 1:0] running,
@@ -226,7 +227,8 @@ module engine_sys #(
   wire e0 = !h_e, e1 = h_e;
   wire [14:0] out_val0, out_val1;
   wire [15:0] h_rdata0, h_rdata1, crc_got_g0, crc_got_g1, crc_got_e0, crc_got_e1;
-  wire [7:0] out_data0, out_data1, status0, status1, lost1;
+  wire [7:0] out_data0, out_data1, lost1;
+  wire [8:0] status0, status1;
   wire in_full0, in_full1, out_empty0, out_empty1, run_start0, run_start1;
   wire [15:0] vf_data1, stats_rdata1;
   wire [3:0] vf_count1;
@@ -255,7 +257,7 @@ module engine_sys #(
       .h_vf_pop(h_vf_pop), .vf_data(vf_data), .vf_count(vf_count),
       .h_stats_latch(h_stats_latch), .h_stats_slot(h_stats_slot), .h_stats_idx(h_stats_idx),
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
-      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear && e0),
+      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear && e0), .h_fault_clear(h_fault_clear && e0),
       .halted(halted[0]), .running(running[0]), .checking(checking[0]),
       .crc_got_g(crc_got_g0), .crc_got_e(crc_got_e0), .status(status0)
 `ifdef FORMAL
@@ -283,7 +285,7 @@ module engine_sys #(
       .h_vf_pop(1'b0), .vf_data(vf_data1), .vf_count(vf_count1),
       .h_stats_latch(1'b0), .h_stats_slot(2'd0), .h_stats_idx(3'd0),
       .stats_rdata(stats_rdata1), .h_stats_clear(1'b0),
-      .h_lost_clear(1'b0), .lost(lost1), .h_status_clear(h_status_clear && e1),
+      .h_lost_clear(1'b0), .lost(lost1), .h_status_clear(h_status_clear && e1), .h_fault_clear(h_fault_clear && e1),
       .halted(halted[1]), .running(running[1]), .checking(checking[1]),
       .crc_got_g(crc_got_g1), .crc_got_e(crc_got_e1), .status(status1)
 `ifdef FORMAL

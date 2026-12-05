@@ -14,6 +14,7 @@ loop:   tmon 1023, x16
         jt   loop                ; no clock edge for 273 us: wait again
         tsget X, 0, last         ; data's latest edge before this clock rise
         tsget Y, 1, rise         ; this clock rise (the trigger edge: never ORD)
+        resync                   ; ISA v1 P: this verdict depends on this snapshot alone
         judge 0, raw
         judge 1, raw
         rel

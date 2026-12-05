@@ -5,13 +5,15 @@
 # RTL v1 status. fields, enums, flags_kw, aliases, reserved_opcodes and instructions below are the
 # v1 text (copied from spike/isa_v1.yaml). The other sections describe the chip as built. Built:
 # slice 1 (sizes, image format 5), slice 2 (C1: 7-bit `a`, 4-bit `c`; E1: `trig <mask>, rise | fall |
-# any`). Until their slice, an instruction or operand of a later item behaves as on the v0.3 machine:
-#   - opcodes CRCP, BSC, TSTS, RESYNC, DESYNC, TRIGQ (and reserved 0x1A, 0x1B) execute as NOP;
+# any`), slice 3 (Q: snapshot queue depth 2; P: poison, RESYNC, DESYNC, header bit 10; tags F = 1 at
+# RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT). Until their slice, an instruction or
+# operand of a later item behaves as on the v0.3 machine:
+#   - opcodes CRCP, BSC, TSTS, TRIGQ (and reserved 0x1A, 0x1B) execute as NOP;
 #   - branch conditions Z, U, A, W (codes 8..15) read their flag as 0 (so !Z, !U, !A, !W are taken);
 #   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR: A is slice 11);
 #   - JUDGE push mode 3 (flag) is v0.3's: no push, stats updated (J is slice 4); bounds are v0.3's
 #     {n_lo, inexact, is_max} (D is slice 4); TSGET e = 3 (`tnow`) reads the fall edge (T is slice 9);
-#   - the snapshot is v0.3's single snapshot (Q / P: slice 3).
+#   - stats: bounds 0-3 only, a poisoned JUDGE counts as INDETERMINATE (the counters are slice 10).
 # The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off.
 #
 # Single source of truth. In step 2 a generator (tools/isagen.py) produces from
@@ -76,12 +78,13 @@ machine:                 # per engine
     OY: "same for Y"
     EY: "same for Y"
   counters:
-    LOST: {bits: 8, doc: "triggers that arrived while a snapshot was held or a capture pending; saturating; host-readable; host-clearable only"}
+    LOST: {bits: 8, doc: "captures that found the snapshot queue full (v1 Q, P: only an event in no snapshot is lost); saturating; host-readable; host-clearable only"}
   sticky_status:         # host-visible; cleared by the host status read or a new RUN
     OUT_OVF:     "PUSH found OUT full; byte dropped"
     VERDICT_OVF: "JUDGE found VERDICT full; entry dropped"
     IN_UNDERRUN: "a PULL found IN empty"
     PIN_FAULT:   "SET/SHO addressed a pin this engine doesn't own (no effect)"
+    PC_FAULT:    "a taken JMP / BR / LOOP named a word at or above the engine's size: the engine halted on it (ISA-V1-DIFF 7, post-tag diff 3); read and cleared by host 'Q' e 2 (not by 'Q' e 0), cleared by a new RUN"
     CRC_FAIL:    "the last RUN was refused: checksum or pin-claim check failed"
   now: {bits: 16, doc: "free-running cycle counter shared with edge_ts; read-only"}
 
@@ -107,6 +110,11 @@ edge_ts_snapshot:        # one edge_ts; one snapshot + trigger per engine
   tracks_last_edge: "per channel, which of rise/fall was latched last (for TSGET e = last)"
   trigger: "per engine, set by TRIG tm, e (v1 E1: any channel in the 4-bit mask tm, edge rise, fall or any; e = 2 arms nothing; default: disabled)"
   on_trigger: >-
+    (v1 Q, RTL v1 slice 3: accepted whenever no capture is in its r+1 cycle; the capture goes into a queue of
+    depth 2 if a slot is free after that cycle's REL, else it is lost: LOST <- LOST + 1 (saturating), and
+    the next snapshot that gets a slot carries a gap mark, which poisons when it becomes the head; REL pops the
+    head, and a REL that empties the queue leaves the popped head readable with S = 0. The text below is the
+    capture itself, written for the v0.3 single snapshot.)
     if !S and no capture pending: snapshot <- every channel's {rise_ts, fall_ts, last_edge, rise_stale,
     fall_stale, missed} AS LATCHED AT THE END OF CYCLE r+1 (r = the trigger's report cycle; copied at the
     end of r+2 from the edge_ts registers, so S, epoch and valid are visible from r+3), plus per edge an ORD
@@ -131,7 +139,7 @@ verdict_entry:           # VERDICT FIFO slot 1 (header); slot 2 only with `raw`
     "13": FX
     "12": FY
     "11": "TAG: X and Y came from different snapshots (EX != EY)"
-    "10": "L: a trigger was lost since the previous JUDGE"
+    "10": "P: the JUDGE was issued while poisoned (v1 P; v0.3: L, a trigger was lost since the previous JUDGE)"
     "9":  "NI: non-intrusive (all judge channels on ui_in)"
     "8":  "R: a raw slot follows"
     "7:4": "bound index b"
