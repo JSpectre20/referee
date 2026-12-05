@@ -464,6 +464,75 @@ async def no_writes_during_run_check(dut):
 
 
 @cocotb.test()
+async def lockstep_queue_poison_tags_and_pc_fault(dut):
+    """Slice 3 in lockstep, directed (random programs reach these only rarely): a second event
+    waits in the queue while the first is read, REL makes it the head unread, and RESYNC must
+    not clear the poison then (REL and the head change clear the read mark); a tag kept across
+    four more captures is invalidated when the fifth reuses its epoch (review 9 F7); events close
+    enough to fill the queue are lost and the gap poisons; and the program ends in a jump to a
+    word past the program (made by hand: the assembler refuses it), which halts the engine with
+    PC_FAULT, read and cleared by the host ('Q' e 2; the 'Q' e 0 clear keeps it). The poison, the
+    tags and the status (bit 8 = PC_FAULT) are compared every cycle."""
+    rng = random.Random(33)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 100ns
+        trig CH1, rise
+        tmon 1023, x16
+        waits
+        tsget X, 0, last     ; event 1: X keeps its epoch from here on
+        tsget Y, 1, rise
+        waitd 30             ; the next rise waits in the queue meanwhile
+        rel                  ; it becomes the head, unread
+        resync               ; no effect: the read mark went with the REL
+        judge 0, raw         ; poisoned (since RUN)
+        ldrc 5
+ev:     tmon 1023, x16
+        waits
+        tsget Y, 1, rise
+        resync
+        judge 0, raw         ; X's epoch is reused by the 4th capture after event 1: flagged
+        rel
+        loop ev
+        halt                 ; replaced below by a jump past the program
+"""
+    a = refasm.Assembler(60e6)
+    prog = a.assemble(src)
+    words = refasm.program_words(0)
+    if words < 128:
+        k = max(i for i, w in enumerate(prog) if w == refasm.encode_word("halt", {}))
+        prog[k] = refasm.encode_word("jmp", {"a": words})
+    img = a.image(prog)
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    seen = {"queued": 0, "invalidated": 0, "lost": 0, "fault": 0}
+    sda = 0
+    for c in range(3000):
+        scl = int(c % 9 < 4)  # a rise every 9 cycles: the queue fills during the WAITD
+        if c % 11 == 0:
+            sda ^= 1
+        md = ls.md.ref
+        ops = []
+        if md.state == "halted" and md.pc_fault and c % 50 == 0:
+            ops = [rng.choice([("fclear", 0), ("stclear", 0)])]
+        await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops)
+        seen["queued"] += len(md.snapq) == 2
+        seen["invalidated"] += md.tag["X"][0] == 1 and md.tag["X"][3] is not None
+        seen["lost"] = md.lost
+        seen["fault"] += md.pc_fault
+        if md.state == "halted" and not md.pc_fault and words < 128:
+            break
+    dut._log.info("queue / poison / tags / PC_FAULT: %s, state %s, pc_fault %d", seen, ls.md.ref.state,
+                  ls.md.ref.pc_fault)
+    assert seen["queued"] and seen["invalidated"] and seen["lost"], seen
+    if words < 128:
+        assert ls.md.ref.state == "halted" and seen["fault"], "the jump past the program halted with PC_FAULT"
+
+
+@cocotb.test()
 async def lockstep_back_to_back_judges(dut):
     """JUDGE is two pipeline cycles (src/engine.v): cycle 2 does the verdict, the push and
     its FIFO-full check, VERDICT_OVF and the stats update together. This runs eight
