@@ -589,8 +589,25 @@ module engine #(
   // snapshot's trigger report cycle); SEEN copied; VALID = a valid snapshot.
   wire        ts_stale = ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch];
   wire        ts_k = ts_stale && !sn_missed[f_ch] && valid;
-  wire [15:0] ts_age = sn_r + 16'd1 - ts_val;
-  wire        ts_g = !ts_f && (ts_age[15:13] == 3'd0);
+  // YOUNG is computed for all 8 timestamps of the head (rise and fall of each
+  // channel) in parallel, straight from the snapshot registers; the instruction
+  // only selects one bit. Why: the 16-bit subtract used to sit after fetch +
+  // decode + the timestamp mux and was the slowest path on the chip (pc ->
+  // fetch -> decode -> subtract -> GX, run 47622201684, +1.59 ns). Same value:
+  // yg_*[ch] is (r + 1 - ts) < M_SPAN for that timestamp.
+  wire [15:0] sn_r1 = sn_r + 16'd1;
+  wire [ 3:0] yg_r, yg_f;
+  genvar ky;
+  generate
+    for (ky = 0; ky < 4; ky = ky + 1) begin : g_young
+      wire [15:0] age_r = sn_r1 - sn_rts[ky*16+:16];
+      wire [15:0] age_f = sn_r1 - sn_fts[ky*16+:16];
+      assign yg_r[ky] = (age_r[15:13] == 3'd0);
+      assign yg_f[ky] = (age_f[15:13] == 3'd0);
+      wire _unused_age = &{1'b0, age_r[12:0], age_f[12:0]};
+    end
+  endgenerate
+  wire        ts_g = !ts_f && (ts_edge ? yg_f[f_ch] : yg_r[f_ch]);
   wire        ts_n = ts_edge ? sn_fseen[f_ch] : sn_rseen[f_ch];
 
   // TSTS (ISA v1 E2): test the head snapshot (the released head after a REL
@@ -1198,7 +1215,7 @@ module engine #(
   end
 
   // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[11], ts_age[12:0], pc_copies, ra_copies, f_a8[7],
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
                    rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
