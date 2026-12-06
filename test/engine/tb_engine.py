@@ -84,7 +84,7 @@ class Lockstep:
             rtl = {
                 "state": int(e.st.value), "pc": int(e.pc.value), "X": int(e.X.value), "Y": int(e.Y.value),
                 "SR": int(e.SR.value), "RC": int(e.RC.value), "DL": int(e.DL.value), "TO": int(e.TO.value),
-                "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "S": int(e.S.value),
+                "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "A": int(e.A.value), "S": int(e.S.value),
                 "epoch": int(e.epoch.value), "lost": int(e.lost.value),
                 "n_in": int(e.fin_n.value), "n_out": int(e.fout_n.value), "n_v": int(e.vf_count.value),
                 "status": int(e.status.value), "poison": int(e.poison.value),
@@ -93,9 +93,9 @@ class Lockstep:
             }
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
-                for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "pc"):
+                for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "A", "pc"):
                     rtl.pop(k)
-                    want.pop(k)
+                    want.pop(k, None)
             elif int(e.issue.value):
                 self.pcs[idx].add(me.pc)
             diff.update({f"e{idx}.{k}": (rtl[k], want[k]) for k in want if rtl[k] != want[k]})
@@ -249,7 +249,9 @@ def random_image(rng, pins, e=0, referee_heavy=False):
     a = refasm.Assembler(None, e)
     if a.has_bounds:
         for b in range(16):
-            a.bounds[b] = (rng.randrange(0, 600), rng.randrange(2), rng.randrange(2))
+            # ISA v1 D: a signed n_lo and a width (rounding only, or a guard band up to the limit)
+            width = rng.choice([0, 1, rng.randrange(1024)])
+            a.bounds[b] = (rng.randrange(-300, 600) & 0xFFFFF, width, rng.randrange(2))
     prog = [random_word(rng, referee_heavy, a.words_max) for _ in range(a.words_max)]
     img = a.image(prog)
     # Claim only owned pins most of the time, so RUN usually passes its check.
@@ -625,6 +627,83 @@ loop:   tmon 1023, x16
     assert ovf > 0, "the FIFO should overflow (eight JUDGEs per clock rise)"
     assert ls.md.ref.lost > 0 and sum(l_reports) > 1, "close clock rises should fill the queue and poison"
     assert sum(l_reports) < len(l_reports) - 300, "JUDGEs after RESYNC are not poisoned"
+
+
+@cocotb.test()
+async def lockstep_flag_judge_classifies(dut):
+    """Slice 4 (ISA v1 D, J) in lockstep, as the I2C referee classifies (ISA-V1-DIFF 2.J): a flag
+    JUDGE on guarded bounds (bound 0: min 0 ns with a 20 ns guard, a negative n_lo; bound 1: max
+    100 ns, guards 10 ns) writes C <- PASS, A <- CAN'T TELL at the end of the cycle after issue: the
+    branch right after the JUDGE still reads the old C, a CMP in the JUDGE's cycle 2 loses to the
+    JUDGE's write, two flag JUDGEs back to back overlap. The first event is poisoned (no RESYNC
+    yet): a flag JUDGE ignores the poison. SDA (channel 0) changes d cycles before each SCL rise
+    (channel 1; d <= 0: after it), so PASS, VIOLATION and CAN'T TELL (ORD) all appear; the program
+    pushes 1 / 2 / 3 for them (and 0xEE when the early branch is taken), RTL == model every cycle,
+    and nothing reaches the VERDICT FIFO or the stats."""
+    rng = random.Random(44)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 0ns, 20ns         ; ISA v1 D: n_lo = -20/16, width 40/16
+.bound 1, max, 100ns, 10ns       ; n_lo 86/16, width 20/16
+        trig CH1, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 0, last         ; SDA's last edge
+        tsget Y, 1, rise         ; the SCL rise (the trigger)
+        judge 0, flag            ; poisoned on the first event: answered all the same
+        jc   early               ; the C from BEFORE this JUDGE
+back:   judge 1, flag            ; back to back with judge 0
+        cmp  0x5A                ; writes C in the JUDGE's cycle 2: the JUDGE's write wins
+        ja   indet
+        jc   isok
+        ldsr 2
+        jmp  out
+isok:   ldsr 1
+        jmp  out
+indet:  ldsr 3
+out:    push
+        resync
+        rel
+        jmp  loop
+early:  ldsr 0xEE
+        push
+        jmp  back
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    assert a.bounds[0] == ((-20) & 0xFFFFF, 40, 0) and a.bounds[1] == (86, 20, 1)
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    popped = []
+    pop0 = ls.md.out_pop
+
+    def pop(e=0):
+        v = pop0(e)
+        popped.append(v)
+        return v
+
+    ls.md.out_pop = pop
+    sda = scl = 0
+    for k in range(60):
+        d = rng.choice([-3, -1, 0, 1, 2, 3, 5, 7, 9, 12, 20])
+        for c in range(64):
+            if c == 20 - d:
+                sda ^= 1
+            if c == 20:
+                scl = 1
+            if c == 44:
+                scl = 0
+            ops = [("out",)] if c % 4 == 0 else []
+            await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops)
+    got = {v: popped.count(v) for v in set(popped) if v is not None}
+    st = ls.md.ref.stats
+    dut._log.info("flag judge: pushed %s, C %d A %d", got, ls.md.ref.C, ls.md.ref.A)
+    assert got.get(1) and got.get(2) and got.get(3) and got.get(0xEE), got
+    assert st[0][:3] == [0, 0, 0] and st[1][:3] == [0, 0, 0] and not ls.md.ref.fifo_v
 
 
 @cocotb.test()

@@ -108,7 +108,24 @@ def test_bounds_two_sided_rounding():
     assert a.bounds[0] == (96, 0, 0)  # 6 cycles exactly = 96/16
     assert a.bounds[1] == (576, 0, 1)
     a, _ = asm(".bound 2, min, 600ns", clock=48e6)  # 28.8 cycles = 460.8/16
-    assert a.bounds[2] == (460, 1, 0)
+    assert a.bounds[2] == (460, 1, 0)  # (n_lo, width, is_max): v0.3's inexact is width 1
+
+
+def test_bounds_guard_band_isa_v1_d():
+    """ISA v1 D (RTL v1 slice 4): n_lo = floor(N - g_minus) (signed), width = ceil(N + g_plus) - n_lo;
+    one guard given = both sides; a width over 1023 is refused, never clipped; the image word is
+    {n_lo[3:0], 0, is_max, width[9:0]} (as spike/asm_v1.py)."""
+    a, _ = asm(".bound 3, min, 0ns, 50ns\n.bound 4, max, 100ns, 10ns, 0ns", clock=60e6)
+    assert a.bounds[3] == ((-48) & 0xFFFFF, 96, 0)  # 50 ns = 3 cycles = 48/16 on each side
+    assert a.bounds[4] == (86, 10, 1)  # 96 - 9.6 -> 86; ceil(96) - 86 = 10
+    v = asm_v1.Assembler(60e6)
+    v.assemble(".bound 3, min, 0ns, 50ns\n.bound 4, max, 100ns, 10ns, 0ns")
+    assert v.bounds[3:5] == a.bounds[3:5]
+    img = a.image([])
+    pw = refasm.program_words(0)
+    assert img[pw + 6:pw + 10] == [0xFFFD, (0 << 12) | 96, 5, (6 << 12) | (1 << 10) | 10]
+    with pytest.raises(refasm.AsmError, match="Refused"):
+        asm(".bound 0, min, 1us, 1us", clock=60e6)  # width 120 cycles > 1023/16
 
 
 def test_crc16_ccitt_false_vector():
@@ -132,23 +149,73 @@ def test_firmware_examples_assemble():
 
 
 def test_verdict_rule_is_sound_by_brute_force():
-    """For |m - T| < 2 cycles and any true bound in [n_lo, n_lo + inexact/16]: PASS/VIOL never lie."""
+    """For |m - T| < 2 cycles and any true bound in [n_lo, n_lo + width] (ISA v1 D: n_lo signed,
+    width 0..1023, in 1/16 cycle): PASS / VIOL never lie, and all three verdicts occur."""
     rng = random.Random(7)
+    seen = set()
     for _ in range(20000):
-        n_lo = rng.randrange(0, 400)
-        inexact = rng.randrange(2)
-        n_true = Fraction(n_lo) + (Fraction(rng.randrange(1, 64), 64) if inexact else 0)  # in 1/16 cycle
-        t = Fraction(rng.randrange(0, 64 * 40), 64)  # true interval, cycles
+        n_lo = rng.randrange(-400, 400)
+        width = rng.choice([0, 1, rng.randrange(1024)])
+        n_true = n_lo + Fraction(rng.randrange(0, 64 * width + 1), 64)  # in 1/16 cycle
+        t = Fraction(rng.randrange(-64 * 30, 64 * 70), 64)  # true interval, cycles
         m = int(t) + rng.choice([-1, 0, 1, 2])  # any m with |m - T| < 2
         if abs(m - t) >= 2:
             continue
         is_max = rng.randrange(2)
-        v = verdict_rule(m, n_lo, inexact, is_max, invalid=False)
+        v = verdict_rule(m, n_lo, width, is_max, invalid=False)
+        seen.add(v)
         meets = (t * 16 >= n_true) if not is_max else (t * 16 <= n_true)
         if v == "PASS":
-            assert meets, (m, t, n_lo, inexact, is_max)
+            assert meets, (m, t, n_lo, width, is_max)
         if v == "VIOL":
-            assert not meets, (m, t, n_lo, inexact, is_max)
+            assert not meets, (m, t, n_lo, width, is_max)
+    assert seen == {"PASS", "VIOL", "INDET"}
+
+
+def test_wrapper_flag_judge_at_the_built_slices():
+    """ISA v1 J through the wrapper with the switches of the slices built (BUILT >= 4): `judge b,
+    flag` writes C <- PASS, A <- CAN'T TELL at the end of the cycle after issue (the branch right
+    after it reads the old C; a CMP in that cycle loses), ignores the poison (no RESYNC here: the
+    RUN poisoned the referee), pushes nothing and counts nothing. Bound 1 is guarded (D)."""
+    src = """
+.bound 0, min, 10us
+.bound 1, min, 0ns, 20ns
+        trig CH0, fall
+        tmon 1023, x16
+        waits
+        tsget X, 0, rise
+        tsget Y, 0, fall
+        ldsr 0x5A
+        cmp  0x5A            ; C = 1 before the JUDGE
+        judge B, flag
+        jc   one             ; the instruction right after (its cycle 2): still the OLD C (1)
+        halt
+one:    judge B, flag        ; again
+        cmp  0x00            ; its cycle 2: the JUDGE's write wins over this CMP's C = 0
+        ja   indet
+        jc   pass_
+        halt
+pass_:  halt
+indet:  halt
+"""
+    assert refmodel.switches()["J"] and refmodel.switches()["D"]
+    for bound, high in [(0, 30), (1, 30), (1, 1)]:
+        a = refasm.Assembler(60e6)
+        a.assemble(src.replace("judge B", f"judge {bound}"))
+        lab = a.names
+        md = load_and_run(src.replace("judge B", f"judge {bound}"), {})
+        assert md.ref.img[lab["one"] + 1] >> 11 == T.INSTR["cmp"]["opcode"]
+        ch0 = 1 << 4
+        for ui in [0] * (8 + refasm.image_words(0) + 5) + [ch0] * high + [0] * 60:  # the RUN check, then the pulse
+            md.step(ui, 0)
+        r = md.ref
+        assert r.state == "halted" and r.poison and r.fifo_v == [] and r.stats[bound][:3] == [0, 0, 0]
+        if (bound, high) == (0, 30):
+            assert (r.pc, r.C, r.A) == (lab["one"] + 4, 0, 0)  # 30 cycles < 10 us: VIOLATION
+        elif high == 30:
+            assert (r.pc, r.C, r.A) == (lab["pass_"], 1, 0)
+        else:
+            assert (r.pc, r.A) == (lab["indet"], 1)  # 1 cycle against 0 ns guarded: CAN'T TELL
 
 
 # -----------------------------------------------------------------------------

@@ -7,7 +7,10 @@ Source syntax, one instruction per line, `;` or `#` starts a comment:
 
     .clock_hz 60e6             clock the image is built for (needed for time literals)
     .equ BIT 521               constant
-    .bound 0, min, 100ns       bounds-table entry: index, min|max, time
+    .bound 0, min, 100ns       bounds-table entry: index, min|max, time[, g_minus[, g_plus]]
+                               (ISA v1 D: n_lo = floor(N - g_minus), width = ceil(N + g_plus) - n_lo,
+                               1/16 cycle; n_lo signed; one guard given = both sides; width > 1023
+                               refused, never clipped)
     loop:                      label
         waitd 8.68us           time literals: ns, us, ms (converted with .clock_hz)
         tmon 250us             timeouts are rounded UP (and use x16 when needed)
@@ -32,9 +35,9 @@ reported.
 
 Encodings are ISA v1's (RTL v1 slice 2; isa.yaml): 7-bit address (a target must be below the
 engine's size: ISA-V1-DIFF 7, post-tag diff 3), 4-bit branch condition, `trig <mask>, e`, the
-new opcodes. Bounds keep v0.3's {n_lo, inexact, is_max} until ISA v1's D (slice 4); the
-v1-only directives (.bus, .line, .rx, .twin, .tshort, `tnow`) are spike/asm_v1.py's until their
-slices.
+new opcodes. Bounds are ISA v1's D (RTL v1 slice 4): {n_lo[19:4]}, {n_lo[3:0], 0, is_max,
+width[9:0]}, n_lo signed. The v1-only directives (.bus, .line, .rx, .twin, .tshort, `tnow`) are
+spike/asm_v1.py's until their slices.
 
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
     python3 tools/refasm.py prog.s --image                    the engine image (P + 39 words) + CRC
@@ -86,6 +89,7 @@ def claims_addr(e):
 REFEREE_ONLY = ("trig", "rel", "tsget", "judge", "waits")
 GLOBAL_WORDS = 8
 FRAC = 16  # bounds are in 1/16 cycle
+WIDTH_MAX = (1 << 10) - 1  # ISA v1 D: the guard-band width field, 1/16 cycle
 N_MAX = (1 << 11) - 1
 T_MAX = (1 << 10) - 1
 HALT_WORD = T.INSTR["halt"]["opcode"] << T.OPCODE_SHIFT
@@ -142,7 +146,7 @@ class Assembler:
         self.words_max = program_words(engine)
         self.has_bounds = ENGINES[engine]["bounds"] > 0
         self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # ISA v1 (E1): trig channel masks
-        self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, inexact, is_max); Referee only
+        self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, width, is_max), ISA v1 D; Referee only
         self.notes = []  # reports: splits, rounding
 
     # -- values -------------------------------------------------------------
@@ -235,18 +239,30 @@ class Assembler:
         elif name == ".bound":
             if not self.has_bounds:
                 raise AsmError(".bound: the Player has no bounds table (and no JUDGE)")
-            idx, kind, t = [a.strip() for a in rest.split(",")]
+            parts = [a.strip() for a in rest.split(",")]
+            if not 3 <= len(parts) <= 5:
+                raise AsmError(".bound idx, min|max, time[, g_minus[, g_plus]]")
+            idx, kind, t = parts[:3]
             idx = self.integer(idx, 0, BOUNDS - 1, "bound index")
             if kind not in ("min", "max"):
                 raise AsmError("bound kind must be min or max")
             n = self.cycles(t) * FRAC  # exact, in 1/16 cycle
-            n_lo = n.numerator // n.denominator
-            if not 0 <= n_lo < (1 << 20):
+            # ISA v1 D (as spike/asm_v1.py without the .bus derivation): the guard band, how much
+            # shorter (g_minus) or longer (g_plus) the interval at the pads can read; one given: both
+            g_minus = self.cycles(parts[3]) * FRAC if len(parts) > 3 else Fraction(0)
+            g_plus = self.cycles(parts[4]) * FRAC if len(parts) > 4 else g_minus
+            if g_minus < 0 or g_plus < 0:
+                raise AsmError("guard bands must be >= 0")
+            lo, hi = n - g_minus, n + g_plus
+            n_lo = lo.numerator // lo.denominator  # floor (also for negative values)
+            width = -((-hi.numerator) // hi.denominator) - n_lo  # ceil(hi) - n_lo
+            if not -(1 << 19) <= n_lo < (1 << 19):
                 raise AsmError(f"bound {t} out of range")
-            inexact = int(Fraction(n_lo) != n)
-            self.bounds[idx] = (n_lo, inexact, int(kind == "max"))
-            self.notes.append(f"bound {idx}: {t} = {float(n / FRAC):.4f} cycles -> n_lo {n_lo}/16"
-                              + (" (inexact)" if inexact else " (exact)"))
+            if width > WIDTH_MAX:
+                raise AsmError(f"bound {idx}: guard band too wide ({width}/16 cycles; the limit is {WIDTH_MAX}/16)."
+                               " Refused, not clipped: a clipped guard would make verdicts unsound")
+            self.bounds[idx] = (n_lo & 0xFFFFF, width, int(kind == "max"))
+            self.notes.append(f"bound {idx}: {t} = {float(n / FRAC):.4f} cycles -> n_lo {n_lo}/16, width {width}/16")
         else:
             raise AsmError(f"unknown directive {name}")
 
@@ -342,8 +358,8 @@ class Assembler:
         bw = [0] * (2 * BOUNDS)
         if self.has_bounds:
             bw = []
-            for n_lo, inexact, is_max in self.bounds:
-                bw += [(n_lo >> 4) & 0xFFFF, ((n_lo & 0xF) << 12) | (inexact << 11) | (is_max << 10)]
+            for n_lo, width, is_max in self.bounds:  # ISA v1 D: {n_lo[19:4]}; {n_lo[3:0], 0, is_max, width[9:0]}
+                bw += [(n_lo >> 4) & 0xFFFF, ((n_lo & 0xF) << 12) | (is_max << 10) | width]
         img = prog + bw + [claimed_pins(words)] + [0] * CFG_WORDS
         assert len(img) == image_words(self.engine)
         return img

@@ -69,9 +69,9 @@ Each is judged against a free bound N and a free choice of minimum or maximum bo
 | `u1` | negative control: u = 1 | **FAILS**, as it must; counterexample in `docs/results/verdict_u1_counterexample.md` |
 | `glitch` | negative control: no hold precondition (levels may last one tick) | **FAILS**, as it must; counterexample in `docs/results/glitch_counterexample.md` |
 | `bmc4` | bounded cross-check, 96 ticks (also passed at 160, which takes 11 min) | PASS |
-| `comb` | the combinational theorem: `verdict.v` alone, engine parameters, every m, n_lo, inexact, is_max and true T with \|m - T\| < 2 cycles | PASS |
-| `comb_cover` | every verdict reachable in that theorem, with inexact bounds | all reached |
-| `comb_onesided` | negative control: the block sees only the rounded-down bound | **FAILS**, as it must: two-sided rounding is needed |
+| `comb` | the combinational theorem: `verdict.v` alone, engine parameters, every m, every signed n_lo, every width 0..1023 (ISA v1 D, RTL v1 slice 4), is_max, every true bound in [n_lo, n_lo + width] and true T with \|m - T\| < 2 cycles | PASS |
+| `comb_cover` | every verdict reachable in that theorem, with wide bands and negative n_lo | all reached |
+| `comb_onesided` | negative control: the block sees only the near end n_lo (width 0) | **FAILS**, as it must: the two-sided test is needed |
 | `comb_u1` | negative control: u = 1 in the theorem | **FAILS**, as it must |
 
 ## The model (what the proof assumes)

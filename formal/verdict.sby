@@ -11,10 +11,11 @@
 #   glitch            negative control: levels may last a single tick (no hold
 #                     precondition). EXPECTED TO FAIL: a pulse can vanish between
 #                     two samples. Counterexample in docs/results/.
-#   comb              the verdict block alone (verdict_comb.sv): the two-sided rule is
-#                     sound for every m, n_lo, inexact, is_max when |m - T| < 2 cycles
-#   comb_cover        every verdict reachable in that theorem, with inexact bounds
-#   comb_onesided     negative control: the block sees only the rounded-down bound.
+#   comb              the verdict block alone (verdict_comb.sv): the two-sided rule (ISA v1 D:
+#                     signed n_lo, width 0..1023) is sound for every m, n_lo, width, is_max and
+#                     every true bound in [n_lo, n_lo + width] when |m - T| < 2 cycles
+#   comb_cover        every verdict reachable in that theorem, with wide bands and negative n_lo
+#   comb_onesided     negative control: the block sees only the near end n_lo (width 0).
 #                     EXPECTED TO FAIL (two-sided rounding is needed)
 #   comb_u1           negative control: u = 1. EXPECTED TO FAIL
 [tasks]

@@ -47,7 +47,8 @@ UO_PINS = model_v1.UO_PINS
 E = T.ENUMS
 OPC = {k: v["opcode"] for k, v in T.INSTR.items()}
 
-# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1) and 3 (QP) are in.
+# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1), 3 (QP) and 4 (D, J)
+# are in.
 SLICES = {
     "QP": 3,     # snapshot queue (depth 2), poison / RESYNC / DESYNC, header bit 10 = poisoned, LOST
                  # redefined, tag reset F = 1 (review 9 F2), epoch-reuse invalidation (F7)
@@ -64,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 3  # the last RTL v1 slice built
+BUILT = 4  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -271,6 +272,8 @@ class V1Engine(model_v1.Model):
         o = {"state": self.state, "pc": self.pc, "X": self.X, "Y": self.Y, "RC": self.RC[0], "DL": self.DL,
              "TO": self.TO, "T": self.T, "C": self.C, "E": self.E, "S": self.S, "epoch": self.epoch,
              "lost": self.lost, "n_in": len(self.fifo_in), "n_out": len(self.fifo_out), "n_v": len(self.fifo_v)}
+        if self.sw["J"] or self.sw["E2"]:  # flag A (J: the flag JUDGE; E2: TSTS)
+            o["A"] = self.A
         if self.sw["QP"]:  # (and the X / Y tags: F, O, epoch; review 9 F2 / F7)
             o["poison"] = self.poison
             for r in ("X", "Y"):

@@ -6,13 +6,13 @@
 # v1 text (copied from spike/isa_v1.yaml). The other sections describe the chip as built. Built:
 # slice 1 (sizes, image format 5), slice 2 (C1: 7-bit `a`, 4-bit `c`; E1: `trig <mask>, rise | fall |
 # any`), slice 3 (Q: snapshot queue depth 2; P: poison, RESYNC, DESYNC, header bit 10; tags F = 1 at
-# RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT). Until their slice, an instruction or
-# operand of a later item behaves as on the v0.3 machine:
+# RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT), slice 4 (D: bounds {signed n_lo, width};
+# J: `judge b, flag` and flag A). Until their slice, an instruction or operand of a later item
+# behaves as on the v0.3 machine:
 #   - opcodes CRCP, BSC, TSTS, TRIGQ (and reserved 0x1A, 0x1B) execute as NOP;
-#   - branch conditions Z, U, A, W (codes 8..15) read their flag as 0 (so !Z, !U, !A, !W are taken);
+#   - branch conditions Z, U, W (codes 8..11, 14, 15) read their flag as 0 (so !Z, !U, !W are taken);
 #   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR: A is slice 11);
-#   - JUDGE push mode 3 (flag) is v0.3's: no push, stats updated (J is slice 4); bounds are v0.3's
-#     {n_lo, inexact, is_max} (D is slice 4); TSGET e = 3 (`tnow`) reads the fall edge (T is slice 9);
+#   - TSGET e = 3 (`tnow`) reads the fall edge (T is slice 9);
 #   - stats: bounds 0-3 only, a poisoned JUDGE counts as INDETERMINATE (the counters are slice 10).
 # The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off.
 #
@@ -65,11 +65,12 @@ machine:                 # per engine
     RC:  {bits: 8,  doc: "repeat counter for LOOP; one level, no nesting in v0"}
     DL:  {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
     TO:  {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
-  flags:                 # all testable with BR (4-bit condition c; Z, U, A, W read 0 until their slices: 11, 11, 4 / 5, 8)
+  flags:                 # all testable with BR (4-bit condition c; Z, U, W read 0 until their slices: 11, 11, 8)
     T:  "1 if the last WAITP/WAITS ended by its timeout, 0 if by its event"
     C:  "last bit sampled by SHI or TSTP, or the result of CMP"
     E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
     S:  "a snapshot is pending (taken, not yet released by REL); always 0 on the Player"
+    A:  "v1 (J, RTL v1 slice 4): the last flag JUDGE answered CAN'T TELL (written at the end of the cycle after issue); 0 at RUN"
   timestamp_tags:        # copied by TSGET
     FX: "X's timestamp is unusable: stale | missed | no valid snapshot yet"
     OX: "X's edge is order-ambiguous with the trigger (latched in cycles r-1..r+1, r = the trigger's report cycle; never the trigger edge itself)"
@@ -161,11 +162,11 @@ stats:                   # per engine, bound slots b = 0..3, updated by every JU
 bounds_table:            # per engine
   entries: 16
   entry:
-    n_lo:    {bits: 20, frac_bits: 4, doc: "bound in cycles, rounded DOWN to 1/16 cycle"}
-    inexact: {bits: 1, doc: "1 if the conversion was not exact; then n_hi = n_lo + 1/16"}
+    n_lo:    {bits: 20, frac_bits: 4, signed: true, doc: "v1 (D): the near end of the bound, cycles, rounded DOWN to 1/16 cycle (N - g_minus)"}
+    width:   {bits: 10, doc: "v1 (D): n_hi = n_lo + width (1/16 cycle; v0.3's inexact bit is width = 1)"}
     is_max:  {bits: 1}
-  source: "assembler: .bound b, min|max, <time> with the image's clock (.clock_hz)"
-  rule: "PASS tests against the rounded-up bound, VIOLATION against the rounded-down one: sound for any clock"
+  source: "assembler: .bound b, min|max, <time>[, g_minus[, g_plus]] with the image's clock (.clock_hz); a width over 1023 is refused"
+  rule: "PASS tests against the far end n_hi, VIOLATION against the near end n_lo: sound wherever in [n_lo, n_hi] the bound is"
 
 images:
   global:
@@ -182,7 +183,7 @@ images:
     words: "P + 39 (151 for the 112-word Referee, 135 for the 96-word Player): the image address is 8 bits"
     layout:                # both engines
       0..P-1:     "program"
-      P..P+31:    "bounds 0..15, 2 words each: n_lo[19:4]; {n_lo[3:0], inexact, is_max, 10 zeros} (Player: not stored, read 0)"
+      P..P+31:    "bounds 0..15, 2 words each: n_lo[19:4]; {n_lo[3:0], 0, is_max, width[9:0]} (ISA v1 D; Player: not stored, read 0)"
       P+32:       "claimed output pins: 15-bit mask (bit 15 = 0), computed by the assembler from SET/SHO"
       P+33..P+36: "ISA v1 TWIN of channel 0..3: {0000, fall[11:6], rise[5:0]} (Referee: stored and CRC-checked, used from ISA v1's W; Player: not stored, read 0)"
       P+37..P+38: "ISA v1 SHORT: {0000, SHORT[2k+1][11:6], SHORT[2k][5:0]} for k = 0, 1 (as TWIN; ISA v1's F)"

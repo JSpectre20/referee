@@ -457,6 +457,7 @@ module engine #(
   reg [15:0] X, Y, SR, DL, TO;
   reg [7:0] RC;
   reg T, C, E;
+  reg A;  // ISA v1 flag A: the last flag JUDGE (J) or TSTS (E2) could not tell
   reg wd_stall;
   reg FX, OX, FY, OY;
   reg [1:0] EX, EY;
@@ -551,10 +552,10 @@ module engine #(
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
   wire        sho_bit = f_msb ? SR[15] : SR[0];
   wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W, which read 0
-  // until their slices (docs/rtl-v1-plan.md), so !Z, !U, !A, !W are always taken
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z, U and W
+  // read 0 until their slices (docs/rtl-v1-plan.md), so !Z, !U, !W are always taken
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
-                        (f_c[3:1] == 3'd3) ? S : 1'b0;
+                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : 1'b0;
   // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
   wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
                            ((op == OP_LOOP) && (RC != 8'd0));
@@ -579,6 +580,11 @@ module engine #(
   // once: the push and its FIFO-full check, VERDICT_OVF, the stats update and
   // nothing else (header bit 10 is the poison as of the issue cycle). A JUDGE
   // in every cycle works: cycle 2 of one overlaps cycle 1 of the next.
+  // ISA v1 J, `judge b, flag` (push mode 3): no push, no stats; cycle 2
+  // writes C <- PASS and A <- CAN'T TELL at its end (after the instruction
+  // that issues in cycle 2: the JUDGE's write wins), and the poison is not
+  // applied (an order test of two timestamps). ISA v1 D: bound word 2 is
+  // {n_lo[3:0], 0, is_max, width[9:0]}, n_lo signed.
   // Why: the issue cycle already holds fetch + decode + the 16:1 bounds mux;
   // the verdict compare, FIFO write and stats increment after it made the
   // slowest path on the chip (fetch -> stats / FIFO, -6.8 ns at 60 MHz).
@@ -586,20 +592,24 @@ module engine #(
   wire [15:0] b_lo = bnd[{f_b, 1'b1}];
   reg         j_v;  // cycle 2 of a JUDGE is this cycle
   reg  [15:0] j_m, j_bhi;
-  reg  [ 5:0] j_blo;  // b_lo[15:10]: n_lo's 4 fraction bits, inexact, is_max
+  reg  [14:0] j_blo;  // {b_lo[15:12], b_lo[10:0]}: n_lo's 4 fraction bits, is_max, width
   reg  [ 3:0] j_b;
   reg  [ 1:0] j_push;
-  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni, j_poison;
+  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison;
 
   // JUDGE, cycle 2
   wire [15:0] m = j_m;
+  wire        j_flag = (j_push == PUSH_FLAG);
+  // invalid: a flagged, order-ambiguous or mismatched tag, or (not for a flag
+  // JUDGE) the poison
+  wire        j_invalid = j_inv_tags || (j_poison && !j_flag);
   wire        v_pass, v_viol;
   generate
     if (REFEREE != 0) begin : g_verdict
       verdict #(
-          .M_W(16), .FRAC_W(4), .N_W(20), .U_FX(2 << 4), .SHARP(1)
+          .M_W(16), .FRAC_W(4), .N_W(20), .WD_W(10), .U_FX(2 << 4), .SHARP(1)
       ) u_verdict (
-          .m(m), .n_lo({j_bhi, j_blo[5:2]}), .inexact(j_blo[1]), .is_max(j_blo[0]),
+          .m(m), .n_lo({j_bhi, j_blo[14:11]}), .width(j_blo[9:0]), .is_max(j_blo[10]),
           .invalid(j_invalid), .pass(v_pass), .violation(v_viol)
       );
     end else begin : g_no_verdict
@@ -662,7 +672,7 @@ module engine #(
   // STATS_MINMAX = 0: min / max are never latched into the shadow (they read 0),
   // so st_min / st_max / st_seen have no fanout and go away too.
   assign stats_rdata = (REFEREE != 0 && h_stats_idx <= 3'd4) ? shadow[h_stats_idx] : 16'd0;
-  wire stats_upd = j_v && (j_b[3:2] == 2'b00);  // JUDGE cycle 2, bound slots 0..3
+  wire stats_upd = j_v && !j_flag && (j_b[3:2] == 2'b00);  // JUDGE cycle 2, bound slots 0..3 (J: not a flag JUDGE)
 
   // ---------------------------------------------------------------------------
   // Snapshot trigger
@@ -771,6 +781,12 @@ module engine #(
   (* keep *) wire pc_clr = !rst_n || start;
   always @(*) pc_d = pc_clr ? {PC_W{1'b0}} : issue ? pc_nxt : pc;
 
+  // Flag A (ISA v1 J; E2 from slice 5): written by a flag JUDGE at the end of
+  // its cycle 2. One next-state expression, then reset and RUN (as the pc).
+  wire j_flag_wr = j_v && j_flag;  // a flag JUDGE's cycle 2: C and A are written
+  wire A_d = j_flag_wr ? (!v_pass && !v_viol) : A;
+  always @(posedge clk) A <= rst_n && !start && A_d;
+
   // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
   (* keep *) always @(posedge clk) pc <= pc_d;
 
@@ -862,10 +878,10 @@ module engine #(
       fv_n <= 4'd0;
       j_v <= 1'b0;
       {j_m, j_bhi} <= 32'd0;
-      j_blo <= 6'd0;
+      j_blo <= 15'd0;
       j_b <= 4'd0;
       j_push <= 2'd0;
-      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni, j_poison} <= 8'd0;
+      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison} <= 8'd0;
       st_seen <= 4'd0;
       for (i = 0; i < 4; i = i + 1) begin
         st_pass[i] <= 16'd0;
@@ -976,7 +992,7 @@ module engine #(
       if (is_judge) begin
         j_m <= Y - X;
         j_bhi <= b_hi;
-        j_blo <= b_lo[15:10];
+        j_blo <= {b_lo[15:12], b_lo[10:0]};
         j_b <= f_b;
         j_push <= f_push;
         j_raw <= f_raw;
@@ -984,12 +1000,14 @@ module engine #(
         j_fy <= FY;
         j_tagbad <= (EX != EY);
         j_ord <= OX | OY;
-        j_invalid <= FX | FY | OX | OY | (EX != EY) | poison;  // ISA v1 P: poisoned = INDETERMINATE
+        j_inv_tags <= FX | FY | OX | OY | (EX != EY);  // (+ the poison, ISA v1 P, unless a flag JUDGE: j_invalid)
         j_ni <= ni;
         j_poison <= poison;
       end
 
-      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats ----------------------
+      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats; a flag JUDGE writes C
+      //      (and A, above) after this cycle's instruction: its write wins
+      if (j_flag_wr) C <= v_pass;
       if (do_push && !vf_room) vf_ovf <= 1'b1;
       if (stats_upd) begin
         if (v_pass) st_pass[j_b[1:0]] <= (&st_pass[j_b[1:0]]) ? st_pass[j_b[1:0]] : st_pass[j_b[1:0]] + 16'd1;
@@ -1077,7 +1095,7 @@ module engine #(
   end
 
   // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[9:0], pc_copies, ra_copies, f_a8[7],
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
                    rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
@@ -1098,7 +1116,7 @@ module engine #(
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
   wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
-      DL == now && TO == now && {T, C, E, wd_stall} == 4'd0 && {FX, OX, FY, OY} == 4'b1010 &&
+      DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
       EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
       !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 && f_snap_n == 2'd0 && poison &&
@@ -1282,11 +1300,19 @@ module engine #(
       assert (j_v == $past(is_judge));
       if ($past(is_judge)) begin
         assert (j_m == $past(Y - X));
-        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY) | poison));
+        assert (j_inv_tags == $past(FX | FY | OX | OY | (EX != EY)));
+        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY) | (poison && f_push != PUSH_FLAG)));
         assert (j_poison == $past(poison) && vhdr[10] == j_poison);
         assert (j_b == $past(f_b) && j_raw == $past(f_raw) && j_push == $past(f_push));
-        assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:10])});
+        assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:12]), $past(b_lo[10:0])});
       end
+      // -- J. a flag JUDGE (push mode 3) writes C <- PASS and A <- CAN'T TELL at
+      //       the end of its cycle 2 (the cycle after issue), whatever issued in
+      //       that cycle (its write wins), and pushes nothing and counts nothing;
+      //       A changes only so (or by a RUN starting)
+      if ($past(j_v && j_flag) && !$past(start)) assert (C == $past(v_pass) && A == $past(!v_pass && !v_viol));
+      if (A != $past(A)) assert ($past(j_v && j_flag) || $past(start));
+      if (j_v && j_flag) assert (!do_push && !stats_upd);
 
       // -- P-E1. a capture that takes epoch e invalidates the tags of epoch e,
       //       so a usable tag (F = 0) is from one of the last 4 captures and its
@@ -1375,6 +1401,8 @@ module engine #(
       if (REFEREE != 0) cover (lost == 8'd2);
       cover (pc_fault);  // a taken jump to a missing word
       if (REFEREE != 0) cover (j_v && !j_invalid);  // a JUDGE neither poisoned nor flagged
+      if (REFEREE != 0) cover ($past(j_v && j_flag && !v_pass && !v_viol) && A);  // flag JUDGE: CAN'T TELL
+      if (REFEREE != 0) cover ($past(j_v && j_flag && v_pass && j_poison) && C);  // flag JUDGE: PASS while poisoned
       // both engines run past word 63 by falling through; the Player wraps after its
       // last word (the 112-word Referee's wrap needs about 50 steps, past the cover
       // depth of 40: the engine lockstep covers it)

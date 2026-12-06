@@ -138,6 +138,36 @@ I, L, the symmetric option (owner).
   slice 2 with the timing fix (330,752). Hardened at x1.386 about 16,500 um2, 1.4% of the core (the
   plan's 14,000 / 1.2% for the queue). Player 96: 180,063 (slice 1: 177,304).
 
+## Slice 4 as built
+
+- **D, guard band** (`src/verdict.v`): n_lo is signed (20 bits, 1/16 cycle) and v0.3's `inexact` bit is a
+  10-bit `width`: PASS tests against n_lo + width, VIOLATION against n_lo. Bound word 2 is {n_lo[3:0], 0,
+  is_max, width[9:0]}; the JUDGE pipeline keeps 15 of its bits (+9 flip-flops). `tools/refasm.py` takes
+  `.bound b, min|max, t[, g_minus[, g_plus]]` as `spike/asm_v1.py` does (without the `.bus` derivation,
+  which stays the spike's): n_lo = floor(N - g_minus), width = ceil(N + g_plus) - n_lo, a width over 1023
+  refused. Without a guard the image is unchanged (width = the old `inexact`).
+- **J, `judge b, flag`** (`src/engine.v`): push mode 3 pushes nothing and counts nothing; cycle 2 (the
+  cycle after issue) writes C <- PASS and A <- CAN'T TELL at its end, after the instruction issued in that
+  cycle (the JUDGE's write wins); the poison is not applied to it (the JUDGE pipeline now keeps the tag
+  part of `invalid` and the poison apart). Flag A is a new register (its own block, reset and RUN as the
+  last step, as the pc); BR codes 12 / 13 read it. TSTS (slice 5) writes it too.
+- Model: `BUILT = 4`; the wrapper compares A every cycle.
+- Tests: `lockstep_flag_judge_classifies` (I2C-style classification on two guarded bounds, one with a
+  negative n_lo: the branch right after a flag JUDGE reads the old C, a CMP in its cycle 2 loses, two flag
+  JUDGEs back to back, a poisoned first event answered; PASS / VIOLATION / CAN'T TELL all pushed by the
+  program, nothing in the VERDICT FIFO or the stats); random lockstep bounds now have signed n_lo and
+  widths up to 1023; tools: the verdict rule's brute force with signed n_lo and width, the `.bound`
+  guard syntax, the flag JUDGE through the wrapper. The spike's own J regression uses TSTS: slice 5.
+- Formal: verdict `comb` re-proved for every signed n_lo, width 0..1023 and true bound in the band
+  (`comb_cover` reaches negative n_lo and wide bands; `comb_onesided` = width hidden, and `comb_u1`
+  fail as they must); the tick-level harness gives its bounds as n_lo >= 0, width 0; engine `prove`: J
+  (C and A after cycle 2 equal its verdict whatever issued then, A changes only so or by RUN, a flag
+  JUDGE neither pushes nor counts) and JUDGE's latched invalid without the poison for a flag JUDGE.
+- X-start reset check (every flop X, 20 cycles after reset): 64 control registers checked (A in both
+  engines added), 0 X.
+- **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 345,622 um2, 3,729
+  flip-flops: +2,967 um2 (+10 flip-flops: 9 bound bits in the JUDGE pipeline, A) over slice 3 (342,655).
+
 ## Timing fix (3 December, between slices 2 and 3)
 
 The first hardening of slice 1 (run 46853949136, Referee 112 / Player 96) used 63.2% of the core and
