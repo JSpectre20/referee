@@ -19,13 +19,17 @@ setup time before each SCL rise) it answers whether the bound was met. The answe
 | VIOLATION | the real interval broke the bound |
 | CAN'T TELL | the chip cannot decide from what it saw |
 
-The third value is the point, because it makes a promise possible: **Referee never gets a timing
-verdict wrong; when a measurement cannot settle it, it says CAN'T TELL.**
+The third value is the point, because it makes a promise possible:
+
+**Referee is built never to give a wrong timing verdict: when the measurement cannot settle it,
+the chip answers CAN'T TELL.**
+Proved for two kinds of interval on the chip's own RTL (unbounded, under written assumptions);
+tested for the others; the ISA v1 referees so far only on the reference model.
 
 A chip that samples pins with its own clock cannot know when an edge happened to better than about
 a clock cycle, and a sample taken right at an edge can go either way. A two-valued checker hides
-that, and it is then sometimes wrong, not only blind: with a one-cycle margin our own proof fails
-(section 3). Referee carries the uncertainty into the verdict instead.
+that, and with a margin of exactly one cycle it can be wrong, not only blind (our own proof fails
+with u = 1; section 3). Referee carries the uncertainty into the verdict instead.
 
 CAN'T TELL is a bounded band, not a hedge. It covers measured intervals within u = 2 cycles (about
 33 ns at 60 MHz) of the limit, plus timestamps that a flag marks as untrustworthy. Today the promise
@@ -83,9 +87,12 @@ encodings; the RTL now runs in lockstep against a two-engine wrapper of the tagg
 hardening of slice 1 missed 60 MHz by 0.14 ns (ledger row 33). After a fix to the fetch path, one
 run that stopped in placement (row 35) and one gate-level failure from X (row 34), run 47214949132
 (4 December) is green throughout: +2.50 ns at the slow corner, 64.4% of the core, a 1 h 51 min
-build, precheck, and the gate-level tests from all five starts. Today: 18 of 18 chip tests and 78
-unit and lockstep tests (77 pass, 1 is skipped). Slice 3, the snapshot queue and poison, started on
-5 December.
+build, precheck, and the gate-level tests from all five starts. Slice 3 (5 December) added the
+snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, and
+PC_FAULT: an out-of-range jump halts the engine and sets a sticky fault bit the host can read.
+With it: 19 of 19 chip tests, lockstep at three engine sizes, the formal jobs pass. Its hardening
+run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; its
+gate-level tests are pending. Slices 4-5 are in progress.
 
 **An FPGA build** (merged into `integration` on 17 November, `fpga/`): the current one-engine chip,
 unchanged, at 60 MHz in a Zynq-7020 (ZedBoard first, PYNQ-Z2 from the same script), judging a real
@@ -132,10 +139,14 @@ conversion rounds.
 
 **Proved (SymbiYosys, unbounded):** external edges are placed on a grid of 4 or 8 steps per clock
 cycle, and a sample taken next to an edge may resolve either way. Under that model, for a rising
-edge on one pin to a rising edge on another read through the snapshot, and for a high pulse on one
-pin, a PASS or VIOLATION is never wrong about the interval between the moments the pads switched.
-The proof runs on the chip's own `edge_ts.v`, `snapshot.v` and `verdict.v`, with 6-bit timestamps
-(that the result carries over to 16 bits is not itself proved).
+edge on one pin to a rising edge on another captured through the snapshot, and for a high pulse on
+one pin, a PASS or VIOLATION is never wrong about the interval between the moments the pads
+switched. The proof runs on the chip's own `edge_ts.v`, `snapshot.v` and `verdict.v`, with smaller
+parameters: 6-bit timestamps and 2 channels (the chip has 16 bits and 4 channels; that the result
+carries over is not itself proved). The harness computes the interval from the snapshot's two
+timestamps itself; the engine's `tsget` / `judge` path is covered by the cycle-level proof and by
+lockstep. Bounds are exact in this proof; the rounding of bounds written in nanoseconds is covered by
+the combinational theorem `comb`.
 
 **Why the third answer exists.** With u = 1 instead of 2 the proof fails, and the counterexample
 is kept ([`docs/results/verdict_u1_counterexample.md`](results/verdict_u1_counterexample.md)): a
@@ -143,18 +154,25 @@ true interval of 1.25 cycles is measured as 0. A one-cycle rule calls that a PAS
 maximum, which the true interval breaks. The reason is that each edge's report delay depends on
 where it falls against the clock, and a sample inside the flop's window can resolve either way: one
 edge's delay lies between 1 - 1/K and 2 + 1/K cycles, so an interval can be off by more than one
-cycle. A monitor that allows one tick either way can therefore be wrong, not only blind, whenever a
-sample can resolve either way. u = 2 is the smallest whole-cycle uncertainty that is sound.
+cycle. The 1.25 is the figure on the proof's coarse grid (a window of one step, a quarter cycle, each
+side). In silicon the excess over one cycle is the flop's capture window plus clock jitter, which is
+small. So a margin of one tick either way is unsound in principle, by a small amount, whenever a
+sample can resolve either way; the point is soundness, not size. u = 2 is the smallest whole-cycle
+uncertainty that is sound.
 
 **How wide CAN'T TELL is.** For a minimum bound N (in cycles), the chip says VIOLATION if m <= N - 2,
-PASS if m >= N + 2, and CAN'T TELL in between: a band 4 cycles wide, centred on the bound, about
-±33 ns at 60 MHz. In the proof's model the measurement error is at most 1 + 2/K cycles (1.5 at
-K = 4), below 2, so a true interval more than about 4 cycles (67 ns) from the bound always gets PASS
-or VIOLATION, unless a flag is set. The flags (a stale or missing reference edge, an edge missed by
-the synchronizer, two edges too close to order) also give CAN'T TELL, and they claim nothing. ISA
-v1's guard band widens the band by exactly what a declared bus's edges can hide (section 5).
+PASS if m >= N + 2, and CAN'T TELL in between: in measured terms a band 4 cycles wide, centred on the
+bound, about ±33 ns at 60 MHz. For the proved interval kinds the measurement error is under 2 cycles
+(at most 1 + 2/K, 1.5 at K = 4, in the proof's model), so a true interval at least 4 cycles (67 ns)
+from the bound always gets PASS or VIOLATION, unless a flag is set; in true terms the band can
+reach up to 4 cycles either side. The flags (a stale or missing reference edge, an edge missed by the
+synchronizer, two edges too close to order, timestamps from two different snapshots) also give
+CAN'T TELL, and they claim nothing. ISA v1 adds more reasons (a lost event, a short level, edges too
+close at the pads) and a guard band that widens the band by exactly what a declared bus's edges can
+hide (section 5).
 
-**Assumed, and written down:** each level on a judged pin lasts at least 4 cycles; the judged pins
+**Assumed, and written down:** each level on a judged pin lasts at least 4 cycles plus the capture
+window (4K + 2 steps in the proof: 4.5 cycles at K = 4, 4.25 at K = 8); the judged pins
 have no skew between them; the chip runs at the clock the program was assembled for; a metastable
 sample settles within a cycle; and the **bus envelope**: the proof is about the interval between
 the moments the pads switched, which is the specification's interval only if every edge completes,
@@ -181,7 +199,7 @@ model (section 4) and a reviewer's own check; they are not formally proved.
 | Formal, cycle level | engine properties (one cycle per instruction, deadlines, pins change only one cycle after `set` and only if owned, no image write while running, the snapshot equals the timestamp state of the right cycle); for two engines also the Player's configuration and per-engine "ran" | the timing contract firmware relies on |
 | Lockstep | the RTL against a cycle-accurate reference model on random programs, every cycle | two independent descriptions: the model is written from the spec, not the RTL |
 | Generated ISA | one YAML file generates the RTL constants, the assembler tables, the model's tables and the instruction table in the docs | nothing can drift apart |
-| Chip tests | cocotb tests through the pins (14 on the one-engine chip, 13 of them also on its gate-level netlist; 17 on the two-engine chip, all of them also on its gate-level netlist in CI except one timing-only test; 18 on RTL v1, 16 of them at gate level, two timing-only tests skipped there; flip-flops starting at X, 0, 1 and random), including an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
+| Chip tests | cocotb tests through the pins (14 on the one-engine chip, 13 of them also on its gate-level netlist; 17 on the two-engine chip, all of them also on its gate-level netlist in CI except one timing-only test; 19 on RTL v1 with slice 3, all but two at gate level: one timing-only test and one that reads RTL parameters a netlist no longer has; flip-flops starting at X, 0, 1 and random), including two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
 | Firmware on the model | every protocol program against a device model written from the protocol, with negative controls (a bit time 3% off, the wrong clock phase) | a program counts only if an independent device accepts it |
 | Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed | a verdict about the wrong pair of edges is the worst failure a referee can have |
 | Guard-band brute force | see below | the guard formulas must not share their assumptions with their test |
@@ -215,15 +233,15 @@ dropped**, where a real program passes a bus-level test against an independent d
 Soundness mechanisms are not instructions and are decided by the owner, not by the count. The diff,
 with the evidence for each item, is `spike/ISA-V1-DIFF.md`, tagged `isa-v1.0` on 1 December after
 the tenth independent review (the planned 21 November date was missed). **Everything in this section
-is specified and checked on the reference model.** In the RTL so far (branch `rtl-v1`, slices 1-2):
-the memory sizes, image format 5 and the v1 instruction decode. The rest follows slice by slice
+is specified and checked on the reference model.** In the RTL so far (branch `rtl-v1`, slices 1-3):
+the memory sizes, image format 5, the v1 instruction decode, the snapshot queue and poison. The rest follows slice by slice
 (section 14).
 
 - **Separate input and output shift registers** (an SPI controller for all four modes drops from
   29 + 28 words in two files to 26 in one; an SPI target becomes possible), a source flag `o` on
   `cmp` / `push` (a UART receiver with parity drops from 42 to 33 words), a **CRC / parity
-  register** and **bit stuffing** (UART 8E1; CAN 2.0A TX in 65 words and RX in 120, which is more
-  than the 96-word engines in the plan). Bit stuffing and CAN were dropped on 2 December (below).
+  register** and **bit stuffing** (UART 8E1; CAN 2.0A TX in 65 words and RX in 120, 125 once B was
+  dropped, which is more than either engine). Bit stuffing and CAN were dropped on 2 December (below).
 - **Triggers and snapshot tests:** a trigger on a set of edges (`trig <mask>, rise|fall|any`), a
   level-qualified second trigger term (`trigq`: for I2C, SDA edges only while SCL is high, so data
   edges never crowd out the SCL rise that ends tSU;DAT), and `tsts` (which edge triggered, a line's
@@ -371,12 +389,18 @@ second chance at a target.
   referee test.
 
 **The numbers at the tag** (ISA v1.0, queue depth 2, the stateless referee, 108 transfers per bus;
-`spike/ISA-V1-DIFF.md` section 3). Measurement 2 on the fast bus: 89.8% with the strict 300 ns band,
-94.4% with the band extension, and 94.4% with "u" as finally defined (two edges inside the proof's
-ordering window; no gross violation falls there). The 18 November "u" (CAN'T TELL by the verdict
-rule's own margin) would give 96.3%, a difference of two transfers out of 108. So **the fast bus
-misses the 95% target by one transfer at depth 2** (102 of 108), and meets it at depth 4 (97.2%).
-Slow bus: 43.5%, 51.9% and 51.9%. Measurement 1: tHD;STA misses the per-rule target on both buses
+`spike/ISA-V1-DIFF.md` section 3). Measurement 2, the first gross violation reported, counted four
+ways:
+
+| Counted as reported or allowed | Fast bus | Slow bus |
+| --- | --- | --- |
+| VIOLATION, or inside the strict 300 ns band | 89.8% (97 of 108) | 43.5% |
+| + the band extension of 18 November | 94.4% (102) | 51.9% |
+| + edges within the proof's ordering window (the definition at the tag) | 94.4% (102): no gross violation falls there | 51.9% |
+| + CAN'T TELL by the verdict rule's own margin (the 18 November definition, superseded) | 96.3% (104) | 56.5% |
+
+So **the fast bus misses the 95% target by one transfer at depth 2**, and meets it at depth 4
+(97.2%). Measurement 1: tHD;STA misses the per-rule target on both buses
 (11.6% fast, all inside the 300 ns band; 23.3% slow), and on the slow bus so do tSU;STO (19.2%) and
 tBUF (25.0%); tSU;DAT cannot be judged at all on the slow bus (section 11).
 
@@ -481,7 +505,8 @@ findings go into the ledger with a regression test.
 | Ninth review (27 November) | the ISA v1 text and model, `tnow` | two fuzz harnesses of its own (kept as regressions) | `tnow` after a long wait, registers never loaded, the close-edge and short-level settings moved to image words, a 2-bit epoch reused; fixed (finding 19) |
 | Tenth review (1 December), the last before the tag | the whole ISA v1 text and model | the same, with the earlier regressions | one wrong-verdict path (a `tnow` kept across four captures); fixed, then ISA v1.0 was tagged (finding 20) |
 
-The RTL v1 slices get one independent review per milestone, not per slice.
+On the RTL v1 branch each slice is committed after its own gates (section 14); the adversarial
+break-the-claim reviews of this section are per milestone, before the branch is merged.
 
 ## 10. How AI was used
 
@@ -494,7 +519,7 @@ reviews the work in batches and at gates. A hardening run that fails is shown to
 the cause, before it is fixed.
 
 What kept it honest:
-- **Nothing is merged without a second reviewer** that did not write it, and the reviews are told
+- **Nothing is merged into `integration` or `main` without a second reviewer** that did not write it, and the reviews are told
   to try to break the claim, with a concrete failing input for every hole (section 9).
 - **Independent oracles and models**: the reference model is written from the spec, not from the
   RTL; device models are written from the protocol, not from the firmware; the referee oracle reads
@@ -521,9 +546,10 @@ is where the AI's part is stated.
 - No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
   Vivado or onto a board. The held-out round has not run yet (25 December - 5 January).
 - The chip on `main` is ISA v0.3 (+1.34 ns at 60 MHz, 54.4%, gate level included; run
-  44425384876). On the RTL v1 branch only slices 1-2 are built: the sizes, image format 5 and the
-  v1 decode (+2.50 ns, 64.4%, run 47214949132). The soundness set of ISA v1 (queue depth 2, poison,
-  J, W, the guard band, the taint, candidate M, `tnow`) is in the model only until its slices land.
+  44425384876). On the RTL v1 branch slices 1-3 are built: the sizes, image format 5, the v1 decode
+  (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
+  gate level pending). The rest of ISA v1's soundness set (J, W, the guard band, the taint,
+  candidate M, `tnow`) is in the model only until its slices land.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
   within the declared rise / fall time, and every level reaches VIL / VIH. A runt or a bounce outside
@@ -536,13 +562,14 @@ is where the AI's part is stated.
   proofs, simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced,
   not proved. The proofs run with 6-bit timestamps; that they carry over to 16 bits is not itself
   proved.
-- The proofs assume every level on a judged pin lasts at least 4 clock cycles. In v1 the
-  short-level taint flags levels of 5 cycles or less, so those give CAN'T TELL.
+- The proofs assume every level on a judged pin lasts at least 4 clock cycles plus the capture
+  window. In v1 the short-level taint flags levels of 5 cycles or less, so those give CAN'T TELL.
 - **On a slow bus some rules cannot be judged, and that is physics, not a defect.** On the example
   bus (186 ns rises), the guard for tSU;DAT is larger than the bound itself: the assembler's
   CAN'T TELL band runs from about 4.3 to 26.1 cycles (about 72 to 435 ns) around a 100 ns bound, so
   every short setup is CAN'T TELL (436 of 436 violating intervals unjudged). On the same bus, 53.1%
-  of violating tLOW and 23.3% of tHD;STA intervals went unjudged (first measurement). A future
+  of violating tLOW and 23.3% of tHD;STA intervals went unjudged (first measurement); at the tag:
+  tLOW 0%, tHD;STA 23.3%, tSU;STO 19.2%, tBUF 25.0%. A future
   version of the assembler is to list such rules at the top of its report.
 - The first gross START / STOP violation per transfer is reported below the 95% target. Before the
   stateless referee: 91.3% on the fast bus, 43.6% on the slow bus. At the tag (section 6): 89.8%
@@ -571,7 +598,11 @@ is where the AI's part is stated.
 | 2 December | full-v1 area estimate: a 112-word Referee, queue depth 2, no symmetric option, no C3 or CAN; the fallback written down in advance ([`docs/fallback.md`](fallback.md)); RTL freeze moved to 21 December, the extra week for RTL v1 and its verification only. RTL v1 slices 1 and 2 built; the first v1 hardening (run 46853949136, slice 1) missed 60 MHz by 0.14 ns, 63.2% of the core (row 33) |
 | 3 December | timing fix: the fetch-address copies made real, a shorter pc loop, new timing-repair settings. Tiny Tapeout moved the hardening action to LibreLane 3.1.0.dev8 and a newer IHP PDK the same day. Run 47121094212 stopped in placement after 7 minutes (a pad cell in the core, row 35; fixed). Run 47125009922: +2.92 ns, 64.2%, precheck passes, but the gate-level test from X fails in the three tests that run the Player (row 34); the X-pessimism proved on the netlist and fixed in the RTL (commit 1600240) |
 | 4 December | run 47214949132 green throughout: +2.50 ns at the slow corner, 64.4%, 1 h 51 min, DRC / LVS / antenna clean, precheck, gate-level tests from all five starts (16 passed, 2 skipped each). The first green hardening of v1 RTL |
-| 5 December | slice 3 (the snapshot queue and poison) started. The owner moved the RTL freeze to 24 December and made slice 10 (statistics for every bound, the scope-trigger pin) a must-have. A survey of other entries (section 13) |
+| 5 December | slice 3 built: the snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, PC_FAULT (an out-of-range jump halts the engine with a sticky fault bit); 19 of 19 chip tests, lockstep at three sizes, formal passes. Hardening run 47568288745 (slices 1-3): +2.42 ns at the slow corner, 65.8% of the core, precheck passes, gate-level tests pending. The owner moved the RTL freeze to 24 December and made slice 10 (statistics for every bound, the scope-trigger pin) a must-have. A survey of other entries (section 13) |
+| 6 December | slices 4-5 in progress |
+
+A dated plan item that slipped: the first FPGA board run, planned for late November, has not
+happened; it moved to the held-out window (section 14).
 
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours; in run 47125009922 the power-up-0 job did not finish. Later slices may need these tests split
@@ -592,8 +623,9 @@ it can pulse a spare pin as a scope trigger. Its answer is two-valued: a violati
 documentation states the limit plainly: a measured interval "can differ from the true one by up to
 one tick either way", and "a violation smaller than one tick ... can go unseen". It argues that the
 common two-flop input delay cancels between pins. Our tick-level proof models the case where a
-sample taken at an edge can resolve either way, and there one tick either way is not enough: a true
-interval of 1.25 cycles can be measured as 0 (section 3). That case is what Referee's third answer
+sample taken at an edge can resolve either way, and there one tick either way is not quite enough:
+an interval can be off by one tick plus the flop's capture window (in silicon a small amount, but
+not zero; on the proof's grid of 4 steps per cycle, a true 1.25 cycles measured as 0; section 3). That case is what Referee's third answer
 is for. The two claims are different, and both are stated openly by their authors. Escapement has
 evidence we do not have yet: its README reports all 91 of its programs matching its model on an
 FPGA board, a held-out round of 8 protocols sealed by hash, 146 proof tasks and 169 planted bugs
@@ -608,30 +640,53 @@ stated limits include synchronizer latency. It does not judge the timing of anot
 Its README says that nothing has run on hardware yet.
 
 **Wirelingo** ([github.com/josusanmartin/wirelingo](https://github.com/josusanmartin/wirelingo))
-has an I2C sniffer program that decodes START, STOP, bytes and ACKs; it does not measure intervals
-or give timing verdicts. Its Lean proofs and its static timing checker are about the timing of its
-own firmware. Its README labels every result with its evidence level, a practice we follow with the
+has an I2C sniffer program that decodes START, STOP, bytes and ACKs; the sniffer does not measure
+intervals or give timing verdicts. Wirelingo's other timing checks (the acceptance windows of its
+pulse-teach receiver, its Lean certificates, its `@budget` checker) are about its own firmware. Its README labels every result with its evidence level, a practice we follow with the
 README's claim ledger.
+
+**MarcosAsh/protocol-emulator**
+([github.com/MarcosAsh/protocol-emulator](https://github.com/MarcosAsh/protocol-emulator)) is
+written in Hardcaml: two cores and three IHP 512 x 16 SRAM macros, at 48 MHz with +2.232 ns of
+setup slack at the slow corner (its README). A small kernel checks a certificate of each program's
+timing and refuses anything it cannot check, and the kernel is proved against the RTL: a program it
+accepts never misses a deadline, under the assumptions its verification page lists. It is about
+the timing of its own outputs; refusing what it cannot check is the same instinct as CAN'T TELL,
+applied to firmware instead of to a measured bus.
+
+**mrnathanhumphrey-droid/protocol-emulator-asic**
+([github.com/mrnathanhumphrey-droid/protocol-emulator-asic](https://github.com/mrnathanhumphrey-droid/protocol-emulator-asic))
+has a second design (v2) with an IHP SRAM program store (256 x 32) and a per-lane `WIN` window: an
+armed edge is judged against it and reported EARLY or LATE. Its README says each bound is rounded
+outward by one tick, "so a reported violation is certain and an arrival in that one-tick band is
+not flagged". That is the nearest idea to ours that we found; it is two-valued (a notice, or none),
+and we have not checked how its window counts an edge that a sample can resolve either way. Its
+README lists v2's 60 MHz timing as not yet closed.
 
 **60 MHz is not a distinction.** At least one other entry reports meeting 60 MHz at the slow corner
 ([soundgod10-droid/protocol-emulator-asic](https://github.com/soundgod10-droid/protocol-emulator-asic),
 +2.71 ns in its README). We say how fast Referee runs, not that it is the fastest.
 
-**What we have not found elsewhere.** In the public READMEs we read (61 repositories pushed since
-26 November, plus Escapement's monitor documentation), we found no timing verdict with a third
-value for measurement uncertainty, and no soundness proof for one. That is the result of a search,
+**What we have not found elsewhere.** In the public READMEs we read on 5 December (seven GitHub
+repository searches for the competition, 61 repositories pushed since 26 November, each README
+searched for words such as verdict, indeterminate, uncertainty and guard band; plus Escapement's
+monitor documentation), we found no timing verdict with a third value for measurement uncertainty,
+and no soundness proof for one. The nearest are two-valued windows (Escapement's monitor, the
+`WIN` window above). That is the result of a search,
 not a proof; we may have missed something.
 
-**Where we are behind.** We have no board run yet; three of the entries above have hardware or
-sealed-round evidence that we do not. Our held-out round has not run. We cover fewer protocols than
+**Where we are behind.** We have no board run yet. Escapement has FPGA-board runs and a
+hash-sealed held-out round; Wirelingo has FPGA-board runs; MarcosAsh's entry runs its RTL on an FPGA
+board; soundgod10-droid's entry has hold-out trials. Our held-out round has not run. We cover fewer protocols than
 the broadest entries, and we have no project site or film.
 
 ## 14. What we are doing next
 
 Everything in this section is planned, not a result.
 
-**RTL v1, slice by slice** ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Must-haves, in order: 3, the
-snapshot queue and poison (in progress); 4, the guard band and the verdict as a branch condition;
+**RTL v1, slice by slice** ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Done: 1-3 (sizes, image
+format 5, the v1 decode, the snapshot queue and poison, PC_FAULT). Must-haves still to come, in
+order: 4, the guard band and the verdict as a branch condition;
 5, snapshot tests and the second trigger term; 6, candidate M (idle-safe judging); 7, the
 per-channel short-level flag; 8, close-edge windows (W); 9, `tnow`; 10, count-only statistics for
 every bound and a pin that pulses on every non-PASS verdict (a scope trigger; a must-have since
@@ -664,7 +719,8 @@ steps, at random sampling phases, and judged two ways: by the Referee model, and
 one-tick, two-valued baseline that we write for the comparison (not any other entry's design). The
 report will give, for each, the number of wrong verdicts and the width of the band where Referee
 says CAN'T TELL. What we expect, still to be measured: wrong verdicts from the baseline near the
-limit, none from Referee, and CAN'T TELL only inside the 4-cycle band.
+limit, none from Referee, and CAN'T TELL only for true intervals within 4 cycles of the limit
+(measured within 2).
 
 **Real-device traces** (software, planned). Public logic-analyser recordings of real I2C, SPI and
 UART parts, run through the referee model, with a verdict table per rule.
