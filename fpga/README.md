@@ -1,6 +1,6 @@
 # Referee on a Zynq-7020 board (ZedBoard, PYNQ-Z2)
 
-*Status (5 December 2026): nothing here has run on a board yet ("What is not verified" below). The
+*Status (6 December 2026): nothing here has run on a board yet ("What is not verified" below). The
 wrapper instantiates the top module from `src/` with its default parameters, so it builds whatever
 `src/` holds: written on 17 November for the one-engine chip, it now builds the two-engine chip
 (on the RTL v1 branch: Referee 112 words, Player 96). On that branch `fpga/sim/run.sh` lints clean,

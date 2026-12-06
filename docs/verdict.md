@@ -31,7 +31,8 @@ represented exactly. u is the measurement uncertainty, 2 cycles.
 ## What is proved
 
 Proved by unbounded k-induction, for every input sequence that meets the sampling precondition
-(each level held at least 4 cycles), with **no limit on the length of the interval**:
+(each level held at least 4K + 2 ticks: 4 cycles plus the capture window, 4.5 cycles at K = 4),
+with **no limit on the length of the interval**:
 
 - minimum bound: VIOLATION => T < N, and PASS => T >= N
 - maximum bound: VIOLATION => T > N, and PASS => T <= N
@@ -88,7 +89,8 @@ Each is judged against a free bound N and a free choice of minimum or maximum bo
     instant. Real routing skew is a few tens of picoseconds; it would add to the error.
   - **No glitch filter.** `edge_ts` has none. A future 3-sample filter adds a fixed delay per
     pin and must be added to u.
-  - **Each level held at least 4 cycles** (the `edge_ts` precondition). Some minimum is
+  - **Each level held at least 4 cycles plus the capture window** (4K + 2 ticks: 4.5 cycles at
+    K = 4, 4.25 at K = 8; the `edge_ts` proof itself uses 4 cycles). Some minimum is
     unavoidable: a level that begins and ends between two samples leaves no trace in any
     flip-flop, so no instrument can judge or flag it. The `glitch` task proves the point with
     a counterexample. The 4-cycle figure is what is proved today; the physical floor is about

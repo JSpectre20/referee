@@ -1,11 +1,12 @@
 # ISA v1 spike: candidates sized by firmware, on the model only
 
-Status: **work in progress, not a spec** (19 Nov: the owner's decisions of 17 and 18 Nov, including
+Status: **closed with the ISA v1.0 tag (1 Dec); the spec is `ISA-V1-DIFF.md`, this file is the
+working record** (19 Nov: the owner's decisions of 17 and 18 Nov, including
 those of 18 Nov evening after the fifth independent review, are built; findings 12-17; 27 Nov: the
 seventh review's findings fixed and `tnow` prototyped, finding 18; the spec diff in `ISA-V1-DIFF.md`
 is the ISA v1.0 text, tagged `isa-v1.0` on 1 Dec after the tenth review). This folder is the spec
-and its model; RTL v1 is being built from it, slice by slice (`docs/rtl-v1-plan.md`). As of 5 Dec:
-slices 1-2 (memory sizes, image format 5, the v1 decode) are in the RTL and `isa.yaml` carries the
+and its model; RTL v1 is being built from it, slice by slice (`docs/rtl-v1-plan.md`). As of 6 Dec:
+slices 1-3 (memory sizes, image format 5, the v1 decode, the snapshot queue and poison) are in the RTL and `isa.yaml` carries the
 v1 encodings; the rest is in this model only. Decided on 2 Dec: Referee 112 words (128 as variant
 B), queue depth 2; C3, the CAN programs and the symmetric option dropped (B went on 18 Nov). This folder holds:
 
@@ -299,7 +300,7 @@ are free. Operand space: 11 bits.
     - **Measured** (three measurements, depth 2): per rule, nothing is unjudged on either declared bus
       outside the truly ambiguous cases (the 300 ns band, the end edge's window, the stale first START;
       slow-bus tLOW 53.1% -> 0%); first gross START / STOP violation reported or truly ambiguous: fast
-      bus 96.3% (target 95%), slow bus 65.7% (missed: most of the slow misses are inside bound 12's own
+      bus 96.3% (target 95%; superseded: 94.4% at the tag, finding 17 and write-up ledger row 29), slow bus 65.7% (missed: most of the slow misses are inside bound 12's own
       guard band, the fifth review found: corrected in finding 17);
       poisoned JUDGEs after an ambiguity: 0 (was 3,007 / 7,588). The assembler lists the bounds that
       cannot be judged on a bus (slow bus: tSU;DAT). Strict fuzz (X / Y mapped to the wave's edges):

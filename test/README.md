@@ -2,13 +2,13 @@
 
 | What | Where | How to run (from `test/`) |
 | --- | --- | --- |
-| 18 chip-level tests through the pins (cocotb, Icarus): host commands, every firmware program, two engines, pin ownership, and an independent oracle that checks every verdict against the interval the test generated | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
+| 19 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3): host commands, every protocol program, two engines, pin ownership, and two tests with an independent oracle that checks every verdict against the interval the test generated | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
 | The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle | `engine/` | `pytest engine` |
 | Tools: ISA generator, assembler, host tool, the ILA checker, and two netlist checks (`test_fanout.py`: each fetch-address copy drives its own bank; `test_pc_reset.py`: reset reaches every pc flip-flop on synthesized gates) | `tools/` | `pytest tools` |
 | Unit tests of the edge-timestamp unit, the UART and the earlier sequencer | `edge_ts/`, `uart/`, `seq/` | `pytest edge_ts uart seq` |
 
-`pytest tools engine seq uart edge_ts -q` runs 78 tests in under a minute (77 pass, 1 is skipped;
-5 December 2026). The engine sizes are parameters: set `REFEREE_WORDS`, `PLAYER_WORDS` and
+`pytest tools engine seq uart edge_ts -q` runs 79 tests with slice 3 (78 before it; 77 passed and
+1 skipped on 5 December 2026), in under a minute. The engine sizes are parameters: set `REFEREE_WORDS`, `PLAYER_WORDS` and
 `STATS_MINMAX` as environment variables to test another hardening variant. The proofs are in
 `../formal/`.
 
@@ -91,8 +91,10 @@ step; run 47214949132 passed from all five starts (write-up, bug ledger rows 31 
 | 44425384876 (19 Nov) | two engines, v0.3 | pass | pass | pass | pass | pass |
 | 47125009922 (3 Dec) | RTL v1, slices 1-2 | 3 failed (Player pc) | did not finish | pass | pass | pass |
 | 47214949132 (4 Dec) | RTL v1, slices 1-2 | pass | pass | pass | pass | pass |
+| 47568288745 (5 Dec) | RTL v1, slices 1-3 | pending | pending | pending | pending | pending |
 
-On RTL v1 each start runs 16 of the 18 tests (two timing-only tests are skipped at gate level).
+On RTL v1 each start runs all chip tests but two (16 of 18 before slice 3, 17 of 19 with it): one
+timing-only test, and one that reads RTL parameters a netlist no longer has.
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours (in run 47125009922 the power-up-0 job did not finish). If later slices make the netlist
 slower to simulate, the tests must be split over more jobs.

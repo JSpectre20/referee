@@ -22,8 +22,9 @@ to 24 December) so that the decision on 21-23 December is mechanical, not made u
 This rule has been met once so far, for variant A with slices 1-2 (run 47214949132, 4 December):
 +2.50 ns at the slow corner, 64.4% of the core, a 1 h 51 min build, precheck, gate-level tests from
 X, 0, 1 and two random seeds. That build adds no new claim, since slices 1-2 are the memory sizes,
-the image format and the instruction decode. What is still unknown is whether the later slices
-keep it green.
+the image format and the instruction decode. With slice 3 (the snapshot queue and poison), run
+47568288745 has +2.42 ns at the slow corner and 65.8% of the core, precheck passes, and its
+gate-level tests are pending. What is still unknown is whether the later slices keep it green.
 
 A green ISA v1 build that is not feature complete is not the fallback chip. It ships with the
 scope it has, and the claims below are adjusted feature by feature: only what that build's RTL
@@ -66,7 +67,7 @@ one reason it is smaller than the v1 build (54.4% against 64.4%).
 
 For these, a PASS or a VIOLATION is never wrong about the interval between the moments the pads
 switched. This holds under the assumptions in `docs/isa-timing.md` section 11:
-- every level on a judged pin lasts at least 4 cycles;
+- every level on a judged pin lasts at least 4 cycles plus the capture window;
 - there is no skew between the judged pins;
 - the clock is the one the firmware was assembled for;
 - metastability settles within one cycle;
