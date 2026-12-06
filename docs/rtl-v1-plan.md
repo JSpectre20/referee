@@ -167,6 +167,37 @@ I, L, the symmetric option (owner).
   engines added), 0 X.
 - **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 345,622 um2, 3,729
   flip-flops: +2,967 um2 (+10 flip-flops: 9 bound bits in the JUDGE pipeline, A) over slice 3 (342,655).
+- Mutants (each restored after): n_lo read unsigned and the width reduced to one bit fail the directed
+  lockstep test (`lockstep_flag_judge_classifies`; the random programs miss both); the flag JUDGE's C not
+  written, its C losing to the instruction of its cycle 2, the poison applied to it, a flag JUDGE counted in
+  the stats and A never written fail the random lockstep.
+
+## Slice 5 as built
+
+- **E2, TSTS** (`src/snapshot.v`, `src/engine.v`): each queue entry (the head and q1) also keeps every
+  channel's level as latched at the end of r + 1 (edge_ts's s3 in the capture cycle, a new edge_ts output),
+  the trigger edges reported in r and the edges armed in r (both terms); 20 bits per entry, 8 more for the
+  pending capture. TSTS writes C and A from the head in its issue cycle (the released head after a REL
+  that emptied the queue; no valid snapshot: C = 0, A = 1, always so on the Player); a flag JUDGE's
+  cycle 2 in the same cycle wins. TSTS is a read of the head for RESYNC's mark (as TSGET).
+- **K, TRIGQ**: a second term (mask, kind, channel, level: 9 flip-flops, own block, reset and RUN last)
+  that triggers only while the qualifying channel's synchronized level (s2, what WAITP sees) is the given
+  level in the edge's report cycle; TRIG and RUN clear it. The snapshot takes the triggering edges and the
+  armed edges as two pairs of masks.
+- Found by formal `prove` (P-E1) while building it: TSTS counted as a TSGET in the epoch-reuse exception
+  (a TSGET in the capture cycle keeps its tag), so a TSTS in the capture cycle would have kept a stale X / Y
+  tag usable. The exception now names TSGET alone; the lockstep had not hit the case.
+- Model: `BUILT = 5`. `test/tools/test_wrapper_spike.py` also runs the spike's flag-JUDGE, TSTS,
+  TRIGQ, edge-one-cycle-after-the-trigger and RESYNC / DESYNC regressions through the wrapper.
+- Lockstep: `lockstep_i2c_fm_referee` runs `spike/firmware/i2c_fm_referee.s` (assembled by
+  `spike/asm_v1.py` for the Referee's size) on the spike's synthetic I2C traffic: legal, intervals down to
+  half their minimum, and with 1-5 cycle glitches (M, F, W, T are off in the RTL and the wrapper alike).
+- Formal: `snap` proves the level, the trigger edges and the armed edges copied with each entry (in the slot
+  it went to); engine `prove`: TSTS's C / A, TRIGQ's arming and clearing, and the qualified trigger.
+- X-start reset check: 68 control registers (TRIGQ's four added), 0 X.
+- **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 351,117 um2, 3,786
+  flip-flops: +5,495 um2 (+57 flip-flops) over slice 4 (345,622), +8,462 over slice 3 (342,655). Player 96:
+  180,126 (slice 3: 180,063).
 
 ## Timing fix (3 December, between slices 2 and 3)
 

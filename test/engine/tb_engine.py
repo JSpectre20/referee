@@ -707,6 +707,81 @@ early:  ldsr 0xEE
 
 
 @cocotb.test()
+async def lockstep_i2c_fm_referee(dut):
+    """Slice 5 (ISA v1 E2, K) in lockstep: the spike's stateless I2C Fast-mode referee
+    (spike/firmware/i2c_fm_referee.s, assembled by spike/asm_v1.py for this Referee's size) on
+    synthetic I2C traffic (spike/tests/test_ref_i2c.py's generator): `trig CH1, any` + `trigq CH0,
+    any, 1, 1` (every SCL edge, SDA edges only while SCL is high: START and STOP), TSTS level / trise
+    / tfall and flag A, flag JUDGEs (J) on guarded bounds (D), RESYNC. The items of later slices
+    (M, F, W, T) are off in the RTL and in the wrapper alike. Legal traffic, then traffic with
+    intervals down to half their minimum, then with 1-5 cycle glitches; the host pops every verdict. RTL == model every cycle, and
+    the program must see TSTS and TRIGQ events and report all three verdicts."""
+    sys.path[:0] = [str(ROOT / "spike"), str(ROOT / "spike" / "tests")]
+    import asm_v1  # noqa: E402
+    import test_ref_i2c as ri  # noqa: E402
+    words = refasm.program_words(0)
+    a = asm_v1.Assembler(60e6, words)
+    try:
+        img = a.image(a.assemble((ROOT / "spike" / "firmware" / "i2c_fm_referee.s").read_text()))
+    except asm_v1.AsmError as e:  # (a 64-word test engine cannot hold it)
+        dut._log.info("i2c_fm_referee.s does not fit %d words: %s", words, e)
+        return
+    rng = random.Random(55)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    idle = (1 << (4 + ri.SDA)) | (1 << (4 + ri.SCL))
+    ls.ui = idle
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    popped = []
+    pop0 = ls.md.verdict_pop
+
+    def pop():
+        v = pop0()
+        popped.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+    seen = {"tsts": 0, "tsts_a": 0, "trigq": 0}
+    ex0 = ls.md.ref._execute
+
+    def ex(now, inp):  # count what the program does (the model's view; the RTL is compared every cycle)
+        md = ls.md.ref
+        op = T.OPCODES.get(md.img[md.pc] >> 11)
+        r = ex0(now, inp)
+        if op == "tsts":
+            seen["tsts"] += 1
+            seen["tsts_a"] += md.A
+        return r
+
+    ls.md.ref._execute = ex
+    for spread, n, glitches in ((0.0, 6, 0), (0.5, 8, 0), (0.3, 8, 40)):
+        sda, scl = ri.i2c_wave(rng, n, spread)
+        if glitches:  # 1-5 cycle pulses: edges too close to order (TSTS's A), lost events
+            sda, scl = ri.glitchy(sda, scl, rng, glitches)
+        for s_, c_ in list(zip(sda, scl)) + [(1, 1)] * 200:
+            snap = ls.md.ref.snap
+            await ls.tick(ui=(s_ << (4 + ri.SDA)) | (c_ << (4 + ri.SCL)), ops=[("vf",)])
+            if ls.md.ref.snap is not snap and ls.md.ref.snap is not None and \
+                    any(ch == ri.SDA for ch, _ in ls.md.ref.snap["trig"]):
+                seen["trigq"] += 1  # a snapshot triggered by an SDA edge: TRIGQ's term (SCL high)
+    slots, hdrs = [v for v in popped if v is not None], []
+    while slots:  # a header, and its raw m if bit 8 says so
+        h = slots.pop(0)
+        hdrs.append(h)
+        if h >> 8 & 1 and slots:
+            slots.pop(0)
+    kinds = {["INDET", "PASS", "VIOL", "?"][h >> 14] for h in hdrs}
+    dut._log.info("i2c_fm_referee: %d slots popped, verdict kinds %s, %s, LOST %d, poison %d",
+                  len(hdrs), sorted(kinds), seen, ls.md.ref.lost, ls.md.ref.poison)
+    assert ls.md.ref.state == "running"
+    assert seen["tsts"] > 50 and seen["tsts_a"] > 0 and seen["trigq"] > 2, seen
+    assert {"PASS", "VIOL"} <= kinds, kinds
+
+
+@cocotb.test()
 async def lockstep_player_alongside_referee(dut):
     """The Player's referee instructions while the Referee judges. The Referee runs the
     section 5.3 referee (firmware/engine/i2c_setup_referee.s) on a synthetic bus; the

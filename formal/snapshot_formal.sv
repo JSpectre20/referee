@@ -10,27 +10,29 @@ module snapshot_formal ();
   always @(posedge clk) f_init <= 1'b0;
 
   (* anyseq *) reg rst_n, clear, arm, rel, rd, resync, desync;
-  (* anyseq *) reg [3:0] trig_mr, trig_mf;
+  (* anyseq *) reg [3:0] trig_mr, trig_mf, arm_mr, arm_mf, et_level3;
   (* anyseq *) reg [3:0] et_rise, et_fall, et_rise_stale, et_fall_stale, et_missed, et_last_fall;
   (* anyseq *) reg [63:0] et_rise_ts, et_fall_ts;
   always @(*) if (f_init) assume (!rst_n);
 
   wire S, valid, lost_now, poison, inv_v, f_cap_ok, f_to_q1;
   wire [1:0] epoch, f_cap_stage, inv_e, f_n;
-  wire [151:0] f_q1;
+  wire [171:0] f_q1;
   wire [63:0] sn_rts, sn_fts;
   wire [3:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f, f_tm_r, f_tm_f;
   snapshot #(
       .N(4), .TS_W(16)
   ) dut (
-      .clk(clk), .rst_n(rst_n), .clear(clear), .arm(arm), .trig_mr(trig_mr), .trig_mf(trig_mf), .rel(rel),
+      .clk(clk), .rst_n(rst_n), .clear(clear), .arm(arm), .trig_mr(trig_mr), .trig_mf(trig_mf),
+      .arm_mr(arm_mr), .arm_mf(arm_mf), .rel(rel),
       .rd(rd), .resync(resync), .desync(desync),
       .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
       .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-      .et_last_fall(et_last_fall),
+      .et_last_fall(et_last_fall), .et_level3(et_level3),
       .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
       .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
       .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
+      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(),
       .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f), .f_n(f_n), .f_cap_ok(f_cap_ok),
       .f_to_q1(f_to_q1), .f_q1(f_q1)
   );

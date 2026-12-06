@@ -97,6 +97,7 @@ module engine #(
     input  wire [ 3:0] et_fall_stale,
     input  wire [ 3:0] et_missed,
     input  wire [ 3:0] et_last_fall,
+    input  wire [ 3:0] et_level3,     // the judge channels' levels as latched (edge_ts s3: TSTS level)
     output wire        et_clear_missed,  // pulse when a RUN starts (Referee only; 0 in the Player)
     output wire        run_start,        // pulse when a RUN starts (either engine)
 
@@ -472,6 +473,7 @@ module engine #(
   wire [1:0] epoch, inv_e;
   wire [63:0] sn_rts, sn_fts;
   wire [3:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
+  wire [3:0] sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f;  // ISA v1 E2 (TSTS)
 
   // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0).
   // Bit 8, PC_FAULT, reaches the host through 'Q' e 2 (the 'Q' e 0 byte is full).
@@ -532,6 +534,8 @@ module engine #(
   wire [ 1:0] f_ch = instr[F_CH_HI:F_CH_LO];
   wire [ 1:0] f_e = instr[F_E_HI:F_E_LO];
   wire [ 3:0] f_b = instr[F_B_HI:F_B_LO];
+  wire        f_lv = instr[F_LV_HI];
+  wire [ 1:0] f_w = instr[F_W_HI:F_W_LO];
 
   wire        issue = running && !(wd_stall && $signed(now - DL) < 0);
   wire        in_bit = in_sync[f_q];
@@ -570,6 +574,20 @@ module engine #(
   wire [15:0] ts_val = ts_edge ? sn_fts[f_ch*16+:16] : sn_rts[f_ch*16+:16];
   wire        ts_f = (ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch]) | sn_missed[f_ch] | ~valid;
   wire        ts_o = ts_edge ? sn_ord_f[f_ch] : sn_ord_r[f_ch];
+
+  // TSTS (ISA v1 E2): test the head snapshot (the released head after a REL
+  // that emptied the queue). level: C <- ch's level after every edge it holds,
+  // A <- an edge of ch is ORD, ch is missed, or ch is a trigger edge among
+  // several; trise / tfall (w = 3 reads as tfall): C <- that edge of ch is a
+  // trigger edge, A <- several trigger edges, or an armed edge is ORD. No valid
+  // snapshot (always in the Player): C <- 0, A <- 1.
+  wire [7:0] ts_tm = {sn_tm_r, sn_tm_f};
+  wire       tsts_multi = (ts_tm & (ts_tm - 8'd1)) != 8'd0;  // more than one trigger edge
+  wire       tsts_c = valid && ((f_w == W_LEVEL) ? sn_level[f_ch] : (f_w == W_TRISE) ? sn_tm_r[f_ch] : sn_tm_f[f_ch]);
+  wire       tsts_a = !valid || ((f_w == W_LEVEL) ?
+      (sn_ord_r[f_ch] || sn_ord_f[f_ch] || sn_missed[f_ch] || (tsts_multi && (sn_tm_r[f_ch] || sn_tm_f[f_ch]))) :
+      (tsts_multi || ((sn_ord_r & sn_am_r) | (sn_ord_f & sn_am_f)) != 4'd0));
+  wire       tsts_now = issue && (op == OP_TSTS);
 
   // the instruction a wait ends on (WAITP: the pin reached its level; WAITS: a snapshot)
   wire        wait_event = (op == OP_WAITP) ? (in_bit == f_v) : S;
@@ -679,13 +697,31 @@ module engine #(
   // ---------------------------------------------------------------------------
   wire lost_now;
   wire rel_now = issue && (op == OP_REL);
-  wire rd_now = issue && (op == OP_TSGET);  // (TSGET e = 3 reads the fall until slice 9's tnow)
+  wire tsget_now = issue && (op == OP_TSGET);  // (TSGET e = 3 reads the fall until slice 9's tnow)
+  wire rd_now = tsget_now || (issue && (op == OP_TSTS));  // a read of the head (RESYNC's read mark)
   wire resync_now = issue && (op == OP_RESYNC);
   wire desync_now = issue && (op == OP_DESYNC);
   // the armed edges: rise on the channels of trig_m if the kind is rise or any,
   // fall if fall or any (kind 2, `last`, arms nothing: the assembler refuses it)
   wire [3:0] trig_mr = trig_m & {4{trig_k == E_RISE || trig_k == E_ANY}};
   wire [3:0] trig_mf = trig_m & {4{trig_k == E_FALL || trig_k == E_ANY}};
+  // ISA v1 K, the second term (TRIGQ): armed as TRIG's, but it triggers only
+  // while channel tq_ch's synchronized level (edge_ts's s2, as WAITP sees it)
+  // is tq_lv in the edge's report cycle. TRIG clears it (tq_m = 0: no term).
+  reg  [3:0] tq_m;
+  reg  [1:0] tq_k, tq_ch;
+  reg        tq_lv;
+  wire [3:0] tq_mr = tq_m & {4{tq_k == E_RISE || tq_k == E_ANY}};
+  wire [3:0] tq_mf = tq_m & {4{tq_k == E_FALL || tq_k == E_ANY}};
+  wire       tq_ok = (in_sync[{2'b11, tq_ch}] == tq_lv);
+  wire [3:0] hit_mr = trig_mr | (tq_mr & {4{tq_ok}});  // edges that trigger now
+  wire [3:0] hit_mf = trig_mf | (tq_mf & {4{tq_ok}});
+  // next state, then reset and RUN as the last step (as the pc). The Player has
+  // no trigger: TRIGQ does nothing there.
+  wire       tq_set = (REFEREE != 0) && issue && (op == OP_TRIGQ);
+  wire       tq_clr = issue && (op == OP_TRIG);
+  wire [8:0] tq_d = tq_set ? {f_tm, f_e, f_ch, f_lv} : {tq_clr ? 4'd0 : tq_m, tq_k, tq_ch, tq_lv};
+  always @(posedge clk) {tq_m, tq_k, tq_ch, tq_lv} <= {9{rst_n && !start}} & tq_d;
 
   // RUN check decision, made one cycle ahead and registered.
   // The check reads one word per cycle, chk_idx 0..CHECK_LAST (cycles
@@ -781,10 +817,11 @@ module engine #(
   (* keep *) wire pc_clr = !rst_n || start;
   always @(*) pc_d = pc_clr ? {PC_W{1'b0}} : issue ? pc_nxt : pc;
 
-  // Flag A (ISA v1 J; E2 from slice 5): written by a flag JUDGE at the end of
-  // its cycle 2. One next-state expression, then reset and RUN (as the pc).
+  // Flag A (ISA v1 J, E2): written by a flag JUDGE at the end of its cycle 2
+  // (its write wins over a TSTS issued in that cycle) and by TSTS. One
+  // next-state expression, then reset and RUN (as the pc).
   wire j_flag_wr = j_v && j_flag;  // a flag JUDGE's cycle 2: C and A are written
-  wire A_d = j_flag_wr ? (!v_pass && !v_viol) : A;
+  wire A_d = j_flag_wr ? (!v_pass && !v_viol) : tsts_now ? tsts_a : A;
   always @(posedge clk) A <= rst_n && !start && A_d;
 
   // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
@@ -799,14 +836,16 @@ module engine #(
           .N(4), .TS_W(16)
       ) u_snap (
           .clk(clk), .rst_n(rst_n), .clear(start),
-          .arm(running), .trig_mr(trig_mr), .trig_mf(trig_mf), .rel(rel_now),
+          .arm(running), .trig_mr(hit_mr), .trig_mf(hit_mf), .arm_mr(trig_mr | tq_mr), .arm_mf(trig_mf | tq_mf),
+          .rel(rel_now),
           .rd(rd_now), .resync(resync_now), .desync(desync_now),
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-          .et_last_fall(et_last_fall),
+          .et_last_fall(et_last_fall), .et_level3(et_level3),
           .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
-          .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f)
+          .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
+          .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f)
 `ifdef FORMAL
           , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
@@ -827,13 +866,15 @@ module engine #(
       assign sn_rts = 64'd0;
       assign sn_fts = 64'd0;
       assign {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = 24'd0;
+      assign {sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = 20'd0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
-                          et_missed, et_last_fall, trig_mr, trig_mf, rel_now, rd_now, resync_now, desync_now};
+                          et_missed, et_last_fall, et_level3, trig_mr, trig_mf, hit_mr, hit_mf, tq_mr, tq_mf,
+                          rel_now, rd_now, resync_now, desync_now};
     end
   endgenerate
 
@@ -972,7 +1013,8 @@ module engine #(
           end else begin
             X <= ts_val; FX <= ts_f; OX <= ts_o; EX <= epoch;
           end
-          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), JUDGE (below), reserved opcodes
+          OP_TSTS: C <= tsts_c;  // (A: A_d above)
+          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), JUDGE (below), reserved opcodes
         endcase
       end
       // ---- PC_FAULT: a taken jump to a missing word halts as HALT does ---------
@@ -984,8 +1026,8 @@ module engine #(
       // ---- epoch reuse (review 9 F7, P-E1): a capture that takes epoch e
       //      invalidates the X / Y tags of epoch e (a TSGET in the same cycle
       //      loads the head's epoch, which is never e: it wins)
-      if (inv_v && EX == inv_e && !(rd_now && !f_r)) FX <= 1'b1;
-      if (inv_v && EY == inv_e && !(rd_now && f_r)) FY <= 1'b1;
+      if (inv_v && EX == inv_e && !(tsget_now && !f_r)) FX <= 1'b1;
+      if (inv_v && EY == inv_e && !(tsget_now && f_r)) FY <= 1'b1;
 
       // ---- JUDGE cycle 1: latch its inputs ---------------------------------------
       j_v <= is_judge;
@@ -1117,7 +1159,7 @@ module engine #(
   // RUN, so their reset values are one valid case of "before".)
   wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
       DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
-      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 &&
+      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && {tq_m, tq_k, tq_ch, tq_lv} == 9'd0 &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
       !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 && f_snap_n == 2'd0 && poison &&
       sn_rts == 64'd0 && sn_fts == 64'd0 &&
@@ -1182,8 +1224,8 @@ module engine #(
   always @(posedge clk) begin
     if (!rst_n || start) f_cnt <= 8'd0;
     else if (inv_v) f_cnt <= f_cnt + 8'd1;
-    if (rd_now && !f_r) f_ix <= f_hidx;
-    if (rd_now && f_r) f_iy <= f_hidx;
+    if (tsget_now && !f_r) f_ix <= f_hidx;
+    if (tsget_now && f_r) f_iy <= f_hidx;
   end
 
   wire       f_want = (f_push_2 == PUSH_ALL) || ((f_push_2 == PUSH_NONPASS) && !f_pass_1);
@@ -1311,7 +1353,17 @@ module engine #(
       //       that cycle (its write wins), and pushes nothing and counts nothing;
       //       A changes only so (or by a RUN starting)
       if ($past(j_v && j_flag) && !$past(start)) assert (C == $past(v_pass) && A == $past(!v_pass && !v_viol));
-      if (A != $past(A)) assert ($past(j_v && j_flag) || $past(start));
+      if (A != $past(A)) assert ($past(j_v && j_flag) || $past(tsts_now) || $past(start));
+      // -- E2. TSTS writes C and A from the head (unless a flag JUDGE's cycle 2
+      //        writes them in the same cycle: the JUDGE wins); it is a read of
+      //        the head for RESYNC's mark
+      if ($past(tsts_now) && !$past(j_v && j_flag) && !$past(start)) assert (C == $past(tsts_c) && A == $past(tsts_a));
+      if (tsts_now && !valid) assert (!tsts_c && tsts_a);
+      // -- K. TRIGQ arms its term, TRIG clears it, and it triggers only while
+      //       the qualifying channel is at its level
+      if ($past(tq_set) && !$past(start)) assert ({tq_m, tq_k, tq_ch, tq_lv} == $past({f_tm, f_e, f_ch, f_lv}));
+      if ($past(tq_clr) && !$past(tq_set)) assert (tq_m == 4'd0);
+      assert ((hit_mr & ~trig_mr) == (tq_ok ? (tq_mr & ~trig_mr) : 4'd0));
       if (j_v && j_flag) assert (!do_push && !stats_upd);
 
       // -- P-E1. a capture that takes epoch e invalidates the tags of epoch e,
@@ -1370,6 +1422,8 @@ module engine #(
         if ($past(issue) && $past(op) == OP_WAITS && $past(timed_out)) assert (T && pc == $past(pc_inc));
         if ($past(issue) && $past(op) == OP_WAITS && !$past(timed_out)) assert (pc == $past(pc));
         if ($past(issue) && $past(op) == OP_TSGET && !$past(start)) assert ($past(f_r) ? Y == 16'd0 : X == 16'd0);
+        if ($past(tsts_now) && !$past(start)) assert (!C && A);  // TSTS: no valid snapshot
+        assert (tq_m == 4'd0);
         assert (!et_clear_missed);
       end
     end

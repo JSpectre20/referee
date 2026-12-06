@@ -71,6 +71,7 @@ module edge_ts #(
     input  wire [     N-1:0] clear,     // clear `toggled` (edge in the same cycle wins)
 
     output wire [     N-1:0] level,     // synchronized pin level
+    output wire [     N-1:0] level3,    // the level as latched (s3: edge detection's previous level)
     output wire [     N-1:0] rise,      // pulse: rising edge reported this cycle
     output wire [     N-1:0] fall,      // pulse: falling edge reported this cycle
     output reg  [N*TS_W-1:0] rise_ts,   // pin i at [i*TS_W +: TS_W]
@@ -110,6 +111,7 @@ module edge_ts #(
 `endif
 
   assign level = s2;
+  assign level3 = s3;
   assign rise  = {N{armed}} & s2 & ~s3;
   assign fall  = {N{armed}} & ~s2 & s3;
 

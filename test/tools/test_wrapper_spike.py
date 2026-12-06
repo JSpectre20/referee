@@ -7,7 +7,11 @@ later item (TSTS, the flag JUDGE, M, the stats counters, tnow) waits for that sl
 
 Slice 3 (Q, P, review 9 F2 / F6 / F7): the queue keeps the event depth 1 loses and the gap poisons,
 REL clears RESYNC's read mark, the released head stays readable, an epoch reuse invalidates a tag
-(exact case; the M case is the same path)."""
+(exact case; the M case is the same path).
+
+Slices 4-5 (D, J, E2, K): the flag JUDGE (C and A two instructions later, no push, no stats), TSTS's
+ambiguity (A), TRIGQ's level qualification, an edge one cycle after the trigger is in the snapshot
+(flagged through TSTS), RESYNC / DESYNC without a snapshot."""
 
 import subprocess
 import sys
@@ -20,6 +24,13 @@ SLICE3 = [
     "test_v1_core.py::test_rel_clears_the_read_mark_so_resync_cannot_vouch_for_an_unread_snapshot",
     "test_review9.py::test_f6_tsget_after_rel_reads_the_released_head",
     "test_review9.py::test_f7_a_tag_whose_epoch_is_reused_is_invalid",
+]
+SLICE5 = [
+    "test_v1_core.py::test_judge_flag_sets_c_and_a_two_instructions_later_with_no_push_and_no_stats",
+    "test_v1_core.py::test_tsts_reports_ambiguity_when_edges_are_too_close_to_order",
+    "test_v1_core.py::test_trigq_triggers_only_while_the_qualifying_channel_is_at_its_level",
+    "test_v1_core.py::test_an_edge_one_cycle_after_the_trigger_is_in_the_snapshot_not_lost",
+    "test_v1_core.py::test_resync_without_a_snapshot_and_desync",
 ]
 
 RUNNER = """
@@ -43,7 +54,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3], cwd=tests, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5], cwd=tests, capture_output=True, text=True,
                        timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert "6 passed" in r.stdout, r.stdout[-500:]  # (f7 runs at depths 1, 2, 4)
+    assert f"{6 + len(SLICE5)} passed" in r.stdout, r.stdout[-500:]  # (f7 runs at depths 1, 2, 4)

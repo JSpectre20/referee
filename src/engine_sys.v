@@ -206,14 +206,14 @@ module engine_sys #(
   // ---------------------------------------------------------------------------
   // edge_ts
   // ---------------------------------------------------------------------------
-  wire [3:0] et_rise, et_fall, et_level, et_toggled, et_rise_stale, et_fall_stale, et_missed, et_last_fall;
+  wire [3:0] et_rise, et_fall, et_level, et_level3, et_toggled, et_rise_stale, et_fall_stale, et_missed, et_last_fall;
   wire [63:0] et_rise_ts, et_fall_ts;
   wire et_clear_missed;
   edge_ts #(
       .N(4), .TS_W(16)
   ) u_edge (
       .clk(clk), .rst_n(rst_n), .pins(ch_raw), .now(now), .clear({4{et_clear_missed}}),
-      .level(et_level), .rise(et_rise), .fall(et_fall),
+      .level(et_level), .level3(et_level3), .rise(et_rise), .fall(et_fall),
       .rise_ts(et_rise_ts), .fall_ts(et_fall_ts), .toggled(et_toggled),
       .rise_stale(et_rise_stale), .fall_stale(et_fall_stale), .missed(et_missed),
       .last_fall(et_last_fall)
@@ -246,7 +246,7 @@ module engine_sys #(
       .in_sync({et_level, sync2}),
       .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
       .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-      .et_last_fall(et_last_fall), .et_clear_missed(et_clear_missed), .run_start(run_start0),
+      .et_last_fall(et_last_fall), .et_level3(et_level3), .et_clear_missed(et_clear_missed), .run_start(run_start0),
       .owned(owned0), .od_mode(od_mode), .ni(ni),
       .gw_addr(gw_addr0), .gw_data(gw_data0), .g_crc_exp(g_crc_exp),
       .out_val(out_val0),
@@ -274,7 +274,7 @@ module engine_sys #(
       .in_sync({et_level, sync2}),
       .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
       .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-      .et_last_fall(et_last_fall), .et_clear_missed(et_clear_missed1), .run_start(run_start1),
+      .et_last_fall(et_last_fall), .et_level3(et_level3), .et_clear_missed(et_clear_missed1), .run_start(run_start1),
       .owned(owned1), .od_mode(od_mode), .ni(ni),
       .gw_addr(gw_addr1), .gw_data(gw_data1), .g_crc_exp(g_crc_exp),
       .out_val(out_val1),

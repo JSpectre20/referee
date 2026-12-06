@@ -47,8 +47,8 @@ UO_PINS = model_v1.UO_PINS
 E = T.ENUMS
 OPC = {k: v["opcode"] for k, v in T.INSTR.items()}
 
-# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1), 3 (QP) and 4 (D, J)
-# are in.
+# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1), 3 (QP), 4 (D, J) and
+# 5 (E2, K) are in.
 SLICES = {
     "QP": 3,     # snapshot queue (depth 2), poison / RESYNC / DESYNC, header bit 10 = poisoned, LOST
                  # redefined, tag reset F = 1 (review 9 F2), epoch-reuse invalidation (F7)
@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 4  # the last RTL v1 slice built
+BUILT = 5  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):

@@ -7,9 +7,9 @@
 # slice 1 (sizes, image format 5), slice 2 (C1: 7-bit `a`, 4-bit `c`; E1: `trig <mask>, rise | fall |
 # any`), slice 3 (Q: snapshot queue depth 2; P: poison, RESYNC, DESYNC, header bit 10; tags F = 1 at
 # RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT), slice 4 (D: bounds {signed n_lo, width};
-# J: `judge b, flag` and flag A). Until their slice, an instruction or operand of a later item
-# behaves as on the v0.3 machine:
-#   - opcodes CRCP, BSC, TSTS, TRIGQ (and reserved 0x1A, 0x1B) execute as NOP;
+# J: `judge b, flag` and flag A), slice 5 (E2: TSTS; K: TRIGQ). Until their slice, an instruction or
+# operand of a later item behaves as on the v0.3 machine:
+#   - opcodes CRCP, BSC (and reserved 0x1A, 0x1B) execute as NOP;
 #   - branch conditions Z, U, W (codes 8..11, 14, 15) read their flag as 0 (so !Z, !U, !W are taken);
 #   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR: A is slice 11);
 #   - TSGET e = 3 (`tnow`) reads the fall edge (T is slice 9);
@@ -70,7 +70,7 @@ machine:                 # per engine
     C:  "last bit sampled by SHI or TSTP, or the result of CMP"
     E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
     S:  "a snapshot is pending (taken, not yet released by REL); always 0 on the Player"
-    A:  "v1 (J, RTL v1 slice 4): the last flag JUDGE answered CAN'T TELL (written at the end of the cycle after issue); 0 at RUN"
+    A:  "v1 (J, E2; RTL v1 slices 4, 5): the last flag JUDGE answered CAN'T TELL (written at the end of the cycle after issue), or the last TSTS was ambiguous; 0 at RUN"
   timestamp_tags:        # copied by TSGET
     FX: "X's timestamp is unusable: stale | missed | no valid snapshot yet"
     OX: "X's edge is order-ambiguous with the trigger (latched in cycles r-1..r+1, r = the trigger's report cycle; never the trigger edge itself)"
