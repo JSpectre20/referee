@@ -208,6 +208,71 @@ I, L, the symmetric option (owner).
   bug formal found) passed every lockstep test until `lockstep_tsts_and_trigq_directed` was added (two
   trigger edges in one cycle; captures landing in TSTS cycles under a reused epoch), which fails both.
 
+## Slice 6 as built
+
+- **SEEN** (`src/edge_ts.v`): one bit per timestamp register (4 channels x rise / fall), set by every latch,
+  cleared by `clear`, which is the Referee's RUN start only (the strobe that already clears `missed`; a Player
+  RUN does not touch it). An edge latched in the start cycle itself is SEEN, one latched during the check is
+  not. Each queue entry copies the 8 bits with the rest of it (+16 flip-flops at depth 2).
+- **r** (`src/snapshot.v`, `sn_r`): the trigger's report cycle is not stored. Every trigger edge of an entry
+  was latched in r and is still its register's value at the end of r + 1 (a second edge of one kind on one
+  channel needs the other kind in between), so the OR of the trigger edges' timestamps is r.
+- **Tags** (`src/engine.v`): TSGET also loads OLD-OK (stale, not missed, valid snapshot), YOUNG (F = 0 and
+  (r + 1 - value) mod 2^16 < 8,192: a 16-bit subtract on the TSGET path), SEEN, and VALID (the tags came from
+  a valid snapshot). VALID is the model's "the tag has M tags": the SEEN rule applies only when both X and Y
+  have them, which decides FY in a header when X was never loaded. 8 flip-flops in their own block, reset and
+  RUN as the last step; a capture that takes the tag's epoch clears OLD-OK and YOUNG with F (F7). The
+  Player's are tied to 0.
+- **JUDGE issue** (cycle 1, from the tags): one end old (OLD-OK and SEEN, or, for a flag JUDGE only, OLD-OK
+  and not SEEN), the other young (YOUNG and SEEN), one capture, neither ORD: m <- +-8,192 (+-64 for a
+  pre-RUN old end), FX = FY = 0, one-sided. Otherwise, with both tags VALID, the SEEN rule: a reporting
+  JUDGE flags every end not SEEN; a flag JUDGE with exactly one end not SEEN, both F = 0, neither ORD, one
+  capture, keeps m exact if |m| < 64 and else answers +-64 one-sided; otherwise it flags the not-SEEN ends.
+  The latched m is what the raw slot and the header's 3-bit m carry (as the model's); the stats' min / max
+  skip a one-sided m. `src/verdict.v` gets `onesided` (`model_v1.m_rule`): for m > 0 only the tests "above
+  the far end" (minimum PASS, maximum VIOLATION), for m < 0 only "below the near end".
+- Model: `BUILT = 6`; the wrapper compares the M tags (OLD-OK, YOUNG, SEEN, VALID of X and Y) every cycle;
+  the M switches of the wrapper are now set only when off, so the spike's negative controls (class
+  attributes) work through it. `test/tools/test_wrapper_spike.py` also runs the spike's M and F2 regressions
+  (the one-sided answer and M off, a pre-RUN edge orders but gives no interval, the YOUNG margin's negative
+  control, the two mux-change tests and the pre-RUN order test, registers never loaded, the mux-change order
+  test fuzz): 20 tests.
+- Lockstep: `lockstep_m_old_young_and_pre_run` (directed: edges 17,300 cycles old SEEN since RUN, the
+  mirror, a fresh but not young end, a mux change between RUNs, an edge during the RUN check, pre-RUN old
+  and young ends, and an edge reported in the start cycle itself); `lockstep_i2c_fm_referee` now runs with
+  M on in the RTL and the wrapper alike.
+- Formal: engine `prove`: M1 (SEEN = an edge latched since the Referee's last RUN start, ghost written from
+  the spec; a Player RUN never clears it), the M tags TSGET loads and their F7 invalidation (M3), an M tag
+  names one capture (P-E1 extended to OLD-OK / YOUNG), M5's one-cycle safety (a reporting JUDGE with an end
+  not SEEN is INDETERMINATE with FX / FY), the M answer (+-8,192, one-sided, FX = FY = 0), M6's cases (both
+  not SEEN: A; one: exact below 64, else +-64), `snap`: the SEEN bits copied with each entry. Verdict
+  `comb`: the one-sided rule is sound for every m with the lemma's one side only. New harness
+  `formal/m_formal.sv` (tasks `m4`, `m8`, `m4c`, controls `m_young`, `m_mux`, `m_jexact` in
+  `formal/verdict.sby`): the tick-level harness of `prove4` with a run state (RUN check, start, halt), the
+  judge-channel mux free while halted (a mux change hands pin 0 to a source whose history is free), and
+  pin 0's held rise to its held fall judged from the snapshot of a pin-1 trigger by a reporting JUDGE and a
+  flag JUDGE: every PASS / VIOLATION is sound against the CURRENT source (M5, M6), M2, M3 (sn_r is the
+  report cycle), M4 and its mirror. Scaled: Q = 16 cycles, M_SPAN = 8, PRE_SPAN = 6, RUN check 10 cycles
+  (the chip: 16,384, 8,192, 64, at least 111); at Q = 8 the YOUNG margin and the exact pre-RUN case were
+  vacuous (a level lasts at least 4 cycles), so it runs at Q = 16. The three negative controls fail as they
+  must: YOUNG = fresh (M4, M5; run with a 9-cycle check and `abc bmc3`, which finds the 112-tick
+  counterexample in 8 minutes where smtbmc needed over an hour), no SEEN rule for a reporting JUDGE (the
+  review's m_mux, M5), J taking a fresh pre-RUN end as exact (M6). `m4` 6 min, `m8` 39 min.
+- X-start reset check: 79 control registers (SEEN in edge_ts, the Referee's M tags and `j_one` added), 0 X.
+- **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 354,404 um2, 3,811
+  flip-flops: +3,286 um2 (+25 flip-flops: 16 SEEN bits in the queue, 8 tags, `j_one`) over slice 5
+  (351,117); edge_ts +8 flip-flops; the Player no new flip-flops (180,576, +450 of synthesis noise). The
+  spec's estimate for M was about 30 flip-flops and 2,000 um2.
+- Mutants (17, each restored after): SEEN never cleared, the TSGET SEEN read live instead of from the
+  snapshot, r from channel 0 only, no SEEN rule, the SEEN rule without VALID and YOUNG kept through an epoch
+  reuse fail the random lockstep; YOUNG = fresh, no mirror, J's pre-RUN end always exact and min / max
+  counting a one-sided m fail the directed or I2C lockstep; an old end not needing SEEN, PRE_SPAN taken as
+  M_SPAN, a young end not needing SEEN (equivalent for a reporting JUDGE) and the start cycle's edge not
+  SEEN passed every lockstep test until `lockstep_m_old_young_and_pre_run` was extended (pre-RUN old and
+  young ends, a rise and a fall latched in the start cycle), which fails all four; OLD-OK ignoring `missed`,
+  a Player RUN clearing SEEN (also the start-cycle edge) fail engine `prove` (M3, M1); the verdict ignoring
+  `onesided` for m < 0 (equivalent unless a bound is below -8,192 cycles) fails verdict `comb`.
+
 ## Timing fix (3 December, between slices 2 and 3)
 
 The first hardening of slice 1 (run 46853949136, Referee 112 / Player 96) used 63.2% of the core and
