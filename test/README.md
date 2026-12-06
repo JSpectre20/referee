@@ -100,7 +100,8 @@ hours (in run 47125009922 the power-up-0 job did not finish; in run 47568288745 
 and random seed 1 jobs did not finish). "Did not finish" means stopped by that limit, not failed.
 Since 6 December each power-up start runs in two jobs: half a is a fixed list of tests and half b
 is every other test, computed by `test/gl_halves.py`, so a new test always runs and the split
-cannot leave one out. The X start keeps Tiny Tapeout's own `gl_test` action (one job; 3.4 hours
+cannot leave one out. Tests marked `skip=GL` are left out of both halves (naming a test makes cocotb run it even
+when it is marked skip). The X start keeps Tiny Tapeout's own `gl_test` action (one job; 3.4 hours
 so far).
 
 ### Waiver policy for gate-level X-pessimism
