@@ -92,7 +92,7 @@ snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch
 PC_FAULT: an out-of-range jump halts the engine and sets a sticky fault bit the host can read.
 With it: 19 of 19 chip tests, lockstep at three engine sizes, the formal jobs pass. Its hardening
 run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; its
-gate-level tests are pending. Slices 4-5 are in progress.
+gate-level tests are pending. Slices 4-5 (6 December): the guard band in the verdict (a signed lower offset and a 10-bit width) and the flag JUDGE; snapshot tests (`tsts`, flag A) and the qualified trigger term (`trigq`). Lockstep at three sizes, 19 of 19 chip tests, the formal jobs pass; during slice 5 a formal proof found a real bug before it was committed (bug ledger row 36). Not yet hardened.
 
 **An FPGA build** (merged into `integration` on 17 November, `fpga/`): the current one-engine chip,
 unchanged, at 60 MHz in a Zynq-7020 (ZedBoard first, PYNQ-Z2 from the same script), judging a real
@@ -184,7 +184,7 @@ that runts and bounces up to that length are flagged (row 24; in the model, RTL 
 **Not yet proved:** intervals involving a falling edge, "the latest edge, whichever way", or two
 edges of one pin, at sub-cycle resolution.
 
-**Slow edges and the pad threshold (ISA v1: in the model; RTL slice 4).** A specification measures an
+**Slow edges and the pad threshold (ISA v1: in the model; in the RTL since slice 4).** A specification measures an
 interval between fixed levels of an edge (I2C: 30% and 70% of the supply); the chip's pad switches
 somewhere else, and on a slow edge that moves the pad's view of the interval. The v1 guard band
 (section 5) widens each bound's CAN'T TELL band by exactly what a declared bus can hide. Its
@@ -481,6 +481,7 @@ corrected, and how, is part of the method.
 | 33 | Row 7 was not really fixed: the per-bank copies of the fetch address (and, since row 16, of the readback address) were all in the netlist, but only one of them drove anything. Yosys's memory pass treats "a register, then a memory read" as one synchronous read port, absorbs the address register and rebuilds it once for all banks; the kept copies stayed behind as dead flip-flops. In the hardened netlist of run 46853949136 one copy drove about 400 loads and the other six drove none, in both engines | the first 112-word hardening (slice 1 of RTL v1) missed 60 MHz by 0.14 ns; a small timing script on our own synthesis showed one address flip-flop with 947 loads, and the hardened netlist confirmed it. Our first reading of the same report ("each copy drives a whole bank") was wrong | no functional effect; about 4 ns of buffers at the start of every slow path, in every chip hardened so far. The earlier check counted the copies, not what they drive | the read ports select from the words with explicit muxes instead of indexing the memory with a register; `test/tools/test_fanout.py` synthesizes both engines and fails if a copy drives nothing or more than its bank (it fails on the old form). The next complete hardening (run 47125009922) reached +2.92 ns at the slow corner, from -0.14, but that is this fix, new timing-repair settings and newer tools together; they were not measured apart |
 | 34 | Gate-level X pessimism again, now in the Player's program counter: after the row 33 fix, synthesis folded the reset of `pc[6:5]` and `pc_sel[2:1]` into next-pc logic that reads the pc itself, so the four bits stayed X through reset | the gate-level test of hardening run 47125009922 (flip-flops start at X): the three chip tests that run the Player failed; the waveform showed these four bits as the only undefined control registers before the Player started | none in silicon on the evidence: a SAT proof on the hardened netlist shows all four at 0 after 6 cycles of reset from any start state (the control, reset off, fails); but the required gate could not show the Player running | the next pc is computed on a kept net, then reset / start, hold and issue are applied as one last step (the method of row 31); `test/tools/test_pc_reset.py` checks on synthesized gates that nothing else reaches a pc flip-flop, and fails on the old code; hardening run 47214949132 passes the gate-level tests from all five starts (X, 0, 1, two random seeds) |
 | 35 | A flow problem, not ours to cause but ours to fix: on 3 December Tiny Tapeout moved the hardening action to LibreLane 3.1.0.dev8 and a newer IHP PDK, and in the next run synthesis used an output pad cell (`sg13cmos5l_IOPadOut4mA`) as a buffer inside the core | hardening run 47121094212 stopped after 7 minutes, in global placement, on that cell | no chip from that flow version | `src/config.json` excludes the output pad cells from synthesis (commit d583d19); the rerun (47125009922) placed and routed. Which part of the tool change triggered it is not known |
+| 36 | A new instruction inherited an exception meant for another: making `tsts` count as a read of the snapshot head (for the RESYNC read mark) also put it into the exception for a `tsget` in the capture cycle, so a `tsts` in that one cycle would have left a stale X / Y tag usable | the unbounded engine proof (`formal/engine.sby` prove) while slice 5 was being built; random lockstep had never hit that cycle | none: found before commit | the exception now covers `tsget` only; a directed lockstep test (`lockstep_tsts_and_trigq_directed`) catches the old form as a mutant |
 
 ## 9. Independent review
 
@@ -548,8 +549,9 @@ is where the AI's part is stated.
 - The chip on `main` is ISA v0.3 (+1.34 ns at 60 MHz, 54.4%, gate level included; run
   44425384876). On the RTL v1 branch slices 1-3 are built: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
-  gate level pending). The rest of ISA v1's soundness set (J, W, the guard band, the taint,
-  candidate M, `tnow`) is in the model only until its slices land.
+  gate level pending), then the guard band and the flag JUDGE (slice 4) and the snapshot tests
+  and qualified trigger (slice 5), not yet hardened. The rest of ISA v1's soundness set (W, the
+  taint, candidate M, `tnow`) is in the model only until its slices land.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
   within the declared rise / fall time, and every level reaches VIL / VIH. A runt or a bounce outside
@@ -599,7 +601,7 @@ is where the AI's part is stated.
 | 3 December | timing fix: the fetch-address copies made real, a shorter pc loop, new timing-repair settings. Tiny Tapeout moved the hardening action to LibreLane 3.1.0.dev8 and a newer IHP PDK the same day. Run 47121094212 stopped in placement after 7 minutes (a pad cell in the core, row 35; fixed). Run 47125009922: +2.92 ns, 64.2%, precheck passes, but the gate-level test from X fails in the three tests that run the Player (row 34); the X-pessimism proved on the netlist and fixed in the RTL (commit 1600240) |
 | 4 December | run 47214949132 green throughout: +2.50 ns at the slow corner, 64.4%, 1 h 51 min, DRC / LVS / antenna clean, precheck, gate-level tests from all five starts (16 passed, 2 skipped each). The first green hardening of v1 RTL |
 | 5 December | slice 3 built: the snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, PC_FAULT (an out-of-range jump halts the engine with a sticky fault bit); 19 of 19 chip tests, lockstep at three sizes, formal passes. Hardening run 47568288745 (slices 1-3): +2.42 ns at the slow corner, 65.8% of the core, precheck passes, gate-level tests pending. The owner moved the RTL freeze to 24 December and made slice 10 (statistics for every bound, the scope-trigger pin) a must-have. A survey of other entries (section 13) |
-| 6 December | slices 4-5 in progress |
+| 6 December | slices 4-5 built: the guard band and flag JUDGE, `tsts` and flag A, the `trigq` trigger term; lockstep at three sizes, 19 of 19 chip tests, formal passes; a formal proof caught a bug in slice 5 before commit (row 36) |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).

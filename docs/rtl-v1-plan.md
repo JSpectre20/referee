@@ -1,12 +1,13 @@
 # RTL v1: slices from ISA v0.3 to ISA v1.0
 
 Written 2 December 2026. The spec is the tag `isa-v1.0` (`spike/ISA-V1-DIFF.md`, `spike/isa_v1.yaml`,
-`spike/model_v1.py`). Dates: first v1 hardening about 10 December, feature complete 18 December, RTL
-freeze 21 December (`docs/fallback.md`).
+`spike/model_v1.py`). Dates (moved 5 December): feature complete 21 December, release candidate 23 December, RTL
+freeze 24 December (`docs/fallback.md`). The first v1 hardening ran on 3-4 December (slices 1-2,
+run 47214949132, green), the second on 5 December (slices 1-3, run 47568288745).
 
 **The rule for every slice.** A slice is merged only when it leaves a working chip: Verilator
 `-Wall` clean, the chip tests (`test/`, `make`) and the engine lockstep (`pytest engine`) green, the
-formal jobs it touches passing, and `isagen --check` clean. So whatever is merged on 18 December is
+formal jobs it touches passing, and `isagen --check` clean. So whatever is merged on 21 December is
 a coherent chip, and its claims are exactly the merged slices (the fallback page's "adjusted feature
 by feature"). Every slice keeps the three hardening variants buildable by parameters alone: A
 (Referee 112 / Player 96 / min-max on), B (128 / 96 / on), C (112 / 80 / off).
@@ -33,18 +34,20 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 7 | **Per-channel short-level taint:** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
 | 8 | **Close-edge windows:** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
 | 9 | **`tnow`:** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
-| 10 | **CUT FIRST:** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
-| 11 | **SHOULD:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
+| 10 | **MUST (since 5 December):** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
+| 11 | **SHOULD, cut first:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
 
-Total about 16 days. Slices 1-5 (about 7.5 days) are in for the first hardening run on about 10
+Total about 16 days. Slices 1-5 (about 7.5 days) were planned for a first hardening run on about 10
 December: they carry the decode, the queue (the largest area item, about 14,000 um2) and the verdict
-path, which is what the area and timing estimate is least sure of. Slices 6-9 follow on 11-17
-December; 10 and 11 only if the must-haves are green with time left.
+path, which is what the area and timing estimate is least sure of. Slices 1-5 were built 2-6
+December; 6-10 follow, then 11 if the must-haves are green with time left. (Slice 10 became a
+must-have on 5 December, owner's decision.)
 
-**Cut order if time runs out** (each cut leaves the chip of the slices before it): first slice 10
-(16 counters for bounds 4..15, then the G pin), then slice 11 (C2 first, then A: without A the SPI
-referee's `cmp 1, o` becomes `cmp 1` on the single SR, an equivalent program). The must-haves 1-9
-are not cut; if one of them is not green on 18 December, the green build before it ships and its
+**Cut order if time runs out** (each cut leaves the chip of the slices before it): slice 11 only
+(A first, then C2: without A the SPI referee's `cmp 1, o` becomes `cmp 1` on the single SR, an
+equivalent program). Slice 10 was the first cut until 5 December, when the owner made it a
+must-have: its counters and its scope-trigger pin are what a bench demo shows. The must-haves 1-10
+are not cut; if one of them is not green on 21 December, the green build before it ships and its
 features are claimed as "modelled, not in silicon" (`docs/fallback.md`). Within the must-haves, W
 (8) is soundness and stays ahead of T (9), which adds coverage. Variant C's switch
 (`STATS_MINMAX = 0`, Player 80 words) is the area valve, independent of the cuts.
