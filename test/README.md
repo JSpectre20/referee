@@ -91,13 +91,17 @@ step; run 47214949132 passed from all five starts (write-up, bug ledger rows 31 
 | 44425384876 (19 Nov) | two engines, v0.3 | pass | pass | pass | pass | pass |
 | 47125009922 (3 Dec) | RTL v1, slices 1-2 | 3 failed (Player pc) | did not finish | pass | pass | pass |
 | 47214949132 (4 Dec) | RTL v1, slices 1-2 | pass | pass | pass | pass | pass |
-| 47568288745 (5 Dec) | RTL v1, slices 1-3 | pending | pending | pending | pending | pending |
+| 47568288745 (5 Dec) | RTL v1, slices 1-3 | pass | did not finish | pass | did not finish | pass |
 
 On RTL v1 each start runs all chip tests but two (16 of 18 before slice 3, 17 of 19 with it): one
 timing-only test, and one that reads RTL parameters a netlist no longer has.
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
-hours (in run 47125009922 the power-up-0 job did not finish). If later slices make the netlist
-slower to simulate, the tests must be split over more jobs.
+hours (in run 47125009922 the power-up-0 job did not finish; in run 47568288745 the power-up-0
+and random seed 1 jobs did not finish). "Did not finish" means stopped by that limit, not failed.
+Since 6 December each power-up start runs in two jobs: half a is a fixed list of tests and half b
+is every other test, computed by `test/gl_halves.py`, so a new test always runs and the split
+cannot leave one out. The X start keeps Tiny Tapeout's own `gl_test` action (one job; 3.4 hours
+so far).
 
 ### Waiver policy for gate-level X-pessimism
 
