@@ -1,11 +1,14 @@
 # ISA v1 spike: candidates sized by firmware, on the model only
 
-Status: **work in progress, not a spec** (19 Nov: the owner's decisions of 17 and 18 Nov, including
+Status: **closed with the ISA v1.0 tag (1 Dec); the spec is `ISA-V1-DIFF.md`, this file is the
+working record** (19 Nov: the owner's decisions of 17 and 18 Nov, including
 those of 18 Nov evening after the fifth independent review, are built; findings 12-17; 27 Nov: the
 seventh review's findings fixed and `tnow` prototyped, finding 18; the spec diff in `ISA-V1-DIFF.md`
-is the ISA v1.0 text). Nothing here
-is in the chip. The RTL, `isa.yaml`,
-`tools/` and every existing test are untouched (ISA v0.3); this folder holds copies:
+is the ISA v1.0 text, tagged `isa-v1.0` on 1 Dec after the tenth review). This folder is the spec
+and its model; RTL v1 is being built from it, slice by slice (`docs/rtl-v1-plan.md`). As of 6 Dec:
+slices 1-3 (memory sizes, image format 5, the v1 decode, the snapshot queue and poison) are in the RTL and `isa.yaml` carries the
+v1 encodings; the rest is in this model only. Decided on 2 Dec: Referee 112 words (128 as variant
+B), queue depth 2; C3, the CAN programs and the symmetric option dropped (B went on 18 Nov). This folder holds:
 
 | File | What |
 | --- | --- |
@@ -21,7 +24,7 @@ is in the chip. The RTL, `isa.yaml`,
 | `tests/test_ref_i2c_gate.py` | the three coverage measurements (owner, 18 Nov) on a fast and a slow declared bus |
 | `tests/test_ref_i2c_strict.py` | the strict soundness fuzz: every verdict's X and Y mapped back to the wave's edges (`python3 spike/tests/test_ref_i2c_strict.py 1200` for the big run) |
 | `tests/analog_i2c.py`, `tests/test_ref_i2c_analog.py` | the fifth review's analog checker (continuous time, RC / linear segments, Schmitt pads, `envelope_class`) and its findings as regressions (stopfall, runt, bounce, dissect, wtiming; envelope fuzz: `python3 spike/tests/analog_i2c.py N` for a big run) |
-| `ISA-V1-DIFF.md` | the spec diff the spike produces: the ISA v1.0 text (tag 21 Nov) |
+| `ISA-V1-DIFF.md` | the spec diff the spike produces: the ISA v1.0 text (tagged 1 Dec; planned for 21 Nov) |
 
 The output of the spike is the ISA v1 spec diff (for `docs/isa-timing.md` section 0b), the
 firmware, and the two tables at the end of this file.
@@ -297,7 +300,7 @@ are free. Operand space: 11 bits.
     - **Measured** (three measurements, depth 2): per rule, nothing is unjudged on either declared bus
       outside the truly ambiguous cases (the 300 ns band, the end edge's window, the stale first START;
       slow-bus tLOW 53.1% -> 0%); first gross START / STOP violation reported or truly ambiguous: fast
-      bus 96.3% (target 95%), slow bus 65.7% (missed: most of the slow misses are inside bound 12's own
+      bus 96.3% (target 95%; superseded: 94.4% at the tag, finding 17 and write-up ledger row 29), slow bus 65.7% (missed: most of the slow misses are inside bound 12's own
       guard band, the fifth review found: corrected in finding 17);
       poisoned JUDGEs after an ambiguity: 0 (was 3,007 / 7,588). The assembler lists the bounds that
       cannot be judged on a bus (slow bus: tSU;DAT). Strict fuzz (X / Y mapped to the wave's edges):
@@ -411,8 +414,8 @@ are free. Operand space: 11 bits.
 | UART RX, 8E1 (`uart_rx_8e1.s`) | - | 33 (42 before the A fix) | A (`push o`), C2, C1 (branch on Z) |
 | SPI controller, modes 0-3 (`spi_controller.s`) | 29 + 28 (one file per CPHA) | 26 (one file) | A |
 | SPI target, modes 0-3 (`spi_target.s`), up to 4.29 MHz SCK | - | 39 | A |
-| CAN 2.0A TX (`can_tx.s`) | - | 65 | A (`cmp o`, `push o`), C1 (U), C2, C3 |
-| CAN 2.0A RX (`can_rx.s`): **not a v1 program** (over the 96-word Player; the Referee has no CRC unit) | - | 125 (model, 128-word Player) | A (`push o`, `cmp o`), C1 (U, Z), C2, C3 |
+| CAN 2.0A TX (`can_tx.s`): **dropped 2 Dec** with C3 | - | 65 | A (`cmp o`, `push o`), C1 (U), C2, C3 |
+| CAN 2.0A RX (`can_rx.s`): **not a v1 program** (over the 96-word Player; the Referee has no CRC unit); dropped 2 Dec | - | 125 (model, 128-word Player) | A (`push o`, `cmp o`), C1 (U, Z), C2, C3 |
 | I2C Fast-mode referee, P only (`i2c_fm_referee_p.s`): eight of nine rules, every edge an event, three states in RC0 (comparison) | - (one rule: 10) | 56 of 128 | E1, E2, P |
 | I2C Fast-mode referee (`i2c_fm_referee.s`): **stateless**, eight of nine rules + "tHD;STA\|tHD;DAT", events = SCL edges, START, STOP; `.bus` / `.rx`; close-edge windows; the 300 ns window as our definition; M; per-channel taint | - | 96 of 128 (16 spare at 112; 102 before review 9 made `twin` / `tshort` image configuration) | C1, D, E1, E2, F, J, K, M, P, R, W |
 | SPI timing referee (`spi_referee.s`), modes 0 and 3: tSU, tCH, tCL, tCSS, tCSH, tCSD; tCSL max at a timeout (`tnow`) | - | 63 of 128 (50 without tCSL) | A (`cmp o`), E1, E2, K, M, P, T |
@@ -429,7 +432,7 @@ to engine on two models wired together.
 | B second loop counter | none since 18 Nov evening (CAN RX, P-only referee: one counter) | **dropped** |
 | C1 wider branch field | the 102-word I2C referee, the 65-word CAN TX on the 96-word Player; new conditions in five programs | stays |
 | C2 CRC / parity register | UART TX / RX 8E1, CAN TX (CAN RX: model only) | stays |
-| C3 bit stuffing | CAN TX (CAN RX: 125 words, not a v1 program) | **one v1 program since 18 Nov evening: the owner decides** |
+| C3 bit stuffing | CAN TX (CAN RX: 125 words, not a v1 program) | one v1 program since 18 Nov evening: **dropped (owner, 2 Dec)**, with the CAN programs and the symmetric option (+5.5-6.5% area) |
 | D guard band + `.bus` | I2C referee, UART timing referee | two programs: stays |
 | E1 / E2 | I2C, SPI, UART referees | stays |
 | J verdict as a branch condition | I2C referee, UART timing referee | two programs: stays |
@@ -438,4 +441,4 @@ to engine on two models wired together.
 | R the 300 ns window as our definition (`.rx`; an SDA fall in it: "tHD;STA\|tHD;DAT", a rise: CAN'T TELL) | I2C referee | the owner's decisions of 18 Nov (option A, revised in the evening): in |
 | M old timestamps, F per-channel taint | I2C, SPI, UART referees (M); I2C, UART (`tshort`) | the owner's decisions of 18 Nov evening: in (MUST) |
 | T `tnow` (an edge -> NOW interval at a timeout, one-sided) | SPI referee (tCSL max), UART referee (stuck line) | two programs: passes the change gate (27 Nov; the owner decides) |
-| P, Q (depth 2), F, G, stats, Referee 112 / 128 words, Player 96 | - | the owner's decisions of 13-18 Nov: in |
+| P, Q (depth 2), F, G, stats, Referee 112 / 128 words, Player 96 | - | the owner's decisions of 13-18 Nov: in. 2 Dec: Referee 112 (128 as hardening variant B). 5 Dec: G and the count-only stats are must-haves |

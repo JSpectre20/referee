@@ -1,12 +1,16 @@
-# Sample testbench for a Tiny Tapeout project
+# Tests
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+| What | Where | How to run (from `test/`) |
+| --- | --- | --- |
+| 19 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3): host commands, every protocol program, two engines, pin ownership, and two tests with an independent oracle that checks every verdict against the interval the test generated | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
+| The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle | `engine/` | `pytest engine` |
+| Tools: ISA generator, assembler, host tool, the ILA checker, and two netlist checks (`test_fanout.py`: each fetch-address copy drives its own bank; `test_pc_reset.py`: reset reaches every pc flip-flop on synthesized gates) | `tools/` | `pytest tools` |
+| Unit tests of the edge-timestamp unit, the UART and the earlier sequencer | `edge_ts/`, `uart/`, `seq/` | `pytest edge_ts uart seq` |
 
-## Setting up
-
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
+`pytest tools engine seq uart edge_ts -q` runs 79 tests with slice 3 (78 before it; 77 passed and
+1 skipped on 5 December 2026), in under a minute. The engine sizes are parameters: set `REFEREE_WORDS`, `PLAYER_WORDS` and
+`STATS_MINMAX` as environment variables to test another hardening variant. The proofs are in
+`../formal/`.
 
 ## How to run
 
@@ -29,7 +33,8 @@ make COCOTB_TEST_FILTER='rejects_bad_commands$$'
 suite. A test that passes only after another one has run is a bug in the test or in the
 chip: `rejects_bad_commands` passed in the suite for weeks while, run alone, a refused read
 returned an image word nothing had written (an X byte on the host TX; docs/isa-timing.md 0b,
-diff 23). Before a checkpoint, run all of them one at a time.
+diff 23). Before a checkpoint, run all of them one at a time. (CI runs the suite as a whole; the
+one-at-a-time runs are done by hand.)
 
 To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`
 (in CI the gl_test job copies it from the gds job's `tt_submission` artifact; never commit it).
@@ -72,6 +77,27 @@ in simulation, and 12 of 17 tests failed at gate level although the chip would h
 (the first failing test, `no_pin_driven_before_first_run`, passed on the same netlist with all
 flops starting at 0 and at 1). The 0 / 1 / random runs check the chip from defined power-up
 states; the X run stays the required gate.
+
+The policy below has been used twice, and both times the fix was in the RTL, not a waiver. The
+second case was hardening run 47125009922 (3 December): four bits of the Player's program counter
+stayed X through reset, so the three tests that run the Player failed from X, while the random
+starts passed. A SAT proof on that netlist showed the bits reach 0 after reset from any start
+state. The RTL then computed the next pc on a kept net, with reset and start applied as the last
+step; run 47214949132 passed from all five starts (write-up, bug ledger rows 31 and 34).
+
+| Run | Chip | X | 0 | 1 | rand, seed 1 | rand, seed 2026 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 44309280727 (18 Nov) | two engines, v0.3 | 12 of 17 failed (rows 30-31) | - | - | - | - |
+| 44425384876 (19 Nov) | two engines, v0.3 | pass | pass | pass | pass | pass |
+| 47125009922 (3 Dec) | RTL v1, slices 1-2 | 3 failed (Player pc) | did not finish | pass | pass | pass |
+| 47214949132 (4 Dec) | RTL v1, slices 1-2 | pass | pass | pass | pass | pass |
+| 47568288745 (5 Dec) | RTL v1, slices 1-3 | pending | pending | pending | pending | pending |
+
+On RTL v1 each start runs all chip tests but two (16 of 18 before slice 3, 17 of 19 with it): one
+timing-only test, and one that reads RTL parameters a netlist no longer has.
+The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
+hours (in run 47125009922 the power-up-0 job did not finish). If later slices make the netlist
+slower to simulate, the tests must be split over more jobs.
 
 ### Waiver policy for gate-level X-pessimism
 
