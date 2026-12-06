@@ -56,6 +56,12 @@
  *     samples and no sampled circuit can see that; this flag is the warning
  *     that the pin is toggling at that limit. (Within the 4-cycle-hold
  *     precondition it never sets.)
+ *   rise_seen[i] / fall_seen[i] (ISA v1 M, SEEN): an edge of that kind was
+ *     latched since the last cycle `clear[i]` was high (the Referee's RUN
+ *     check passing: start_core). An edge latched in that very cycle is seen
+ *     (the edge wins, as for `toggled`); 0 out of reset. A reporting JUDGE
+ *     never uses a timestamp that is not SEEN; an order test (flag JUDGE)
+ *     only as "at least 64 cycles before" (ISA-V1-DIFF 2.M, review 7 F2).
  */
 
 `default_nettype none
@@ -80,7 +86,9 @@ module edge_ts #(
     output reg  [     N-1:0] rise_stale,  // rise_ts[i] is not a usable reference (see below)
     output reg  [     N-1:0] fall_stale,
     output reg  [     N-1:0] missed,      // sticky: edges on pin i may have been missed
-    output reg  [     N-1:0] last_fall    // 1: the last edge latched on pin i was a fall
+    output reg  [     N-1:0] last_fall,   // 1: the last edge latched on pin i was a fall
+    output reg  [     N-1:0] rise_seen,   // ISA v1 M: a rise latched since the last `clear`
+    output reg  [     N-1:0] fall_seen
 `ifdef FORMAL
     // Internal state, visible only to the formal harness (inductive invariants).
     ,
@@ -170,6 +178,13 @@ module edge_ts #(
       end
     end
   endgenerate
+
+  // SEEN (ISA v1 M): one next-state expression, then reset as the last step.
+  // `clear` (the RUN check passing) keeps only this cycle's edge.
+  always @(posedge clk) begin
+    rise_seen <= {N{rst_n}} & ((clear & rise) | (~clear & (rise_seen | rise)));
+    fall_seen <= {N{rst_n}} & ((clear & fall) | (~clear & (fall_seen | fall)));
+  end
 
 endmodule
 

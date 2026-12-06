@@ -11,7 +11,13 @@ REL clears RESYNC's read mark, the released head stays readable, an epoch reuse 
 
 Slices 4-5 (D, J, E2, K): the flag JUDGE (C and A two instructions later, no push, no stats), TSTS's
 ambiguity (A), TRIGQ's level qualification, an edge one cycle after the trigger is in the snapshot
-(flagged through TSTS), RESYNC / DESYNC without a snapshot."""
+(flagged through TSTS), RESYNC / DESYNC without a snapshot.
+
+Slice 6 (M, review 7 F2, review 9 F2): an old edge SEEN since RUN gives the one-sided answer (and is a
+blank with M off), a pre-RUN edge orders but gives no interval, YOUNG needs the Q / 2 margin (negative
+control), a judge-channel mux change between RUNs never yields an answer about the other source (a
+reported JUDGE: flagged; an order test: only "at least 64 cycles"), the pre-RUN order test still answers
+small bounds, registers never loaded since RUN are flagged, and the mux-change order-test fuzz."""
 
 import subprocess
 import sys
@@ -31,6 +37,17 @@ SLICE5 = [
     "test_v1_core.py::test_trigq_triggers_only_while_the_qualifying_channel_is_at_its_level",
     "test_v1_core.py::test_an_edge_one_cycle_after_the_trigger_is_in_the_snapshot_not_lost",
     "test_v1_core.py::test_resync_without_a_snapshot_and_desync",
+]
+SLICE6 = [
+    "test_v1_core.py::test_m_an_old_edge_seen_since_run_gives_the_one_sided_answer",
+    "test_v1_core.py::test_m_an_edge_not_seen_since_run_orders_but_gives_no_interval",
+    "test_v1_core.py::test_m_negative_control_young_needs_the_margin",
+    "test_v1_core.py::test_f2_mux_change_between_runs_gives_no_violation_on_legal_traffic",
+    "test_v1_core.py::test_f2_order_test_after_a_mux_change_never_answers_from_another_source",
+    "test_v1_core.py::test_f2_pre_run_order_test_still_answers_small_bounds",
+    "test_review9.py::test_f2_a_register_never_loaded_since_run_is_flagged",
+    "test_review9.py::test_f2_negative_control_usable_reset_tags_give_verdicts",
+    "test_review9.py::test_t9_order_tests_across_mux_changes_fuzz",
 ]
 
 RUNNER = """
@@ -54,7 +71,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5], cwd=tests, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6], cwd=tests, capture_output=True, text=True,
                        timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert f"{6 + len(SLICE5)} passed" in r.stdout, r.stdout[-500:]  # (f7 runs at depths 1, 2, 4)
+    assert f"{6 + len(SLICE5) + len(SLICE6)} passed" in r.stdout, r.stdout[-500:]  # (f7 runs at depths 1, 2, 4)

@@ -18,6 +18,18 @@
 #   comb_onesided     negative control: the block sees only the near end n_lo (width 0).
 #                     EXPECTED TO FAIL (two-sided rounding is needed)
 #   comb_u1           negative control: u = 1. EXPECTED TO FAIL
+#                     (comb also proves ISA v1 M's one-sided rule, m_rule, with the lemma's one side)
+#   m4 / m8           ISA v1 M (m_formal.sv): with the judge-channel mux free while halted and a
+#                     RUN check, every PASS / VIOLATION of a reporting JUDGE (the SEEN rule, the
+#                     one-sided M answer) and of a flag JUDGE (the pre-RUN order test) is sound
+#                     against the CURRENT source; M2 (stale = at least Q old), M3 (r, YOUNG), M4
+#                     (old before young by more than M_SPAN - u); K = 4 / 8 (k-induction)
+#   m4c               the M answers are reachable (an M PASS, old X with a fresh but not young Y,
+#                     a pre-RUN order test both one-sided and exact, after a mux change)
+#   m_young           negative control: YOUNG = fresh (no Q / 2 margin). EXPECTED TO FAIL
+#                     (a 9-cycle RUN check, PRE 5: a shorter counterexample; the margin does not depend on it)
+#   m_mux             negative control: no SEEN rule (review 7 F2, m_mux.py). EXPECTED TO FAIL
+#   m_jexact          negative control: J takes a fresh pre-RUN end as exact. EXPECTED TO FAIL
 [tasks]
 bmc4
 glitch
@@ -31,6 +43,12 @@ comb
 comb_cover
 comb_onesided
 comb_u1
+m4
+m8
+m4c
+m_young
+m_mux
+m_jexact
 
 [options]
 multiclock on
@@ -62,6 +80,21 @@ comb_onesided: expect fail
 comb_u1: mode bmc
 comb_u1: depth 1
 comb_u1: expect fail
+m4: mode prove
+m4: depth 40
+m8: mode prove
+m8: depth 80
+m4c: mode cover
+m4c: depth 160
+m_young: mode bmc
+m_young: depth 160
+m_young: expect fail
+m_mux: mode bmc
+m_mux: depth 160
+m_mux: expect fail
+m_jexact: mode bmc
+m_jexact: depth 160
+m_jexact: expect fail
 
 [engines]
 glitch: smtbmc yices
@@ -76,6 +109,12 @@ comb: smtbmc bitwuzla
 comb_cover: smtbmc bitwuzla
 comb_onesided: smtbmc bitwuzla
 comb_u1: smtbmc bitwuzla
+m4: smtbmc yices
+m8: smtbmc yices
+m4c: smtbmc yices
+m_young: abc bmc3
+m_mux: smtbmc yices
+m_jexact: smtbmc yices
 
 [script]
 read_verilog -formal -DFORMAL edge_ts.v
@@ -112,6 +151,22 @@ cover4: prep -top verdict_formal
 u1:     prep -top verdict_formal
 sharp4: prep -top verdict_formal
 sharp8: prep -top verdict_formal
+m4:       read_verilog -formal -sv m_formal.sv
+m8:       read_verilog -formal -sv m_formal.sv
+m4c:      read_verilog -formal -sv m_formal.sv
+m_young:  read_verilog -formal -sv -DNO_INVARIANTS m_formal.sv
+m_mux:    read_verilog -formal -sv -DNO_INVARIANTS m_formal.sv
+m_jexact: read_verilog -formal -sv -DNO_INVARIANTS m_formal.sv
+m8:       chparam -set K_W 3 m_formal
+m_young:  chparam -set NC 1 -set CHK 9 -set PRE 5 m_formal
+m_mux:    chparam -set NC 2 m_formal
+m_jexact: chparam -set NC 3 m_formal
+m4:       prep -top m_formal
+m8:       prep -top m_formal
+m4c:      prep -top m_formal
+m_young:  prep -top m_formal
+m_mux:    prep -top m_formal
+m_jexact: prep -top m_formal
 
 [files]
 ../src/edge_ts.v
@@ -119,3 +174,4 @@ sharp8: prep -top verdict_formal
 ../src/verdict.v
 verdict_formal.sv
 verdict_comb.sv
+m_formal.sv

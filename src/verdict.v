@@ -36,6 +36,14 @@
  *
  * `m` is signed: two external edges a fraction of a cycle apart can be
  * measured in either order.
+ *
+ * ISA v1 M, `onesided` (model_v1.m_rule): m is not a measurement but a bound
+ * on one side, m > 0 "the interval is at least m" (an old end before a young
+ * one: +M_SPAN, or +PRE_SPAN for an order test with a pre-RUN end), m < 0 "at
+ * most m". Only the tests that bound proves are made: for m > 0 the interval
+ * above the far end (minimum PASS, maximum VIOLATION), for m < 0 below the near
+ * end (minimum VIOLATION, maximum PASS); everything else is INDETERMINATE.
+ * formal/verdict_comb.sv proves it sound with the lemma's one side only.
  */
 
 `default_nettype none
@@ -53,6 +61,7 @@ module verdict #(
     input  wire       [WD_W-1:0] width,    // n_hi = n_lo + width (same fixed point)
     input  wire                  is_max,   // 0: minimum bound, 1: maximum bound
     input  wire                  invalid,  // stale timestamp or `missed` pin: force INDETERMINATE
+    input  wire                  onesided, // ISA v1 M: m is a one-sided bound (m_rule)
     output wire                  pass,
     output wire                  violation  // neither: INDETERMINATE
 );
@@ -72,10 +81,13 @@ module verdict #(
   wire signed [W-1:0] lo = mk - u;  // the true interval is above this
   wire signed [W-1:0] hi = mk + u;  // ... and below this
 
-  wire min_pass = (lo >= nh);
-  wire min_viol = (SHARP != 0) ? (hi <= n) : (hi < n);
-  wire max_pass = (hi <= n);
-  wire max_viol = (SHARP != 0) ? (lo >= nh) : (lo > nh);
+  // one-sided (ISA v1 M): m > 0 only says the interval is above lo, m < 0 below hi
+  wire up_ok = !onesided || !m[M_W-1];  // the "above the far end" tests
+  wire dn_ok = !onesided || m[M_W-1];  // the "below the near end" tests
+  wire min_pass = up_ok && (lo >= nh);
+  wire min_viol = dn_ok && ((SHARP != 0) ? (hi <= n) : (hi < n));
+  wire max_pass = dn_ok && (hi <= n);
+  wire max_viol = up_ok && ((SHARP != 0) ? (lo >= nh) : (lo > nh));
 
   assign pass      = !invalid && (is_max ? max_pass : min_pass);
   assign violation = !invalid && (is_max ? max_viol : min_viol);

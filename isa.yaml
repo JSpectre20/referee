@@ -7,7 +7,8 @@
 # slice 1 (sizes, image format 5), slice 2 (C1: 7-bit `a`, 4-bit `c`; E1: `trig <mask>, rise | fall |
 # any`), slice 3 (Q: snapshot queue depth 2; P: poison, RESYNC, DESYNC, header bit 10; tags F = 1 at
 # RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT), slice 4 (D: bounds {signed n_lo, width};
-# J: `judge b, flag` and flag A), slice 5 (E2: TSTS; K: TRIGQ). Until their slice, an instruction or
+# J: `judge b, flag` and flag A), slice 5 (E2: TSTS; K: TRIGQ), slice 6 (M: SEEN per timestamp register,
+# OLD-OK / YOUNG tags, the one-sided M answer, the SEEN rule). Until their slice, an instruction or
 # operand of a later item behaves as on the v0.3 machine:
 #   - opcodes CRCP, BSC (and reserved 0x1A, 0x1B) execute as NOP;
 #   - branch conditions Z, U, W (codes 8..11, 14, 15) read their flag as 0 (so !Z, !U, !W are taken);

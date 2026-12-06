@@ -189,7 +189,7 @@ module verdict_formal #(
   wire [1:0] epoch, f_cap_stage, f_tm_r, f_tm_f, inv_e, f_n;
   wire [2*TS_W-1:0] q_rts, q_fts;
   wire [1:0] q_rstale, q_fstale, q_missed, q_last, q_ord_r, q_ord_f;
-  wire [2*2*TS_W+11*2-1:0] f_q1;
+  wire [2*2*TS_W+13*2-1:0] f_q1;
   snapshot #(
       .N(2), .TS_W(TS_W)
   ) snap (
@@ -198,10 +198,11 @@ module verdict_formal #(
       .rd(rd), .resync(resync), .desync(desync),
       .et_rise(rise), .et_fall(fall), .et_rise_ts(rise_ts), .et_fall_ts(fall_ts),
       .et_rise_stale(rise_stale), .et_fall_stale(fall_stale), .et_missed(missed), .et_last_fall(2'b00), .et_level3(f_s3),
+      .et_rise_seen(2'b00), .et_fall_seen(2'b00),
       .S(S), .valid(s_valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
       .sn_rts(q_rts), .sn_fts(q_fts), .sn_rstale(q_rstale), .sn_fstale(q_fstale),
       .sn_missed(q_missed), .sn_last(q_last), .sn_ord_r(q_ord_r), .sn_ord_f(q_ord_f),
-      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(),
+      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(),
       .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f), .f_n(f_n), .f_cap_ok(f_cap_ok),
       .f_to_q1(f_to_q1), .f_q1(f_q1)
   );
@@ -210,9 +211,9 @@ module verdict_formal #(
   // the entry captured last cycle (sn_*: the names the lemma below has always used)
   wire [2*TS_W-1:0] sn_rts, sn_fts;
   wire [1:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
-  wire [9:0] sn_e2;  // (the E2 fields: not used here)
+  wire [13:0] sn_e2;  // (the E2 and M fields: not used here)
   assign {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f, sn_e2} =
-      q1_q ? f_q1 : {q_rts, q_fts, q_rstale, q_fstale, q_missed, q_last, q_ord_r, q_ord_f, 10'd0};
+      q1_q ? f_q1 : {q_rts, q_fts, q_rstale, q_fstale, q_missed, q_last, q_ord_r, q_ord_f, 14'd0};
   wire [TS_W-1:0] sx = sn_rts[0+:TS_W], sy = sn_rts[TS_W+:TS_W];
   wire signed [TS_W-1:0] m_cross = sy - sx;  // judge: m = Y - X
 
@@ -229,12 +230,12 @@ module verdict_formal #(
   verdict #(
       .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W + 1), .WD_W(1), .U_FX(U_CYC * K), .SHARP(SHARP)
   ) v_pulse (  // (n_lo signed since ISA v1 D: the harness's bounds are >= 0; width 0: exact)
-      .m(m_pulse), .n_lo({1'b0, n_pulse}), .width(1'b0), .is_max(max_pulse), .invalid(inv_p), .pass(pass_p), .violation(viol_p)
+      .m(m_pulse), .n_lo({1'b0, n_pulse}), .width(1'b0), .is_max(max_pulse), .invalid(inv_p), .onesided(1'b0), .pass(pass_p), .violation(viol_p)
   );
   verdict #(
       .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W + 1), .WD_W(1), .U_FX(U_CYC * K), .SHARP(SHARP)
   ) v_cross (
-      .m(m_cross), .n_lo({1'b0, n_cross}), .width(1'b0), .is_max(max_cross), .invalid(inv_x), .pass(pass_x), .violation(viol_x)
+      .m(m_cross), .n_lo({1'b0, n_cross}), .width(1'b0), .is_max(max_cross), .invalid(inv_x), .onesided(1'b0), .pass(pass_x), .violation(viol_x)
   );
 
   wire judge_p = rst_n && fall[0] && !pend_r0;

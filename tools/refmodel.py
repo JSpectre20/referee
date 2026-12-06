@@ -47,8 +47,8 @@ UO_PINS = model_v1.UO_PINS
 E = T.ENUMS
 OPC = {k: v["opcode"] for k, v in T.INSTR.items()}
 
-# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1), 3 (QP), 4 (D, J) and
-# 5 (E2, K) are in.
+# switch -> the RTL v1 slice that builds it (docs/rtl-v1-plan.md). Slices 2 (C1, E1), 3 (QP), 4 (D, J),
+# 5 (E2, K) and 6 (M) are in.
 SLICES = {
     "QP": 3,     # snapshot queue (depth 2), poison / RESYNC / DESYNC, header bit 10 = poisoned, LOST
                  # redefined, tag reset F = 1 (review 9 F2), epoch-reuse invalidation (F7)
@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 5  # the last RTL v1 slice built
+BUILT = 6  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -97,10 +97,12 @@ class V1Engine(model_v1.Model):
         self.idx, self.referee, self.sw = idx, referee, dict(sw)
         self.minmax = True
         # the tag model's own class switches, per instance (set before __init__ resets the core)
-        self.TAG_RESET_F = 1 if sw["QP"] else 0
-        self.EPOCH_INVALIDATE = sw["QP"]
-        self.MODEL_M = self.SEEN_RULE = sw["M"]
-        self.TAINT = sw["F"]
+        if not sw["QP"]:  # (when on, the tag model's class attributes stay in force: its negative controls)
+            self.TAG_RESET_F, self.EPOCH_INVALIDATE = 0, False
+        if not sw["M"]:  # (when on, the tag model's class attributes stay in force: its negative controls)
+            self.MODEL_M = self.SEEN_RULE = False
+        if not sw["F"]:
+            self.TAINT = False
         self.SR = 0
         super().__init__(words=words, depth=2 if sw["QP"] else 1, bitstream=bool(sw["C2"] and not referee))
 
@@ -278,6 +280,14 @@ class V1Engine(model_v1.Model):
             o["poison"] = self.poison
             for r in ("X", "Y"):
                 o["F" + r], o["O" + r], o["E" + r] = self.tag[r][:3]
+        if self.sw["M"]:  # the M tags as the RTL keeps them: OLD-OK, YOUNG (F = 0), SEEN, from a valid snapshot
+            for r in ("X", "Y"):
+                t = self.tag[r]
+                mt = t[4]
+                o["V" + r] = int(mt is not None)
+                o["K" + r] = int(mt is not None and bool(mt["stale"]) and not mt["bad"])
+                o["G" + r] = int(mt is not None and bool(mt["young"]) and not t[0])
+                o["N" + r] = int(mt is not None and bool(mt["seen"]))
         if self.sw["A"]:
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:

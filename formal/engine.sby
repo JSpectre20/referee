@@ -14,7 +14,9 @@
 #                PC_FAULT (1b), P-E1 (a usable tag's epoch names one capture),
 #                LOST, HALT releases open-drain pins; two engines: one owner per pin,
 #                a pin follows only its owner, per-engine "ran", only the Referee's
-#                RUN clears edge_ts missed; the Player: no referee hardware, WAITS
+#                RUN clears edge_ts missed; ISA v1 M: SEEN (M1), the M tags TSGET
+#                loads (M3), the M answer and the SEEN rule at JUDGE issue (M5 / M6,
+#                one cycle); the Player: no referee hardware, WAITS
 #                only times out, TSGET writes 0 (k-induction, unbounded)
 #   cover        the interesting cases of those are reachable. Starts in the
 #                post-RUN state (ENGINE_FORMAL_START_RUNNING) instead of a 106-cycle

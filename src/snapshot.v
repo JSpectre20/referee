@@ -76,6 +76,14 @@
  * edges that trigger in this cycle (TRIG's term, and TRIGQ's while qualified);
  * arm_mr / arm_mf the armed edges.
  *
+ * ISA v1 M (RTL v1 slice 6): each entry also keeps edge_ts's SEEN bits (an edge
+ * of that kind latched since the RUN check passed), copied with the rest of
+ * the entry. sn_r is the head's trigger report cycle r, read from the entry
+ * itself: every trigger edge of the entry was latched in r and is still its
+ * register's value at the end of r + 1 (a second edge of one kind on one
+ * channel needs the other kind in between), so the OR of the trigger edges'
+ * timestamps is r (YOUNG at TSGET: (r + 1 - value) mod 2^16 < Q / 2).
+ *
  * `clear` (a RUN starting) empties everything: no valid snapshot, epoch 0,
  * no pending capture, poisoned, and the 2- and 3-cycle report history.
  */
@@ -109,6 +117,8 @@ module snapshot #(
     input  wire [     N-1:0] et_missed,
     input  wire [     N-1:0] et_last_fall,
     input  wire [     N-1:0] et_level3,  // each channel's level as latched (edge_ts's s3)
+    input  wire [     N-1:0] et_rise_seen,  // M: SEEN since the RUN check passed
+    input  wire [     N-1:0] et_fall_seen,
 
     output wire              S,          // the queue holds a snapshot
     output reg               valid,      // a snapshot was taken since the RUN started
@@ -130,7 +140,10 @@ module snapshot #(
     output wire [     N-1:0] sn_tm_r,    // E2: the trigger edges (reported in r)
     output wire [     N-1:0] sn_tm_f,
     output wire [     N-1:0] sn_am_r,    // E2: the edges the trigger was armed for in r
-    output wire [     N-1:0] sn_am_f
+    output wire [     N-1:0] sn_am_f,
+    output wire [     N-1:0] sn_rseen,   // M: SEEN, copied with the entry
+    output wire [     N-1:0] sn_fseen,
+    output wire [  TS_W-1:0] sn_r        // M: the head's trigger report cycle (its trigger edges' timestamp)
 `ifdef FORMAL
     ,
     output wire [       1:0] f_cap_stage,
@@ -139,11 +152,11 @@ module snapshot #(
     output wire [       1:0] f_n,        // entries queued
     output wire              f_cap_ok,   // a capture takes a slot this cycle ...
     output wire              f_to_q1,    // ... the second one (else the head)
-    output wire [2*N*TS_W+11*N-1:0] f_q1  // the second entry, laid out as the head
+    output wire [2*N*TS_W+13*N-1:0] f_q1  // the second entry, laid out as the head
 `endif
 );
 
-  localparam integer EW = 2 * N * TS_W + 11 * N;  // one entry
+  localparam integer EW = 2 * N * TS_W + 13 * N;  // one entry
 
   reg [1:0] cap_stage;  // 0 idle; 1 in r+1; 2 in r+2 (capture)
   reg [N-1:0] tm_r, tm_f;  // the trigger edges reported in r (every triggering edge reported in r)
@@ -158,7 +171,16 @@ module snapshot #(
   reg rd_mark;  // RESYNC's read mark
 
   assign {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f,
-          sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = hd;
+          sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f, sn_rseen, sn_fseen} = hd;
+  // r: the OR of the head's trigger edges' timestamps (all equal r; see above)
+  reg [TS_W-1:0] r_or;
+  integer ri;
+  always @(*) begin
+    r_or = {TS_W{1'b0}};
+    for (ri = 0; ri < N; ri = ri + 1)
+      r_or = r_or | (sn_rts[ri*TS_W+:TS_W] & {TS_W{sn_tm_r[ri]}}) | (sn_fts[ri*TS_W+:TS_W] & {TS_W{sn_tm_f[ri]}});
+  end
+  assign sn_r = r_or;
 
   wire [N-1:0] hit_r = et_rise & trig_mr;  // armed edges reported this cycle
   wire [N-1:0] hit_f = et_fall & trig_mf;
@@ -188,7 +210,7 @@ module snapshot #(
   // the entry a capture writes: edge_ts as latched at the end of r + 1, ORD from the history
   wire [EW-1:0] ent = {et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale, et_missed, et_last_fall,
                        h1_r | (h2_r & ~tm_r) | h3_r, h1_f | (h2_f & ~tm_f) | h3_f,
-                       et_level3, tm_r, tm_f, am_r, am_f};
+                       et_level3, tm_r, tm_f, am_r, am_f, et_rise_seen, et_fall_seen};
 
   // next state (reset and RUN are applied after this, below)
   wire [EW-1:0] hd_d = cap_hd ? ent : shift ? q1 : hd;
@@ -249,9 +271,11 @@ module snapshot #(
   // edge ending cycle c = the contents of its registers during cycle c + 1.
   // So during cycle c + 2, f_end_* holds the state as of the end of cycle c.
   reg [N*TS_W-1:0] f_end_rts, f_end_fts;
-  reg [N-1:0] f_end_rstale, f_end_fstale, f_end_missed, f_end_last, f_end_level;
+  reg [N-1:0] f_end_rstale, f_end_fstale, f_end_missed, f_end_last, f_end_level, f_end_rseen, f_end_fseen;
   always @(posedge clk) begin
     f_end_level <= et_level3;
+    f_end_rseen <= et_rise_seen;
+    f_end_fseen <= et_fall_seen;
     f_end_rts <= et_rise_ts;
     f_end_fts <= et_fall_ts;
     f_end_rstale <= et_rise_stale;
@@ -271,8 +295,9 @@ module snapshot #(
   wire [EW-1:0] f_ent = f_q1_1 ? q1 : hd;
   wire [N*TS_W-1:0] fe_rts, fe_fts;
   wire [N-1:0] fe_rstale, fe_fstale, fe_missed, fe_last, fe_ord_r, fe_ord_f, fe_level, fe_tm_r, fe_tm_f, fe_am_r, fe_am_f;
+  wire [N-1:0] fe_rseen, fe_fseen;
   assign {fe_rts, fe_fts, fe_rstale, fe_fstale, fe_missed, fe_last, fe_ord_r, fe_ord_f,
-          fe_level, fe_tm_r, fe_tm_f, fe_am_r, fe_am_f} = f_ent;
+          fe_level, fe_tm_r, fe_tm_f, fe_am_r, fe_am_f, fe_rseen, fe_fseen} = f_ent;
 
   // Ghosts for poison (P), written from the spec, not from the RTL's registers:
   //   fg_lost  a capture was lost since the last capture that got a slot
@@ -309,6 +334,8 @@ module snapshot #(
         assert (fe_level == f_end_level);
         assert (fe_tm_r == $past(et_rise & trig_mr, 3) && fe_tm_f == $past(et_fall & trig_mf, 3));
         assert (fe_am_r == $past(arm_mr, 3) && fe_am_f == $past(arm_mf, 3));
+        // -- (M) the SEEN bits as of the end of r + 1 are copied with the entry
+        assert (fe_rseen == f_end_rseen && fe_fseen == f_end_fseen);
         assert (S && valid && ctr == $past(ctr) + 2'd1);
         // its epoch: the head's if it went to the head, else the head's + 1
         assert (f_q1_1 ? (n == 2'd2 && epoch + 2'd1 == ctr) : (n == 2'd1 && epoch == ctr));

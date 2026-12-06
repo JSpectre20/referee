@@ -98,6 +98,8 @@ module engine #(
     input  wire [ 3:0] et_missed,
     input  wire [ 3:0] et_last_fall,
     input  wire [ 3:0] et_level3,     // the judge channels' levels as latched (edge_ts s3: TSTS level)
+    input  wire [ 3:0] et_rise_seen,  // ISA v1 M: SEEN since the Referee's RUN check passed
+    input  wire [ 3:0] et_fall_seen,
     output wire        et_clear_missed,  // pulse when a RUN starts (Referee only; 0 in the Player)
     output wire        run_start,        // pulse when a RUN starts (either engine)
 
@@ -462,6 +464,12 @@ module engine #(
   reg wd_stall;
   reg FX, OX, FY, OY;
   reg [1:0] EX, EY;
+  // ISA v1 M tags of X / Y, loaded by TSGET (own block below): KX OLD-OK (stale,
+  // not missed, valid snapshot), GX YOUNG (F = 0 and younger than M_SPAN = Q / 2
+  // at the capture), NX SEEN (copied from the snapshot), VX the tags came from a
+  // valid snapshot (the model's "M tags present": reset, RUN and a TSGET with no
+  // valid snapshot clear it; the SEEN rule applies only when both are set).
+  reg KX, GX, NX, VX, KY, GY, NY, VY;
   reg [3:0] trig_m;  // TRIG's channel mask (ISA v1 E1); 0 = no trigger
   reg [1:0] trig_k;  // TRIG's edge kind: 0 rise, 1 fall, 3 any (2 arms nothing)
   reg [7:0] lost_r;
@@ -474,6 +482,8 @@ module engine #(
   wire [63:0] sn_rts, sn_fts;
   wire [3:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
   wire [3:0] sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f;  // ISA v1 E2 (TSTS)
+  wire [3:0] sn_rseen, sn_fseen;  // ISA v1 M: SEEN, copied with the entry
+  wire [15:0] sn_r;  // ISA v1 M: the head's trigger report cycle
 
   // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0).
   // Bit 8, PC_FAULT, reaches the host through 'Q' e 2 (the 'Q' e 0 byte is full).
@@ -574,6 +584,14 @@ module engine #(
   wire [15:0] ts_val = ts_edge ? sn_fts[f_ch*16+:16] : sn_rts[f_ch*16+:16];
   wire        ts_f = (ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch]) | sn_missed[f_ch] | ~valid;
   wire        ts_o = ts_edge ? sn_ord_f[f_ch] : sn_ord_r[f_ch];
+  // ISA v1 M tags (2.M): OLD-OK = stale, not missed, valid snapshot; YOUNG =
+  // fresh, F = 0 and (r + 1 - value) mod 2^16 < M_SPAN = 8,192 (r = the
+  // snapshot's trigger report cycle); SEEN copied; VALID = a valid snapshot.
+  wire        ts_stale = ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch];
+  wire        ts_k = ts_stale && !sn_missed[f_ch] && valid;
+  wire [15:0] ts_age = sn_r + 16'd1 - ts_val;
+  wire        ts_g = !ts_f && (ts_age[15:13] == 3'd0);
+  wire        ts_n = ts_edge ? sn_fseen[f_ch] : sn_rseen[f_ch];
 
   // TSTS (ISA v1 E2): test the head snapshot (the released head after a REL
   // that emptied the queue). level: C <- ch's level after every edge it holds,
@@ -614,6 +632,34 @@ module engine #(
   reg  [ 3:0] j_b;
   reg  [ 1:0] j_push;
   reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison;
+  reg         j_one;  // ISA v1 M: m is a one-sided bound (+-M_SPAN, +-PRE_SPAN): m_rule
+
+  // ISA v1 M, at JUDGE issue (from the tags; `j_*` latch it). One end old, the
+  // other young (model_v1._m_side): same capture, neither ORD, both tags from a
+  // valid snapshot; old = OLD-OK and SEEN (m = +-M_SPAN = 8,192), or, for a
+  // flag JUDGE only, OLD-OK and not SEEN (pre-RUN: +-PRE_SPAN = 64); young =
+  // YOUNG and SEEN. FX / FY are 0 for such a verdict, which is one-sided.
+  // Otherwise the SEEN rule (review 7 F2), when both tags came from a valid
+  // snapshot: a reporting JUDGE flags every end not SEEN; a flag JUDGE with
+  // exactly one end not SEEN, both fresh (F = 0), neither ORD and one capture
+  // keeps m exact if |m| < 64 and else answers m_rule(+-64) (2.M (O2));
+  // otherwise it flags the not-SEEN ends too.
+  wire        jm_flag = (f_push == PUSH_FLAG);
+  wire        jm_pre = VX && VY && !OX && !OY && (EX == EY);
+  wire        jm_old_x = KX && (NX || jm_flag), jm_old_y = KY && (NY || jm_flag);
+  wire        jm_pos = jm_pre && jm_old_x && GY && NY;  // X old, Y young: Y - X >= span
+  wire        jm_neg = jm_pre && !jm_pos && jm_old_y && GX && NX;  // the mirror
+  wire        jm_side = jm_pos || jm_neg;
+  wire [15:0] jm_d = Y - X;
+  wire        jm_big = ($signed(jm_d) >= 16'sd64) || ($signed(jm_d) <= -16'sd64);  // |m| >= PRE_SPAN
+  wire        jm_rule = !jm_side && VX && VY;  // the SEEN rule applies
+  wire        jm_j1 = jm_flag && (NX ^ NY) && !FX && !FY && !OX && !OY && (EX == EY);  // J, one end pre-RUN
+  wire        jm_pre64 = jm_rule && jm_j1 && jm_big;
+  wire        jm_fx = !jm_side && (FX || (jm_rule && !jm_j1 && !NX));
+  wire        jm_fy = !jm_side && (FY || (jm_rule && !jm_j1 && !NY));
+  wire [15:0] jm_span_x = NX ? 16'd8192 : 16'd64, jm_span_y = NY ? 16'd8192 : 16'd64;
+  wire [15:0] jm_m = jm_pos ? jm_span_x : jm_neg ? (16'd0 - jm_span_y) :
+                     jm_pre64 ? (jm_d[15] ? 16'hFFC0 : 16'd64) : jm_d;
 
   // JUDGE, cycle 2
   wire [15:0] m = j_m;
@@ -628,14 +674,14 @@ module engine #(
           .M_W(16), .FRAC_W(4), .N_W(20), .WD_W(10), .U_FX(2 << 4), .SHARP(1)
       ) u_verdict (
           .m(m), .n_lo({j_bhi, j_blo[14:11]}), .width(j_blo[9:0]), .is_max(j_blo[10]),
-          .invalid(j_invalid), .pass(v_pass), .violation(v_viol)
+          .invalid(j_invalid), .onesided(j_one), .pass(v_pass), .violation(v_viol)
       );
     end else begin : g_no_verdict
       // Player: no verdict block. JUDGE never starts a cycle 2 here (is_judge
       // is 0), so nothing reads these.
       assign v_pass = 1'b0;
       assign v_viol = 1'b0;
-      wire _unused_j = &{1'b0, j_bhi, j_blo};
+      wire _unused_j = &{1'b0, j_bhi, j_blo, j_one};
     end
   endgenerate
   wire [ 1:0] vcode = v_pass ? 2'd1 : v_viol ? 2'd2 : 2'd0;
@@ -824,6 +870,17 @@ module engine #(
   wire A_d = j_flag_wr ? (!v_pass && !v_viol) : tsts_now ? tsts_a : A;
   always @(posedge clk) A <= rst_n && !start && A_d;
 
+  // The M tags of X and Y (ISA v1 M): TSGET loads them; a capture that takes
+  // the tag's epoch (review 9 F7) clears OLD-OK and YOUNG with F (a TSGET of
+  // that register in the same cycle wins, as for F). One next-state
+  // expression each, then reset and RUN as the last step (as the pc).
+  wire       tg_x = tsget_now && !f_r, tg_y = tsget_now && f_r;
+  wire       inv_x = inv_v && (EX == inv_e), inv_y = inv_v && (EY == inv_e);
+  wire [3:0] mx_d = tg_x ? {ts_k, ts_g, ts_n, valid} : {KX && !inv_x, GX && !inv_x, NX, VX};
+  wire [3:0] my_d = tg_y ? {ts_k, ts_g, ts_n, valid} : {KY && !inv_y, GY && !inv_y, NY, VY};
+  // (The Player never has a valid snapshot: its M tags stay 0, so they are tied off.)
+  always @(posedge clk) {KX, GX, NX, VX, KY, GY, NY, VY} <= {8{rst_n && !start && (REFEREE != 0)}} & {mx_d, my_d};
+
   // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
   (* keep *) always @(posedge clk) pc <= pc_d;
 
@@ -841,11 +898,12 @@ module engine #(
           .rd(rd_now), .resync(resync_now), .desync(desync_now),
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-          .et_last_fall(et_last_fall), .et_level3(et_level3),
+          .et_last_fall(et_last_fall), .et_level3(et_level3), .et_rise_seen(et_rise_seen), .et_fall_seen(et_fall_seen),
           .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
           .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
-          .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f)
+          .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f),
+          .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r)
 `ifdef FORMAL
           , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
@@ -867,13 +925,14 @@ module engine #(
       assign sn_fts = 64'd0;
       assign {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = 24'd0;
       assign {sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = 20'd0;
+      assign {sn_rseen, sn_fseen, sn_r} = 24'd0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
-                          et_missed, et_last_fall, et_level3, trig_mr, trig_mf, hit_mr, hit_mf, tq_mr, tq_mf,
+                          et_missed, et_last_fall, et_level3, et_rise_seen, et_fall_seen, trig_mr, trig_mf, hit_mr, hit_mf, tq_mr, tq_mf,
                           rel_now, rd_now, resync_now, desync_now};
     end
   endgenerate
@@ -923,6 +982,7 @@ module engine #(
       j_b <= 4'd0;
       j_push <= 2'd0;
       {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison} <= 8'd0;
+      j_one <= 1'b0;
       st_seen <= 4'd0;
       for (i = 0; i < 4; i = i + 1) begin
         st_pass[i] <= 16'd0;
@@ -1032,17 +1092,18 @@ module engine #(
       // ---- JUDGE cycle 1: latch its inputs ---------------------------------------
       j_v <= is_judge;
       if (is_judge) begin
-        j_m <= Y - X;
+        j_m <= jm_m;  // Y - X, or a one-sided span (ISA v1 M)
         j_bhi <= b_hi;
         j_blo <= {b_lo[15:12], b_lo[10:0]};
         j_b <= f_b;
         j_push <= f_push;
         j_raw <= f_raw;
-        j_fx <= FX;
-        j_fy <= FY;
+        j_fx <= jm_fx;
+        j_fy <= jm_fy;
         j_tagbad <= (EX != EY);
         j_ord <= OX | OY;
-        j_inv_tags <= FX | FY | OX | OY | (EX != EY);  // (+ the poison, ISA v1 P, unless a flag JUDGE: j_invalid)
+        j_inv_tags <= jm_fx | jm_fy | OX | OY | (EX != EY);  // (+ the poison, ISA v1 P, unless a flag JUDGE: j_invalid)
+        j_one <= jm_side || jm_pre64;
         j_ni <= ni;
         j_poison <= poison;
       end
@@ -1055,7 +1116,7 @@ module engine #(
         if (v_pass) st_pass[j_b[1:0]] <= (&st_pass[j_b[1:0]]) ? st_pass[j_b[1:0]] : st_pass[j_b[1:0]] + 16'd1;
         else if (v_viol) st_viol[j_b[1:0]] <= (&st_viol[j_b[1:0]]) ? st_viol[j_b[1:0]] : st_viol[j_b[1:0]] + 16'd1;
         else st_indet[j_b[1:0]] <= (&st_indet[j_b[1:0]]) ? st_indet[j_b[1:0]] : st_indet[j_b[1:0]] + 16'd1;
-        if (STATS_MINMAX != 0 && !j_invalid) begin
+        if (STATS_MINMAX != 0 && !j_invalid && !j_one) begin  // (ISA v1 M: a one-sided m is no measurement)
           if (!st_seen[j_b[1:0]] || $signed(m) < $signed(st_min[j_b[1:0]])) st_min[j_b[1:0]] <= m;
           if (!st_seen[j_b[1:0]] || $signed(m) > $signed(st_max[j_b[1:0]])) st_max[j_b[1:0]] <= m;
           st_seen[j_b[1:0]] <= 1'b1;
@@ -1137,7 +1198,7 @@ module engine #(
   end
 
   // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], ts_age[12:0], pc_copies, ra_copies, f_a8[7],
                    rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
@@ -1341,9 +1402,13 @@ module engine #(
       //       issue cycle; nothing else starts a cycle 2
       assert (j_v == $past(is_judge));
       if ($past(is_judge)) begin
-        assert (j_m == $past(Y - X));
-        assert (j_inv_tags == $past(FX | FY | OX | OY | (EX != EY)));
-        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY) | (poison && f_push != PUSH_FLAG)));
+        // (ISA v1 M: unless the M rule makes m one-sided and sets FX / FY by
+        // the SEEN rule; that rule needs both tags from a valid snapshot)
+        if (!$past(jm_side || jm_pre64)) assert (j_m == $past(Y - X) && !j_one);
+        if (!$past(VX && VY)) assert (j_fx == $past(FX) && j_fy == $past(FY));
+        assert (j_fx == $past(jm_fx) && j_fy == $past(jm_fy));
+        assert (j_inv_tags == $past(jm_fx | jm_fy | OX | OY | (EX != EY)));
+        assert (j_invalid == $past(jm_fx | jm_fy | OX | OY | (EX != EY) | (poison && f_push != PUSH_FLAG)));
         assert (j_poison == $past(poison) && vhdr[10] == j_poison);
         assert (j_b == $past(f_b) && j_raw == $past(f_raw) && j_push == $past(f_push));
         assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:12]), $past(b_lo[10:0])});
@@ -1376,6 +1441,53 @@ module engine #(
         if (!FX) assert (EX == f_ix[1:0] && f_cnt - f_ix < 8'd4);
         if (!FY) assert (EY == f_iy[1:0] && f_cnt - f_iy < 8'd4);
         if (!FX && !FY && EX == EY) assert (f_ix == f_iy);
+        // ISA v1 M: OLD-OK and YOUNG are invalidated with F, so an M tag also
+        // names one capture (the M rule's "same snapshot", 2.M (O1))
+        if (KX || GX) assert (EX == f_ix[1:0] && f_cnt - f_ix < 8'd4);
+        if (KY || GY) assert (EY == f_iy[1:0] && f_cnt - f_iy < 8'd4);
+        if ((!FX || KX) && (!FY || KY) && EX == EY) assert (f_ix == f_iy);
+      end
+
+      // -- ISA v1 M3: the M tags TSGET loads, written from the spec: OLD-OK =
+      //    stale, not missed, a valid snapshot; YOUNG = F = 0 and
+      //    (r + 1 - value) mod 2^16 < Q / 2 = 8,192, r = the snapshot's trigger
+      //    report cycle; SEEN as the snapshot holds it; VALID = a valid snapshot.
+      //    A capture of the tag's epoch clears OLD-OK and YOUNG (with F).
+      if ($past(tg_x) && !$past(start))
+        assert (KX == $past(ts_stale && !sn_missed[f_ch] && valid) && NX == $past(ts_n) && VX == $past(valid) &&
+                GX == $past(!ts_f && ((sn_r + 16'd1 - ts_val) < 16'd8192)));
+      if ($past(tg_y) && !$past(start))
+        assert (KY == $past(ts_stale && !sn_missed[f_ch] && valid) && NY == $past(ts_n) && VY == $past(valid) &&
+                GY == $past(!ts_f && ((sn_r + 16'd1 - ts_val) < 16'd8192)));
+      if ($past(inv_x && !tg_x)) assert (FX && !KX && !GX);
+      if ($past(inv_y && !tg_y)) assert (FY && !KY && !GY);
+      if (!VX) assert (!KX && !GX && FX);
+      if (!VY) assert (!KY && !GY && FY);
+      if (GX) assert (!FX);
+      if (GY) assert (!FY);
+      if (KX) assert (FX && VX);  // (OLD-OK is stale: F = 1)
+      if (KY) assert (FY && VY);
+      if (REFEREE == 0) assert ({KX, GX, NX, VX, KY, GY, NY, VY} == 8'd0);
+
+      // -- ISA v1 M5 (one cycle): a REPORTING JUDGE whose X or Y is not SEEN
+      //    (both tags from a valid snapshot) is INDETERMINATE with FX / FY
+      if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NX)) assert (j_fx && j_invalid && !v_pass && !v_viol);
+      if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NY)) assert (j_fy && j_invalid && !v_pass && !v_viol);
+      // -- ISA v1 M (O1 / I): one end old (OLD-OK, SEEN), the other young
+      //    (YOUNG, SEEN), one capture, neither ORD: m = +-8,192, one-sided,
+      //    FX = FY = 0 (a reporting JUDGE and a flag JUDGE alike)
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KX && NX && GY && NY))
+        assert (j_one && j_m == 16'd8192 && !j_fx && !j_fy && !j_inv_tags);
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KY && NY && GX && NX))
+        assert (j_one && j_m == 16'hE000 && !j_fx && !j_fy && !j_inv_tags);
+      // -- ISA v1 M6 (O2): a flag JUDGE, both ends not SEEN: CAN'T TELL (A);
+      //    one end not SEEN, both F = 0, neither ORD, one capture: exact if
+      //    |m| < 64, else +-64 one-sided
+      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && !NX && !NY)) assert (j_invalid && !v_pass && !v_viol);
+      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && (NX ^ NY) && !FX && !FY && !OX && !OY && EX == EY)) begin
+        assert (!j_inv_tags);
+        if ($signed($past(Y - X)) > -16'sd64 && $signed($past(Y - X)) < 16'sd64) assert (!j_one && j_m == $past(Y - X));
+        else assert (j_one && j_m == ($past(jm_d[15]) ? 16'hFFC0 : 16'd64));
       end
 
       // -- 11. JUDGE's cycle 2 does all of its effects together, consistently,
@@ -1455,6 +1567,9 @@ module engine #(
       if (REFEREE != 0) cover (lost == 8'd2);
       cover (pc_fault);  // a taken jump to a missing word
       if (REFEREE != 0) cover (j_v && !j_invalid);  // a JUDGE neither poisoned nor flagged
+      // (an M answer from an old SEEN end needs 16,384 quiet cycles: formal/m_formal.sv `m4c` and the
+      // lockstep reach it, a 40-cycle cover cannot)
+      if (REFEREE != 0) cover (j_v && j_one && j_flag && j_m == 16'd64);  // M6: a pre-RUN end, at least 64 before
       if (REFEREE != 0) cover ($past(j_v && j_flag && !v_pass && !v_viol) && A);  // flag JUDGE: CAN'T TELL
       if (REFEREE != 0) cover ($past(j_v && j_flag && v_pass && j_poison) && C);  // flag JUDGE: PASS while poisoned
       // both engines run past word 63 by falling through; the Player wraps after its

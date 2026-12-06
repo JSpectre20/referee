@@ -90,6 +90,7 @@ class Lockstep:
                 "status": int(e.status.value), "poison": int(e.poison.value),
                 "FX": int(e.FX.value), "OX": int(e.OX.value), "EX": int(e.EX.value),
                 "FY": int(e.FY.value), "OY": int(e.OY.value), "EY": int(e.EY.value),
+                **{t + r: int(getattr(e, t + r).value) for t in "KGNV" for r in "XY"},  # ISA v1 M tags
             }
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
@@ -871,6 +872,174 @@ loop:   tsts 0, level
             await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
     dut._log.info("tsts / trigq directed: %s, LOST %d", seen, ls.md.ref.lost)
     assert seen["multi"] and seen["own_multi_a"] and seen["trigq"] and seen["inval_in_tsts"], seen
+
+
+@cocotb.test()
+async def lockstep_m_old_young_and_pre_run(dut):
+    """Slice 6 (ISA v1 M, review 7 F2) in lockstep, directed at what random traffic cannot reach (an edge
+    more than Q = 16,384 cycles old) and at the RUN boundary. Run 1: CH1, CH2, CH3 rise after RUN (SEEN),
+    CH2 falls 9,000 and CH3 12,000 cycles later, CH0 rises (the trigger) 17,300 cycles after CH2: X old
+    (stale, SEEN) and Y young give the one-sided answers (min PASS / max VIOLATION with m = +8,192 in the
+    raw slot, the mirror m = -8,192: min VIOLATION / max PASS, J PASS), CH2's fall is fresh but older than
+    M_SPAN at the capture (not YOUNG: CAN'T TELL), CH3's fall is young. Run 2, after a HALT: the judge
+    channel mux moves CH1 to uio_in[0], whose rise comes before the RUN, and CH3 rises during the RUN
+    check: neither is SEEN, so the reported JUDGEs flag them (FX), J takes CH1's rise only as "at least
+    64 cycles" (CAN'T TELL against 100) and CH3's, fresh and less than 64 cycles from the trigger, as exact
+    (VIOLATION against 50); CH2's rise, old and not SEEN, is no interval for a reported JUDGE (FX) and
+    only "at least 64 cycles" before the trigger for J (CAN'T TELL against 100), and nothing against
+    CH3's rise (young but not SEEN: A). Then RUNs with a CH2 edge reported around the start cycle: one
+    latched in the start cycle itself is SEEN, earlier ones are not. The tags (OLD-OK, YOUNG, SEEN, valid) and C / A are compared every cycle,
+    the VERDICT FIFO at every pop, and the stats' min / max skip every one-sided verdict."""
+    rng = random.Random(77)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 10us
+.bound 1, max, 10us
+.bound 2, min, 50          ; J (cycles)
+.bound 3, min, 100         ; J (cycles)
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 1, rise   ; CH1's rise to the trigger
+        resync
+        tsget Y, 0, rise
+        judge 0, raw
+        judge 1
+        judge 3, flag
+        tsget X, 0, rise   ; the mirror
+        tsget Y, 1, rise
+        judge 0
+        judge 1, raw
+        tsget X, 2, rise   ; CH2's rise to its fall
+        tsget Y, 2, fall
+        judge 0
+        tsget X, 3, rise   ; CH3's rise to the trigger
+        tsget Y, 0, rise
+        judge 0
+        judge 2, flag
+        tsget X, 2, rise   ; CH2's rise to CH3's fall
+        tsget Y, 3, fall
+        judge 1
+        tsget Y, 0, rise   ; CH2's rise to the trigger (run 2: old and not SEEN)
+        judge 0
+        judge 3, flag
+        tsget Y, 3, rise   ; CH2's rise to CH3's rise (run 2: during the check, young, not SEEN)
+        judge 2, flag
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    glob = refasm.global_image()
+    await ls.load(glob, img)
+    words, flags = [], []
+    md = ls.md.ref
+    pop0, j2 = ls.md.verdict_pop, md._judge2
+
+    def pop():
+        v = pop0()
+        words.append(v)
+        return v
+
+    def parse(ws):
+        """-> headers, raw slots (a header with bit 8 set is followed by its raw m)"""
+        hs, rs, k = [], [], 0
+        while k < len(ws):
+            hs.append(ws[k])
+            if ws[k] >> 8 & 1:
+                rs.append(ws[k + 1])
+                k += 1
+            k += 1
+        return hs, rs
+
+    def judge2(jp):
+        r = j2(jp)
+        if r is not None:
+            flags.append((jp["b"], r, jp["mside"]))
+        return r
+
+    ls.md.verdict_pop, md._judge2 = pop, judge2
+    lv = [0, 0, 0, 0]
+    uio = 0
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            if at and c in at:
+                at[c]()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), uio=uio, ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running"
+    t2 = 60  # run 1: CH2 rises here
+    await run_for(t2 + 17300 + 200, {50: flip(1), t2: flip(2), 100: flip(3), t2 + 9000: flip(2), 12100: flip(3),
+                                       t2 + 17300: flip(0), t2 + 17330: flip(0)})
+    assert ls.md.ref.state == "running"
+    n1 = len(words)
+    # run 2: HALT, CH1 -> uio_in[0] (low: the mux makes CH1 fall), uio_in[0] rises, RUN; CH3 (low since
+    # run 1) rises during the RUN check, 20 cycles before the start; CH0 rises 20 cycles after it
+    await ls.tick(ops=[("halt", 0)])
+    await ls.tick()
+    glob2 = refasm.global_image(mux=[0, 1, 0, 0])
+    await ls.tick(ops=[("gw", 6, glob2[6])])
+    await ls.tick(ops=[("gcrc", refasm.crc16(glob2))])
+    await run_for(40)
+    uio = 1
+    await run_for(30)
+    await ls.tick(ops=[("run",)])
+    check = 8 + refasm.image_words(0)
+    await run_for(check - 20, {check - 21: flip(3)})
+    while ls.md.ref.state != "running":
+        await run_for(1)
+    await run_for(200, {20: flip(0), 50: flip(0)})
+    run1, raws = parse(words[:n1])
+    run2, _ = parse(words[n1:])
+    await ls.tick(ops=[("latch", 0)])
+    await ls.tick(read_shadow=True)
+    await ls.tick(ops=[("latch", 1)])
+    await ls.tick(read_shadow=True)
+
+    def v(h):
+        return (["INDET", "PASS", "VIOL"][h >> 14], h >> 4 & 15, h >> 13 & 1, h >> 12 & 1)
+
+    dut._log.info("M: run 1 %s raws %s; run 2 %s; flag JUDGEs %s", [v(h) for h in run1], raws,
+                  [v(h) for h in run2], flags)
+    r1 = [v(h) for h in run1]
+    # run 1: one event (CH2's rise to its fall: X stale, so FX)
+    assert r1[:8] == [("PASS", 0, 0, 0), ("VIOL", 1, 0, 0), ("VIOL", 0, 0, 0), ("PASS", 1, 0, 0),
+                      ("INDET", 0, 1, 0), ("PASS", 0, 0, 0), ("VIOL", 1, 0, 0), ("PASS", 0, 0, 0)], r1
+    assert raws[:2] == [8192, 0x10000 - 8192], raws
+    assert flags[:4] == [(3, (1, 0), 1), (2, (1, 0), 1), (3, (1, 0), 1), (2, (0, 1), 0)], flags
+    r2 = [v(h) for h in run2]
+    assert r2[0] == ("INDET", 0, 1, 0) and r2[1] == ("INDET", 1, 1, 0), r2  # CH1's rise not SEEN: FX
+    assert flags[4:8] == [(3, (0, 1), 1), (2, (0, 0), 0), (3, (0, 1), 1), (2, (0, 1), 0)], flags
+    assert r2[-1] == ("INDET", 0, 1, 0), r2  # CH2's old rise, not SEEN: no M answer for a reported JUDGE
+    st = ls.md.ref.stats
+    assert st[0][3] is None and st[1][3] is None, st  # min / max skip the one-sided verdicts
+    # M1 at the start cycle: RUN again with a CH2 edge at offsets around the start
+    hit = 0
+    for k in range(12):  # (CH2 toggles once per RUN: each offset with a rise and with a fall)
+        await ls.tick(ops=[("halt", 0)])
+        await ls.tick()
+        await ls.tick(ops=[("run",)])
+        c, t0 = 1, None
+        while ls.md.ref.state != "running":
+            if c == check - 6 + k // 2:
+                flip(2)()
+            t0 = ls.md.now
+            await run_for(1)
+            c += 1
+        e = lv[2] ^ 1  # the edge: 0 rise, 1 fall
+        ed = ls.md.ref.edge
+        hit += ed.ts[2][e] == (t0 & 0xFFFF) and ed.seen[2][e]
+        await run_for(60, {20: flip(0), 40: flip(0)})
+    assert hit == 2, hit  # a rise and a fall, each latched in the start cycle
 
 
 @cocotb.test()

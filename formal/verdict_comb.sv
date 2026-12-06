@@ -23,6 +23,13 @@
 // theorem holds for any K (ticks per cycle): bounds are in 1/16 cycle and the
 // lemma (formal/verdict_formal.sv) is in cycles.
 //
+// ISA v1 M, the one-sided rule (model_v1.m_rule, `onesided`): the same block
+// with m a bound on ONE side only, the lemma's one side: for m > 0 every T with
+// m - T < u (T may be anything larger: an old end before a young one, (O1) /
+// (I), or a pre-RUN end before a SEEN one, (O2)), for m < 0 every T with
+// T - m < u. The same four implications hold, for every m of either sign
+// (the engine gives +-8,192 and +-64).
+//
 // Negative controls (must FAIL, see formal/verdict.sby):
 //   comb_onesided  the verdict block is given the near end of the band only
 //                  (width forced to 0): PASS of a minimum bound is then
@@ -51,7 +58,14 @@ module verdict_comb #(
       .M_W(M_W), .FRAC_W(FRAC_W), .N_W(N_W), .WD_W(WD_W), .U_FX(U_CYC << FRAC_W), .SHARP(1)
   ) dut (
       .m(m), .n_lo(n_lo), .width(ONESIDED ? {WD_W{1'b0}} : width), .is_max(is_max),
-      .invalid(1'b0), .pass(pass), .violation(violation)
+      .invalid(1'b0), .onesided(1'b0), .pass(pass), .violation(violation)
+  );
+  wire pass1, violation1;  // ISA v1 M: the one-sided rule
+  verdict #(
+      .M_W(M_W), .FRAC_W(FRAC_W), .N_W(N_W), .WD_W(WD_W), .U_FX(U_CYC << FRAC_W), .SHARP(1)
+  ) dut1 (
+      .m(m), .n_lo(n_lo), .width(ONESIDED ? {WD_W{1'b0}} : width), .is_max(is_max),
+      .invalid(1'b0), .onesided(1'b1), .pass(pass1), .violation(violation1)
   );
 
   // Everything in units of 2**-F cycles.
@@ -63,16 +77,29 @@ module verdict_comb #(
   wire signed [W:0] d_mt = mt - t;
   wire signed [W:0] d_tm = t - mt;
 
+  // one-sided: only the lemma's side that m's sign names
+  wire lemma2 = d_mt < LEMMA && d_tm < LEMMA;
+  wire lemma1 = m[M_W-1] ? (d_tm < LEMMA) : (d_mt < LEMMA);
+
   always @(*) begin
     // the true bound: anywhere in the band [n_lo, n_lo + width]
     assume (n_off <= {width, {E{1'b0}}});
-    // the measurement lemma
-    assume (d_mt < LEMMA && d_tm < LEMMA);
+    // the measurement lemma (one side of it for the one-sided rule, below)
+    assume (lemma1);
+    if (lemma1 && !is_max && pass1) assert (t >= n_true);
+    if (lemma1 && !is_max && violation1) assert (t < n_true);
+    if (lemma1 && is_max && pass1) assert (t <= n_true);
+    if (lemma1 && is_max && violation1) assert (t > n_true);
+    cover (!is_max && pass1 && !m[M_W-1] && d_tm >= LEMMA);  // a one-sided PASS with T far above m
+    cover (is_max && pass1 && m[M_W-1] && d_mt >= LEMMA);
+    cover (!is_max && violation1 && m[M_W-1]);
+    cover (is_max && violation1 && !m[M_W-1]);
+    cover (pass && !pass1);  // the two-sided answer the one-sided rule must not give
 
-    if (!is_max && pass) assert (t >= n_true);
-    if (!is_max && violation) assert (t < n_true);
-    if (is_max && pass) assert (t <= n_true);
-    if (is_max && violation) assert (t > n_true);
+    if (lemma2 && !is_max && pass) assert (t >= n_true);
+    if (lemma2 && !is_max && violation) assert (t < n_true);
+    if (lemma2 && is_max && pass) assert (t <= n_true);
+    if (lemma2 && is_max && violation) assert (t > n_true);
 
     // not vacuous: every verdict and both kinds of rounding are reachable
     cover (!is_max && pass && width > 10'd1);
