@@ -198,6 +198,12 @@ I, L, the symmetric option (owner).
 - **Area** (Yosys, IHP typical, before place and route): Referee engine at 112 words 351,117 um2, 3,786
   flip-flops: +5,495 um2 (+57 flip-flops) over slice 4 (345,622), +8,462 over slice 3 (342,655). Player 96:
   180,126 (slice 3: 180,063).
+- Mutants (each restored after): TSTS level reading the last-edge bit, TRIGQ unqualified, TRIG not
+  clearing TRIGQ and TSTS not setting the read mark fail the random lockstep; TSTS's A ignoring the armed
+  edges' ORD and the entry keeping only the trigger edges as armed fail `lockstep_i2c_fm_referee`; A
+  ignoring "ch is a trigger edge among several" and TSTS suppressing the epoch-reuse invalidation (the
+  bug formal found) passed every lockstep test until `lockstep_tsts_and_trigq_directed` was added (two
+  trigger edges in one cycle; captures landing in TSTS cycles under a reused epoch), which fails both.
 
 ## Timing fix (3 December, between slices 2 and 3)
 

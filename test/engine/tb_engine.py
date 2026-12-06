@@ -782,6 +782,98 @@ async def lockstep_i2c_fm_referee(dut):
 
 
 @cocotb.test()
+async def lockstep_tsts_and_trigq_directed(dut):
+    """Slice 5 (E2, K) in lockstep, directed at what the I2C traffic reaches rarely: two trigger edges
+    in one cycle (TSTS level of a channel that is one of them: A), edges a cycle apart (ORD), TRIGQ's
+    term (CH2 falls trigger only while CH3 is high), TSTS in the cycle 2 of a flag JUDGE (the JUDGE's A
+    wins), and TSTS issued in nearly every cycle while X is kept from the first event, so that captures
+    land in TSTS cycles and X's epoch is reused under them (review 9 F7: the invalidation is TSGET's
+    exception only). C, A, the tags and the poison are compared every cycle."""
+    rng = random.Random(66)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 50ns
+        trig  CH0|CH1, rise
+        trigq CH2, fall, 3, 1     ; CH2 falls, only while CH3 is high
+        tmon 1023, x16
+        waits
+        tsget X, 0, rise          ; kept: its epoch is reused four captures later
+        ldrc 3
+loop:   tsts 0, level
+        tsts 1, level
+        tsts 0, trise
+        tsts 1, trise
+        tsts 2, tfall
+        tsts 3, level
+        tsget Y, 1, rise
+        judge 0, flag
+        tsts 2, level             ; the flag JUDGE's cycle 2: its A wins
+        jns  loop
+        resync
+        rel
+        loop loop                 ; X kept for four events,
+        tsget X, 0, rise          ; then read again
+        ldrc 3
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    seen = {"multi": 0, "own_multi_a": 0, "trigq": 0, "inval_in_tsts": 0}
+    ex0 = ls.md.ref._execute
+
+    def ex(now, inp):
+        md = ls.md.ref
+        op = T.OPCODES.get(md.img[md.pc] >> 11)
+        fx0 = md.tag["X"][0]
+        r = ex0(now, inp)
+        if op == "tsts" and md.snap is not None and len(md.snap["trig"]) > 1:
+            seen["multi"] += 1
+            seen["own_multi_a"] += md.A
+        md._tsts_fx = (op == "tsts", fx0)
+        return r
+
+    ls.md.ref._execute = ex
+    lv = [0, 0, 0, 0]
+    for k in range(160):
+        kind = rng.choice(["same", "adjacent", "apart", "q_high", "q_low", "ch3"])
+        if kind == "same":  # CH0 and CH1 rise in one cycle
+            lv[0] = lv[1] = 1
+        elif kind == "adjacent":
+            lv[0] = 1
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[1] = 1
+        elif kind == "apart":
+            lv[rng.randrange(2)] = 1
+        elif kind in ("q_high", "q_low"):  # CH2 falls with CH3 high (triggers) or low (does not)
+            lv[3] = int(kind == "q_high")
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[2] = 1
+            for _ in range(5):
+                await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[2] = 0
+        else:
+            lv[3] ^= 1
+        for _ in range(rng.choice([5, 8, 13, 21])):
+            md = ls.md.ref
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            t = getattr(md, "_tsts_fx", (False, 1))
+            if t[0] and not t[1] and md.tag["X"][0]:
+                seen["inval_in_tsts"] += 1  # X invalidated by a capture in a TSTS cycle
+            if md.snap is not None and any(ch == 2 for ch, _ in md.snap["trig"]):
+                seen["trigq"] += 1
+        lv[0] = lv[1] = 0
+        for _ in range(6):
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+    dut._log.info("tsts / trigq directed: %s, LOST %d", seen, ls.md.ref.lost)
+    assert seen["multi"] and seen["own_multi_a"] and seen["trigq"] and seen["inval_in_tsts"], seen
+
+
+@cocotb.test()
 async def lockstep_player_alongside_referee(dut):
     """The Player's referee instructions while the Referee judges. The Referee runs the
     section 5.3 referee (firmware/engine/i2c_setup_referee.s) on a synthetic bus; the
