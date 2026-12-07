@@ -91,8 +91,9 @@ build, precheck, and the gate-level tests from all five starts. Slice 3 (5 Decem
 snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, and
 PC_FAULT: an out-of-range jump halts the engine and sets a sticky fault bit the host can read.
 With it: 19 of 19 chip tests, lockstep at three engine sizes, the formal jobs pass. Its hardening
-run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; its
-gate-level tests are pending. Slices 4-5 (6 December): the guard band in the verdict (a signed lower offset and a 10-bit width) and the flag JUDGE; snapshot tests (`tsts`, flag A) and the qualified trigger term (`trigq`). Lockstep at three sizes, 19 of 19 chip tests, the formal jobs pass; during slice 5 a formal proof found a real bug before it was committed (bug ledger row 36). Not yet hardened.
+run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; two of its
+five gate-level starts were cut by GitHub's 6-hour job limit (no result), so each start now runs in two halves. Slices 4-5 (6 December): the guard band in the verdict (a signed lower offset and a 10-bit width) and the flag JUDGE; snapshot tests (`tsts`, flag A) and the qualified trigger term (`trigq`). Lockstep at three sizes, 19 of 19 chip tests, the formal jobs pass; during slice 5 a formal proof found a real bug before it was committed (bug ledger row 36). Slice 6 (6 December): idle-safe judging (ISA v1 M). Slices 1-6 hardened green: +1.59 ns,
+67.5%, precheck, gate-level tests from all five starts (run 47642668828). In that build the slowest path ran from the program counter through fetch and decode into slice 6's 16-bit age subtract; that subtract now runs for all eight timestamps in parallel before the instruction picks one (same result, same cycle), which raised the slack to +2.61 ns (run 47694769350).
 
 **An FPGA build** (merged into `integration` on 17 November, `fpga/`): the current one-engine chip,
 unchanged, at 60 MHz in a Zynq-7020 (ZedBoard first, PYNQ-Z2 from the same script), judging a real
@@ -547,10 +548,11 @@ is where the AI's part is stated.
 - No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
   Vivado or onto a board. The held-out round has not run yet (25 December - 5 January).
 - The chip on `main` is ISA v0.3 (+1.34 ns at 60 MHz, 54.4%, gate level included; run
-  44425384876). On the RTL v1 branch slices 1-3 are built: the sizes, image format 5, the v1 decode
+  44425384876). On the RTL v1 branch slices 1-6 are built: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
-  gate level pending), then the guard band and the flag JUDGE (slice 4) and the snapshot tests
-  and qualified trigger (slice 5), not yet hardened. The rest of ISA v1's soundness set (W, the
+  gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
+  and qualified trigger (slice 5) and idle-safe judging (slice 6): +1.59 ns, 67.5%, gate level from
+  all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). The rest of ISA v1's soundness set (W, the
   taint, candidate M, `tnow`) is in the model only until its slices land.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
@@ -602,6 +604,7 @@ is where the AI's part is stated.
 | 4 December | run 47214949132 green throughout: +2.50 ns at the slow corner, 64.4%, 1 h 51 min, DRC / LVS / antenna clean, precheck, gate-level tests from all five starts (16 passed, 2 skipped each). The first green hardening of v1 RTL |
 | 5 December | slice 3 built: the snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, PC_FAULT (an out-of-range jump halts the engine with a sticky fault bit); 19 of 19 chip tests, lockstep at three sizes, formal passes. Hardening run 47568288745 (slices 1-3): +2.42 ns at the slow corner, 65.8% of the core, precheck passes, gate-level tests pending. The owner moved the RTL freeze to 24 December and made slice 10 (statistics for every bound, the scope-trigger pin) a must-have. A survey of other entries (section 13) |
 | 6 December | slices 4-5 built: the guard band and flag JUDGE, `tsts` and flag A, the `trigq` trigger term; lockstep at three sizes, 19 of 19 chip tests, formal passes; a formal proof caught a bug in slice 5 before commit (row 36). Slice 6 built: idle-safe judging (ISA v1 M: SEEN since RUN, the one-sided answer from an old edge, the pre-RUN order test), with a new formal harness in which the judge-channel mux may change between runs |
+| 6-7 December | slices 1-6 hardened green (+1.59 ns, 67.5%, gate-level tests from all five starts, run 47642668828); the slowest path ended in slice 6's age subtract after fetch and decode, so that subtract now runs for all eight timestamps in parallel: +2.61 ns, 68.0% (run 47694769350) |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).

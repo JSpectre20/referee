@@ -3,7 +3,9 @@
 Written 2 December 2026. The spec is the tag `isa-v1.0` (`spike/ISA-V1-DIFF.md`, `spike/isa_v1.yaml`,
 `spike/model_v1.py`). Dates (moved 5 December): feature complete 21 December, release candidate 23 December, RTL
 freeze 24 December (`docs/fallback.md`). The first v1 hardening ran on 3-4 December (slices 1-2,
-run 47214949132, green), the second on 5 December (slices 1-3, run 47568288745).
+run 47214949132, green), the second on 5 December (slices 1-3, run 47568288745), the third on 6 December
+(slices 1-6, run 47642668828, green: +1.59 ns, gate-level tests from all five starts). Then the slowest path ran from the program counter through fetch and decode into slice 6's 16-bit age subtract; that subtract now runs for all eight timestamps in parallel before the instruction picks one (same result, same cycle), which raised the slack to +2.61 ns
+(run 47694769350, 68.0% of the core, antenna clean; 6-7 December).
 
 **The rule for every slice.** A slice is merged only when it leaves a working chip: Verilator
 `-Wall` clean, the chip tests (`test/`, `make`) and the engine lockstep (`pytest engine`) green, the
