@@ -13,6 +13,7 @@ module snapshot_formal ();
   (* anyseq *) reg [3:0] trig_mr, trig_mf, arm_mr, arm_mf, et_level3, et_rise_seen, et_fall_seen;
   (* anyseq *) reg [3:0] et_rise, et_fall, et_rise_stale, et_fall_stale, et_missed, et_last_fall;
   (* anyseq *) reg [63:0] et_rise_ts, et_fall_ts;
+  (* anyseq *) reg [3:0] et_rshb, et_fshb, ash;  // F (slice 7): free as well
   always @(*) if (f_init) assume (!rst_n);
 
   wire S, valid, lost_now, poison, inv_v, f_cap_ok, f_to_q1;
@@ -29,10 +30,11 @@ module snapshot_formal ();
       .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
       .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
       .et_last_fall(et_last_fall), .et_level3(et_level3), .et_rise_seen(et_rise_seen), .et_fall_seen(et_fall_seen),
+      .et_rshb(et_rshb), .et_fshb(et_fshb), .ash(ash),
       .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
       .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
       .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
-      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(),
+      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(), .sn_rshb(), .sn_fshb(), .sn_open(),
       .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f), .f_n(f_n), .f_cap_ok(f_cap_ok),
       .f_to_q1(f_to_q1), .f_q1(f_q1)
   );

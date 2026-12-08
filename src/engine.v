@@ -470,6 +470,12 @@ module engine #(
   // valid snapshot (the model's "M tags present": reset, RUN and a TSGET with no
   // valid snapshot clear it; the SEEN rule applies only when both are set).
   reg KX, GX, NX, VX, KY, GY, NY, VY;
+  // ISA v1 F (slice 7): the short-level taint of X / Y: the tag's channel, its
+  // short bit (the snapshot's copy, closed since) and OPEN (the level after
+  // the edge is still going on: it is still its channel's latest edge).
+  // Tainted at JUDGE issue = TS or (TO and AGE[TC] <= SHORT[TC]).
+  reg [1:0] TCX, TCY;
+  reg TSX, TOX, TSY, TOY;
   reg [3:0] trig_m;  // TRIG's channel mask (ISA v1 E1); 0 = no trigger
   reg [1:0] trig_k;  // TRIG's edge kind: 0 rise, 1 fall, 3 any (2 arms nothing)
   reg [7:0] lost_r;
@@ -484,6 +490,37 @@ module engine #(
   wire [3:0] sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f;  // ISA v1 E2 (TSTS)
   wire [3:0] sn_rseen, sn_fseen;  // ISA v1 M: SEEN, copied with the entry
   wire [15:0] sn_r;  // ISA v1 M: the head's trigger report cycle
+  wire [3:0] sn_rshb, sn_fshb, sn_open;  // ISA v1 F: the head's short bits and OPEN mask
+
+  // ISA v1 F (RTL v1 slice 7; ISA-V1-DIFF 2.F "Hardware"): the short-level
+  // taint's per-channel state. SHORT[ch] is image configuration (P + 37 / 38,
+  // stored since slice 1: {SHORT[2k+1], SHORT[2k]}, 6 bits each). AGE[ch]
+  // counts the cycles since ch's last reported edge (0 at reset, 1 in the
+  // cycle after a report, saturating at 63; SHORT <= 62, so a saturated AGE is
+  // never short): in a report cycle it is the length of the level that edge
+  // ends. ash[ch] = AGE[ch] <= SHORT[ch]. The short bit of register (ch, e):
+  // set from ash when an edge of kind e is latched (the level before it), OR'ed
+  // with ash when ch's next edge (the other kind) is latched (the level after
+  // it). Referee only: in the Player everything here is 0 and is removed.
+  // All of it starts from registers (AGE, the configuration words) and the
+  // edge pulses: nothing depends on the instruction.
+  wire [ 3:0] ev_ch = et_rise | et_fall;  // channels reporting an edge this cycle
+  wire [23:0] short_cfg = {cfg[5], cfg[4]};  // SHORT[ch] = short_cfg[6*ch +: 6]
+  reg  [23:0] AGE;
+  reg  [ 3:0] SHBR, SHBF;  // the short bits of the rise / fall registers
+  wire [23:0] age_d;
+  wire [ 3:0] ash, shbr_d, shbf_d;
+  genvar kt;
+  generate
+    for (kt = 0; kt < 4; kt = kt + 1) begin : g_age
+      wire [5:0] a = AGE[6*kt+:6];
+      assign ash[kt] = (REFEREE != 0) && (a <= short_cfg[6*kt+:6]);
+      assign age_d[6*kt+:6] = ev_ch[kt] ? 6'd1 : (&a) ? a : a + 6'd1;
+      assign shbr_d[kt] = et_rise[kt] ? ash[kt] : (SHBR[kt] | (et_fall[kt] & ash[kt]));
+      assign shbf_d[kt] = et_fall[kt] ? ash[kt] : (SHBF[kt] | (et_rise[kt] & ash[kt]));
+    end
+  endgenerate
+  always @(posedge clk) {AGE, SHBR, SHBF} <= {32{rst_n && (REFEREE != 0)}} & {age_d, shbr_d, shbf_d};
 
   // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0).
   // Bit 8, PC_FAULT, reaches the host through 'Q' e 2 (the 'Q' e 0 byte is full).
@@ -609,6 +646,17 @@ module engine #(
   endgenerate
   wire        ts_g = !ts_f && (ts_edge ? yg_f[f_ch] : yg_r[f_ch]);
   wire        ts_n = ts_edge ? sn_fseen[f_ch] : sn_rseen[f_ch];
+  // ISA v1 F: the taint bits TSGET loads, for all 8 registers in parallel (the
+  // instruction only selects, as for YOUNG): the head's short bit and whether
+  // the level after the edge is still open (OPEN[ch] and the edge is ch's
+  // latest), both with this cycle's edges applied (an edge of ch now closes
+  // it, as it closes the snapshot's own copy). No valid snapshot: 0 and 0
+  // (the model's tag without an edge: never tainted; F is 1 anyway).
+  wire [ 3:0] op_r = sn_open & ~sn_last, op_f = sn_open & sn_last;
+  wire [ 3:0] tsb_r = sn_rshb | (op_r & ev_ch & ash), tsb_f = sn_fshb | (op_f & ev_ch & ash);
+  wire [ 3:0] top_r = op_r & ~ev_ch, top_f = op_f & ~ev_ch;
+  wire        ts_sb = valid && (ts_edge ? tsb_f[f_ch] : tsb_r[f_ch]);
+  wire        ts_op = valid && (ts_edge ? top_f[f_ch] : top_r[f_ch]);
 
   // TSTS (ISA v1 E2): test the head snapshot (the released head after a REL
   // that emptied the queue). level: C <- ch's level after every edge it holds,
@@ -661,19 +709,24 @@ module engine #(
   // exactly one end not SEEN, both fresh (F = 0), neither ORD and one capture
   // keeps m exact if |m| < 64 and else answers m_rule(+-64) (2.M (O2));
   // otherwise it flags the not-SEEN ends too.
+  // ISA v1 F (slice 7): a tainted tag is flagged (FX / FY, CAN'T TELL), an old
+  // end seen since RUN must be untainted (the pre-RUN order path does not use
+  // the taint), and so must a young end (model_v1._judge / _m_side).
+  wire        tnt_x = TSX || (TOX && ash[TCX]), tnt_y = TSY || (TOY && ash[TCY]);
+  wire        FXt = FX || tnt_x, FYt = FY || tnt_y;
   wire        jm_flag = (f_push == PUSH_FLAG);
   wire        jm_pre = VX && VY && !OX && !OY && (EX == EY);
-  wire        jm_old_x = KX && (NX || jm_flag), jm_old_y = KY && (NY || jm_flag);
-  wire        jm_pos = jm_pre && jm_old_x && GY && NY;  // X old, Y young: Y - X >= span
-  wire        jm_neg = jm_pre && !jm_pos && jm_old_y && GX && NX;  // the mirror
+  wire        jm_old_x = KX && (NX ? !tnt_x : jm_flag), jm_old_y = KY && (NY ? !tnt_y : jm_flag);
+  wire        jm_pos = jm_pre && jm_old_x && GY && NY && !tnt_y;  // X old, Y young: Y - X >= span
+  wire        jm_neg = jm_pre && !jm_pos && jm_old_y && GX && NX && !tnt_x;  // the mirror
   wire        jm_side = jm_pos || jm_neg;
   wire [15:0] jm_d = Y - X;
   wire        jm_big = ($signed(jm_d) >= 16'sd64) || ($signed(jm_d) <= -16'sd64);  // |m| >= PRE_SPAN
   wire        jm_rule = !jm_side && VX && VY;  // the SEEN rule applies
-  wire        jm_j1 = jm_flag && (NX ^ NY) && !FX && !FY && !OX && !OY && (EX == EY);  // J, one end pre-RUN
+  wire        jm_j1 = jm_flag && (NX ^ NY) && !FXt && !FYt && !OX && !OY && (EX == EY);  // J, one end pre-RUN
   wire        jm_pre64 = jm_rule && jm_j1 && jm_big;
-  wire        jm_fx = !jm_side && (FX || (jm_rule && !jm_j1 && !NX));
-  wire        jm_fy = !jm_side && (FY || (jm_rule && !jm_j1 && !NY));
+  wire        jm_fx = !jm_side && (FXt || (jm_rule && !jm_j1 && !NX));
+  wire        jm_fy = !jm_side && (FYt || (jm_rule && !jm_j1 && !NY));
   wire [15:0] jm_span_x = NX ? 16'd8192 : 16'd64, jm_span_y = NY ? 16'd8192 : 16'd64;
   wire [15:0] jm_m = jm_pos ? jm_span_x : jm_neg ? (16'd0 - jm_span_y) :
                      jm_pre64 ? (jm_d[15] ? 16'hFFC0 : 16'd64) : jm_d;
@@ -897,6 +950,16 @@ module engine #(
   wire [3:0] my_d = tg_y ? {ts_k, ts_g, ts_n, valid} : {KY && !inv_y, GY && !inv_y, NY, VY};
   // (The Player never has a valid snapshot: its M tags stay 0, so they are tied off.)
   always @(posedge clk) {KX, GX, NX, VX, KY, GY, NY, VY} <= {8{rst_n && !start && (REFEREE != 0)}} & {mx_d, my_d};
+  // ISA v1 F: the taint tags. TSGET loads them; while OPEN, an edge of the tag's
+  // channel closes the level (short bit |= ash; OPEN <- 0), in the load cycle too
+  // (ts_sb / ts_op include it). Reset and RUN as the last step.
+  wire [1:0] tcx_d = tg_x ? f_ch : TCX, tcy_d = tg_y ? f_ch : TCY;
+  wire       tsx_d = tg_x ? ts_sb : (TSX || (TOX && ev_ch[TCX] && ash[TCX]));
+  wire       tox_d = tg_x ? ts_op : (TOX && !ev_ch[TCX]);
+  wire       tsy_d = tg_y ? ts_sb : (TSY || (TOY && ev_ch[TCY] && ash[TCY]));
+  wire       toy_d = tg_y ? ts_op : (TOY && !ev_ch[TCY]);
+  always @(posedge clk) {TCX, TSX, TOX, TCY, TSY, TOY} <= {8{rst_n && !start && (REFEREE != 0)}} &
+                                                          {tcx_d, tsx_d, tox_d, tcy_d, tsy_d, toy_d};
 
   // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
   (* keep *) always @(posedge clk) pc <= pc_d;
@@ -916,11 +979,13 @@ module engine #(
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
           .et_last_fall(et_last_fall), .et_level3(et_level3), .et_rise_seen(et_rise_seen), .et_fall_seen(et_fall_seen),
+          .et_rshb(SHBR), .et_fshb(SHBF), .ash(ash),
           .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
           .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
           .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f),
-          .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r)
+          .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r),
+          .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open)
 `ifdef FORMAL
           , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
@@ -943,6 +1008,7 @@ module engine #(
       assign {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = 24'd0;
       assign {sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = 20'd0;
       assign {sn_rseen, sn_fseen, sn_r} = 24'd0;
+      assign {sn_rshb, sn_fshb, sn_open} = 12'd0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
@@ -1422,7 +1488,8 @@ module engine #(
         // (ISA v1 M: unless the M rule makes m one-sided and sets FX / FY by
         // the SEEN rule; that rule needs both tags from a valid snapshot)
         if (!$past(jm_side || jm_pre64)) assert (j_m == $past(Y - X) && !j_one);
-        if (!$past(VX && VY)) assert (j_fx == $past(FX) && j_fy == $past(FY));
+        // (ISA v1 F: FX / FY include the taint, FXt / FYt; checked above from the spec's form)
+        if (!$past(VX && VY)) assert (j_fx == $past(FXt) && j_fy == $past(FYt));
         assert (j_fx == $past(jm_fx) && j_fy == $past(jm_fy));
         assert (j_inv_tags == $past(jm_fx | jm_fy | OX | OY | (EX != EY)));
         assert (j_invalid == $past(jm_fx | jm_fy | OX | OY | (EX != EY) | (poison && f_push != PUSH_FLAG)));
@@ -1491,17 +1558,40 @@ module engine #(
       if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NX)) assert (j_fx && j_invalid && !v_pass && !v_viol);
       if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NY)) assert (j_fy && j_invalid && !v_pass && !v_viol);
       // -- ISA v1 M (O1 / I): one end old (OLD-OK, SEEN), the other young
-      //    (YOUNG, SEEN), one capture, neither ORD: m = +-8,192, one-sided,
-      //    FX = FY = 0 (a reporting JUDGE and a flag JUDGE alike)
-      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KX && NX && GY && NY))
+      //    (YOUNG, SEEN), one capture, neither ORD, NEITHER TAINTED (F, slice
+      //    7): m = +-8,192, one-sided, FX = FY = 0 (a reporting JUDGE and a
+      //    flag JUDGE alike)
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KX && NX && GY && NY && !tnt_x && !tnt_y))
         assert (j_one && j_m == 16'd8192 && !j_fx && !j_fy && !j_inv_tags);
-      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KY && NY && GX && NX))
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KY && NY && GX && NX && !tnt_x && !tnt_y))
         assert (j_one && j_m == 16'hE000 && !j_fx && !j_fy && !j_inv_tags);
+      // -- ISA v1 F (slice 7, ISA-V1-DIFF 2.F): a tainted X or Y (its short bit,
+      //    or its level still open and not longer than SHORT) is flagged and
+      //    the JUDGE gives no PASS or VIOLATION: a reporting JUDGE always, a
+      //    flag JUDGE when that end is SEEN (a pre-RUN end may still order
+      //    as "at least 64 cycles": 2.M (O2) does not use the taint). The
+      //    taint itself, from the spec's hardware form: TS, or TO and
+      //    AGE[TC] <= SHORT[TC].
+      assert (tnt_x == (TSX || (TOX && AGE[6*TCX+:6] <= short_cfg[6*TCX+:6] && REFEREE != 0)));
+      assert (tnt_y == (TSY || (TOY && AGE[6*TCY+:6] <= short_cfg[6*TCY+:6] && REFEREE != 0)));
+      if ($past(is_judge && tnt_x && (f_push != PUSH_FLAG || NX))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
+      if ($past(is_judge && tnt_y && (f_push != PUSH_FLAG || NY))) assert (j_fy && j_inv_tags && !v_pass && !v_viol);
+      //    AGE: 1 after an edge of the channel, else one more, saturating at 63
+      //    (0 only from reset); a short bit is set only by an edge of its
+      //    channel (the level before, or the level after the other kind's)
+      if ($past(rst_n) && rst_n && REFEREE != 0) begin
+        assert (AGE[5:0] == ($past(ev_ch[0]) ? 6'd1 : (&$past(AGE[5:0]) ? 6'd63 : $past(AGE[5:0]) + 6'd1)));
+        assert ((SHBR & ~$past(SHBR) & ~$past(ev_ch)) == 4'd0 && (SHBF & ~$past(SHBF) & ~$past(ev_ch)) == 4'd0);
+      end
+      if (REFEREE == 0) assert ({TSX, TOX, TSY, TOY, SHBR, SHBF} == 10'd0);
+      //    a tag not from a valid snapshot carries no taint (the model's tag without an edge)
+      if (!VX) assert (!TSX && !TOX);
+      if (!VY) assert (!TSY && !TOY);
       // -- ISA v1 M6 (O2): a flag JUDGE, both ends not SEEN: CAN'T TELL (A);
       //    one end not SEEN, both F = 0, neither ORD, one capture: exact if
       //    |m| < 64, else +-64 one-sided
       if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && !NX && !NY)) assert (j_invalid && !v_pass && !v_viol);
-      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && (NX ^ NY) && !FX && !FY && !OX && !OY && EX == EY)) begin
+      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && (NX ^ NY) && !FX && !FY && !tnt_x && !tnt_y && !OX && !OY && EX == EY)) begin
         assert (!j_inv_tags);
         if ($signed($past(Y - X)) > -16'sd64 && $signed($past(Y - X)) < 16'sd64) assert (!j_one && j_m == $past(Y - X));
         else assert (j_one && j_m == ($past(jm_d[15]) ? 16'hFFC0 : 16'd64));

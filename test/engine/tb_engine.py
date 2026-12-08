@@ -92,6 +92,9 @@ class Lockstep:
                 "FY": int(e.FY.value), "OY": int(e.OY.value), "EY": int(e.EY.value),
                 **{t + r: int(getattr(e, t + r).value) for t in "KGNV" for r in "XY"},  # ISA v1 M tags
             }
+            if "AGE" in ob:  # ISA v1 F (slice 7), the Referee only: AGE, the short bits, the tags' taint
+                rtl.update(AGE=int(e.AGE.value), SHBR=int(e.SHBR.value), SHBF=int(e.SHBF.value),
+                           TNTX=int(e.tnt_x.value), TNTY=int(e.tnt_y.value))
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
                 for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "A", "pc"):
@@ -1040,6 +1043,82 @@ loop:   tmon 1023, x16
         hit += ed.ts[2][e] == (t0 & 0xFFFF) and ed.seen[2][e]
         await run_for(60, {20: flip(0), 40: flip(0)})
     assert hit == 2, hit  # a rise and a fall, each latched in the start cycle
+
+
+@cocotb.test()
+async def lockstep_f_taint_old_young_and_open(dut):
+    """Slice 7 (ISA v1 F, the short-level taint) in lockstep, directed at what the I2C traffic reaches
+    rarely, with SHORT = 10 on CH0 and 5 on CH1-CH3 (written straight into the image's configuration
+    words P + 37 / 38; the test assembler leaves them 0). CH1 pulses high for 3 cycles (its rise and fall
+    are tainted), CH2 rises cleanly; both are old (more than Q = 16,384 cycles) when CH3 rises (clean,
+    young) and, 400 cycles later, CH0 rises: the trigger. Right after the capture, X = CH3's rise and
+    Y = CH0's rise: the level after the trigger is still open and not yet longer than SHORT, so Y is
+    tainted (FY). X = CH2's old clean rise, Y = CH3's young rise: the one-sided M answer. X = CH1's old
+    TAINTED rise: no M answer, X flagged (a reported JUDGE and a flag JUDGE alike). Then the first pair
+    again, the trigger's level now longer than SHORT: clean, an exact answer. AGE, the short bits and both
+    tags' taint are compared every cycle; the taint of X and Y at each JUDGE is checked against the plan."""
+    rng = random.Random(88)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 10us
+.bound 1, max, 10us
+.bound 2, min, 50          ; J (cycles)
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 3, rise   ; CH3's young rise to the trigger, read at once: Y's level still open and short
+        tsget Y, 0, rise
+        judge 1
+        tsget X, 2, rise   ; CH2's old clean rise to CH3's young rise: the one-sided answer
+        tsget Y, 3, rise
+        judge 0
+        tsget X, 1, rise   ; CH1's old rise, tainted by its 3-cycle pulse: flagged
+        judge 0
+        judge 2, flag
+        tsget X, 3, rise   ; the trigger again: its level is now longer than SHORT, clean
+        tsget Y, 0, rise
+        judge 1
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    p = refasm.image_words(0) - 39
+    assert len(img) == p + 39, (len(img), p)
+    img[p + 37] = (5 << 6) | 10  # {SHORT1, SHORT0}
+    img[p + 38] = (5 << 6) | 5  # {SHORT3, SHORT2}
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    seen = []
+    j0 = md._judge
+
+    def judge(f):  # the taint of X and Y as this JUDGE issues (the model's; the RTL's is compared every cycle)
+        seen.append((f["b"], md._tainted(md.tag["X"]), md._tainted(md.tag["Y"])))
+        return j0(f)
+
+    md._judge = judge
+    lv = [0, 0, 0, 0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            if at and c in at:
+                at[c]()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running" and md.short == [10, 5, 5, 5], md.short
+    t3 = 17460  # CH3 rises here, the trigger 400 cycles later
+    await run_for(t3 + 400 + 300, {50: flip(1), 53: flip(1), 60: flip(2), t3: flip(3), t3 + 400: flip(0)})
+    assert md.state == "running"
+    dut._log.info("F: taint at each JUDGE (bound, X, Y): %s", seen)
+    assert seen[:5] == [(1, 0, 1), (0, 0, 0), (0, 1, 0), (2, 1, 0), (1, 0, 0)], seen
 
 
 @cocotb.test()

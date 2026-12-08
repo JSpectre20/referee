@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 6  # the last RTL v1 slice built
+BUILT = 7  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -288,6 +288,12 @@ class V1Engine(model_v1.Model):
                 o["K" + r] = int(mt is not None and bool(mt["stale"]) and not mt["bad"])
                 o["G" + r] = int(mt is not None and bool(mt["young"]) and not t[0])
                 o["N" + r] = int(mt is not None and bool(mt["seen"]))
+        if self.sw["F"] and self.referee:  # the taint state (slice 7): AGE, the short bits, each tag's taint
+            ed = self.edge
+            o["AGE"] = sum(ed.age[ch] << (6 * ch) for ch in range(4))
+            o["SHBR"] = sum(ed.shb[ch][0] << ch for ch in range(4))
+            o["SHBF"] = sum(ed.shb[ch][1] << ch for ch in range(4))
+            o["TNTX"], o["TNTY"] = self._tainted(self.tag["X"]), self._tainted(self.tag["Y"])
         if self.sw["A"]:
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:

@@ -199,10 +199,11 @@ module verdict_formal #(
       .et_rise(rise), .et_fall(fall), .et_rise_ts(rise_ts), .et_fall_ts(fall_ts),
       .et_rise_stale(rise_stale), .et_fall_stale(fall_stale), .et_missed(missed), .et_last_fall(2'b00), .et_level3(f_s3),
       .et_rise_seen(2'b00), .et_fall_seen(2'b00),
+      .et_rshb(2'b00), .et_fshb(2'b00), .ash(2'b00),  // F (slice 7): no taint in this harness
       .S(S), .valid(s_valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
       .sn_rts(q_rts), .sn_fts(q_fts), .sn_rstale(q_rstale), .sn_fstale(q_fstale),
       .sn_missed(q_missed), .sn_last(q_last), .sn_ord_r(q_ord_r), .sn_ord_f(q_ord_f),
-      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(),
+      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(), .sn_rshb(), .sn_fshb(), .sn_open(),
       .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f), .f_n(f_n), .f_cap_ok(f_cap_ok),
       .f_to_q1(f_to_q1), .f_q1(f_q1)
   );

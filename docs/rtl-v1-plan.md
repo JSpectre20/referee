@@ -33,7 +33,7 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 4 | **Verdict: guard band and flag JUDGE:** signed n_lo + 10-bit width, `judge b, flag` (C / A written at the end of the cycle after issue) | D, J | verdict.v, engine.v; verdict.sby comb tasks | verdict `comb` re-proved with width (D is brute-forced in the spike); J timing in lockstep; I2C referee J tests | 1 |
 | 5 | **Snapshot tests and the second trigger term:** `tsts` + flag A, `trigq` | E2, K | snapshot.v, engine.v | lockstep with `i2c_fm_referee.s` on synthetic waves; snap formal (level / trig / armed copied with the entry) | 1 |
 | 6 | **Candidate M:** SEEN per register (cleared by the Referee's start only), OLD-OK / YOUNG at TSGET, `m_rule` (+-8,192), the SEEN rule of reporting JUDGEs, (O2) +-64 for flag JUDGEs | M | edge_ts.v, snapshot.v, engine.v, verdict.v | M1-M6 (M4 / M5 in the prove4 / prove8 harness, free mux word); negative controls (young = fresh; pre-RUN X; fresh not-SEEN end exact) | 2 |
-| 7 | **Per-channel short-level taint:** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
+| 7 | **Per-channel short-level taint (built 8 December):** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
 | 8 | **Close-edge windows:** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
 | 9 | **`tnow`:** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
 | 10 | **MUST (since 5 December):** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
@@ -274,6 +274,59 @@ I, L, the symmetric option (owner).
   young ends, a rise and a fall latched in the start cycle), which fails all four; OLD-OK ignoring `missed`,
   a Player RUN clearing SEEN (also the start-cycle edge) fail engine `prove` (M3, M1); the verdict ignoring
   `onesided` for m < 0 (equivalent unless a bound is below -8,192 cycles) fails verdict `comb`.
+
+## Slice 7 as built
+
+- **Where the state lives.** AGE (6 bits per channel: cycles since the channel's last reported edge, 0 at
+  reset, 1 after a report, saturating at 63), the 8 short bits SHBR / SHBF (one per timestamp register) and
+  `ash[ch]` = AGE[ch] <= SHORT[ch] are in the Referee engine (`src/engine.v`), not in `src/edge_ts.v`: they
+  need only edge_ts's report pulses, SHORT is the engine's image configuration (P + 37 / 38, stored since
+  slice 1), and edge_ts keeps its proof untouched. All of it starts from registers and the pulses: nothing
+  depends on the instruction. In the Player it is 0 and removed.
+- **Snapshot** (`src/snapshot.v`): each slot (head and q1) keeps a 12-bit taint record beside its entry:
+  the 8 short bits as captured and an OPEN mask, all 1 at the capture. In every cycle in which channel ch
+  reports an edge, every slot with OPEN[ch] set ORs `ash[ch]` into its short bit of ch's latest kind (the
+  entry's own last_fall) and clears OPEN[ch]: the entry captured in that very cycle, a shifted q1 and the
+  released head after a REL that emptied the queue included (`tc_close`, applied to each slot's next
+  value). An empty q1 is closed too, harmlessly: a capture writes its whole record.
+- **Tags** (`src/engine.v`): TSGET also loads the tag's channel (TC), its short bit (TS) and OPEN (TO: the
+  snapshot's OPEN[ch] and the edge is ch's latest); while TO, an edge of TC closes it (TS |= ash, TO <- 0),
+  in the load cycle too. As for YOUNG after the timing fix, the bits TSGET can load are computed for all 8
+  registers in parallel and the instruction only selects one: the TSGET path gains a mux and a gate. No
+  valid snapshot: TS = TO = 0 (the model's tag without an edge, never tainted; F is 1 anyway).
+- **JUDGE issue:** tainted = TS or (TO and AGE[TC] <= SHORT[TC]), from registers. FX / FY become FX or the
+  taint (so a tainted end is flagged, CAN'T TELL); an old end SEEN since RUN must be untainted for the M
+  answer, the pre-RUN order path (2.M (O2)) does not use the taint, a young end must be untainted; the flag
+  JUDGE's one-end-pre-RUN rule needs both ends untainted (`model_v1._judge`, `_m_side`).
+- **Branch flags:** none. (U is the dropped bit stuffing's flag; Z is the Player's CRC, slice 11; W comes
+  with slice 8.) The tight loop of the chip after the timing fix, fetch -> branch -> next pc, is untouched.
+- Model: `BUILT = 7`; the wrapper also reports AGE, the short bits and each tag's taint, and the lockstep
+  compares them every cycle. `test/tools/test_wrapper_spike.py` runs the spike's F regressions through the
+  wrapper: review 9's F3 (an edge latched during the RUN check uses the image's SHORT; a runt right after
+  the start at six placements; the negative control, a fixed SHORT of 5, gives the wrong VIOLATION), T4 (the
+  hardware form equals the level definition, fuzz) and the hardware form equals the 16-edge history it
+  replaced: 10 more tests.
+- Lockstep: `lockstep_f_taint_old_young_and_open` (directed, SHORT 10 / 5 written into the configuration
+  words, which the test assembler leaves 0): the trigger's level read right after the capture (open, short:
+  Y tainted), an old clean end against a young one (the M answer), an old end tainted by a 3-cycle pulse (no
+  M answer, flagged, reporting and flag JUDGE), the trigger's level read later (clean, exact);
+  `lockstep_i2c_fm_referee` now runs with the taint on (its program writes `.tshort`; 1-5 cycle glitches).
+  12 tests at three sizes.
+- Formal: `snap` proves the taint record from the spec (a capture copies the short bits with OPEN = 1 and
+  the capture cycle's edges already close it; afterwards OPEN[ch] falls exactly when ch reports an edge and a
+  short bit rises only there, for ch's latest kind, when the level was short). Engine `prove`: the taint is
+  TS or (TO and AGE <= SHORT); a tainted end gives no PASS or VIOLATION and is flagged (a reporting JUDGE,
+  or a flag JUDGE when that end is SEEN); AGE counts as specified; a short bit rises only with an edge of its
+  channel; no taint without a valid snapshot. Slice 6's M properties now require untainted ends (the
+  induction step found the old ones false under F, as it should).
+- X-start reset check: 79 control registers, 0 X (AGE, the short bits and the tags reset with `rst_n`).
+- Mutants (11, each restored after): ash as `<` instead of `<=`, AGE not saturating, the short bit
+  without the level after it, the snapshot close ignoring ash, closing the wrong kind, the tag's own close
+  missing, TSGET's OPEN ignoring this cycle's edge and FX without the taint fail the lockstep (most within
+  seconds: the taint state is compared every cycle); an old SEEN end ignoring the taint passed every
+  lockstep test until `lockstep_f_taint_old_young_and_open` was written, which fails it. FX without the
+  taint and ash as `<` also fail engine `prove` on their own.
+- **Area and timing:** from the hardening run of this slice (README).
 
 ## Timing fix (3 December, between slices 2 and 3)
 

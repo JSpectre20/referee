@@ -17,7 +17,12 @@ Slice 6 (M, review 7 F2, review 9 F2): an old edge SEEN since RUN gives the one-
 blank with M off), a pre-RUN edge orders but gives no interval, YOUNG needs the Q / 2 margin (negative
 control), a judge-channel mux change between RUNs never yields an answer about the other source (a
 reported JUDGE: flagged; an order test: only "at least 64 cycles"), the pre-RUN order test still answers
-small bounds, registers never loaded since RUN are flagged, and the mux-change order-test fuzz."""
+small bounds, registers never loaded since RUN are flagged, and the mux-change order-test fuzz.
+
+Slice 7 (F, review 7 S2, review 9 F3 / T4): SHORT is image configuration, in force for an edge latched
+during the RUN check (t5) and for a runt right after the start at six placements (t6), with the negative
+control (a fixed SHORT of 5 gives the wrong VIOLATION); the hardware form (AGE, short bits, OPEN) equals
+the level definition (fuzz) and the 16-edge history it replaced."""
 
 import subprocess
 import sys
@@ -49,6 +54,13 @@ SLICE6 = [
     "test_review9.py::test_f2_negative_control_usable_reset_tags_give_verdicts",
     "test_review9.py::test_t9_order_tests_across_mux_changes_fuzz",
 ]
+SLICE7 = [
+    "test_review9.py::test_f3_an_edge_latched_during_the_run_check_uses_the_images_short",
+    "test_review9.py::test_f3_runt_right_after_the_start_is_tainted_with_the_images_short",  # (6 placements)
+    "test_review9.py::test_f3_negative_control_short_5_gives_the_wrong_violation",
+    "test_review9.py::test_t4_taint_hardware_form_equals_the_level_definition_fuzz",
+    "test_v1_core.py::test_taint_hardware_form_equals_the_edge_history_it_replaced",
+]
 
 RUNNER = """
 import sys
@@ -71,7 +83,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6], cwd=tests, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7], cwd=tests, capture_output=True, text=True,
                        timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert f"{6 + len(SLICE5) + len(SLICE6)} passed" in r.stdout, r.stdout[-500:]  # (f7 runs at depths 1, 2, 4)
+    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6 placements)

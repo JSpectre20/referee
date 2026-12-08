@@ -84,6 +84,20 @@
  * channel needs the other kind in between), so the OR of the trigger edges'
  * timestamps is r (YOUNG at TSGET: (r + 1 - value) mod 2^16 < Q / 2).
  *
+ * ISA v1 F (RTL v1 slice 7, the short-level taint in its hardware form,
+ * ISA-V1-DIFF 2.F): each slot (head and q1) also keeps a 12-bit taint record,
+ * kept beside the entry: the 8 short bits as the capture saw them (et_rshb /
+ * et_fshb: edge_ts's registers' "the level next to this edge was SHORT cycles
+ * or less", kept by the engine) and an OPEN mask, all 1 at the capture (the
+ * level after each channel's latest edge is still going on). In every cycle
+ * in which channel ch reports an edge, every slot whose OPEN[ch] is set ORs
+ * ash[ch] (AGE[ch] <= SHORT[ch]: the level that edge ends was short) into its
+ * short bit of ch's latest kind (the entry's own last_fall) and clears OPEN[ch].
+ * That includes the entry captured in that very cycle (it holds the state as of
+ * the end of the previous cycle) and the released head after a REL emptied the
+ * queue (TSGET can still read it). An empty q1 slot is closed too: harmless,
+ * since a capture into it writes the whole record.
+ *
  * `clear` (a RUN starting) empties everything: no valid snapshot, epoch 0,
  * no pending capture, poisoned, and the 2- and 3-cycle report history.
  */
@@ -119,6 +133,9 @@ module snapshot #(
     input  wire [     N-1:0] et_level3,  // each channel's level as latched (edge_ts's s3)
     input  wire [     N-1:0] et_rise_seen,  // M: SEEN since the RUN check passed
     input  wire [     N-1:0] et_fall_seen,
+    input  wire [     N-1:0] et_rshb,    // F: the short bit of each channel's rise register (engine)
+    input  wire [     N-1:0] et_fshb,    // F: ... and of its fall register
+    input  wire [     N-1:0] ash,        // F: AGE[ch] <= SHORT[ch] (the level an edge now would end is short)
 
     output wire              S,          // the queue holds a snapshot
     output reg               valid,      // a snapshot was taken since the RUN started
@@ -143,7 +160,10 @@ module snapshot #(
     output wire [     N-1:0] sn_am_f,
     output wire [     N-1:0] sn_rseen,   // M: SEEN, copied with the entry
     output wire [     N-1:0] sn_fseen,
-    output wire [  TS_W-1:0] sn_r        // M: the head's trigger report cycle (its trigger edges' timestamp)
+    output wire [  TS_W-1:0] sn_r,       // M: the head's trigger report cycle (its trigger edges' timestamp)
+    output wire [     N-1:0] sn_rshb,    // F: the head's short bits (rise / fall registers) ...
+    output wire [     N-1:0] sn_fshb,
+    output wire [     N-1:0] sn_open     // F: ... and its OPEN mask
 `ifdef FORMAL
     ,
     output wire [       1:0] f_cap_stage,
@@ -212,6 +232,24 @@ module snapshot #(
                        h1_r | (h2_r & ~tm_r) | h3_r, h1_f | (h2_f & ~tm_f) | h3_f,
                        et_level3, tm_r, tm_f, am_r, am_f, et_rise_seen, et_fall_seen};
 
+  // ISA v1 F: the taint records {rise short bits, fall short bits, OPEN}, next to hd / q1.
+  // tc_close applies this cycle's edges to a record whose entry's latest kinds are `lst`.
+  reg [3*N-1:0] hd_t, q1_t;
+  wire [N-1:0] evc = et_rise | et_fall;  // channels reporting an edge this cycle
+  function [3*N-1:0] tc_close(input [3*N-1:0] t, input [N-1:0] lst, input [N-1:0] ev, input [N-1:0] sh);
+    reg [N-1:0] cl;
+    begin
+      cl = t[N-1:0] & ev;  // open levels this cycle's edges end
+      tc_close = {t[3*N-1:2*N] | (cl & ~lst & sh), t[2*N-1:N] | (cl & lst & sh), t[N-1:0] & ~ev};
+    end
+  endfunction
+  wire [3*N-1:0] ent_t = {et_rshb, et_fshb, {N{1'b1}}};
+  wire [N-1:0] q1_last = q1[9*N+:N];  // (the entry's last_fall field: 9 N-bit fields follow it)
+  wire [3*N-1:0] hd_t_d = tc_close(cap_hd ? ent_t : shift ? q1_t : hd_t,
+                                   cap_hd ? et_last_fall : shift ? q1_last : sn_last, evc, ash);
+  wire [3*N-1:0] q1_t_d = tc_close(cap_q1 ? ent_t : q1_t, cap_q1 ? et_last_fall : q1_last, evc, ash);
+  assign {sn_rshb, sn_fshb, sn_open} = hd_t;
+
   // next state (reset and RUN are applied after this, below)
   wire [EW-1:0] hd_d = cap_hd ? ent : shift ? q1 : hd;
   wire [EW-1:0] q1_d = cap_q1 ? ent : q1;
@@ -228,6 +266,8 @@ module snapshot #(
   always @(posedge clk) begin
     hd <= clr ? {EW{1'b0}} : hd_d;
     q1 <= clr ? {EW{1'b0}} : q1_d;
+    hd_t <= clr ? {3 * N{1'b0}} : hd_t_d;
+    q1_t <= clr ? {3 * N{1'b0}} : q1_t_d;
     q1_gap <= !clr && q1_gap_d;
     gap_pend <= !clr && gap_pend_d;
     n <= clr ? 2'd0 : n_d;
@@ -400,6 +440,26 @@ module snapshot #(
       cover (lost_now);  // the queue is full
       cover ($past(shift) && poison && !$past(poison));  // a gap poisons when its snapshot becomes the head
       cover (!poison && $past(poison));  // RESYNC after a read
+      cover ($past(sn_open[0]) && !sn_open[0] && sn_fshb[0] && !$past(sn_fshb[0]) && !$past(head_new));  // F: a short level closed
+    end
+  end
+
+  // -- ISA v1 F (slice 7): the head's taint record, from the spec's rule (ISA-V1-DIFF 2.F,
+  //    hardware): a capture copies the 8 short bits with OPEN = 1 for every channel, and an edge
+  //    reported in the capture cycle already closes its channel; afterwards, while the head stays,
+  //    OPEN[ch] falls exactly when ch reports an edge, never rises, and a short bit rises only
+  //    there: the bit of ch's latest kind, when the level that edge ends was short (ash).
+  always @(posedge clk) begin
+    if (rst_n && f_up != 3'd0) begin
+      if ($past(cap_hd))
+        assert (sn_open == ~$past(evc) &&
+                sn_rshb == ($past(et_rshb) | ($past(evc & ash) & ~$past(et_last_fall))) &&
+                sn_fshb == ($past(et_fshb) | ($past(evc & ash) & $past(et_last_fall))));
+      if (!$past(head_new)) begin
+        assert (sn_open == ($past(sn_open) & ~$past(evc)));
+        assert (sn_rshb == ($past(sn_rshb) | ($past(sn_open & evc & ash) & ~sn_last)));
+        assert (sn_fshb == ($past(sn_fshb) | ($past(sn_open & evc & ash) & sn_last)));
+      end
     end
   end
 `endif
