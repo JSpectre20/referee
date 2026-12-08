@@ -33,8 +33,10 @@
 
   "//": "Referee: setup slack (ns) the timing repair aims for, after placement and after global routing.",
   "//": "The defaults (0.05 and 0.025) stop at just met; our rule is at least +1 ns at the slow corner.",
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 1.5,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.2,
+  "//": "Raised 8 Dec (1.5 / 1.2 -> 2.0 / 1.6): the repair stops once the target is passed, and run 48150471774",
+  "//": "ended at +1.41 ns with size-1 cells driving 0.12-0.25 pF on the fetch -> branch -> next pc loop.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 2.0,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.6,
 
   "//": "Referee: never use the chip's output pad cells as logic. The PDK's pad library does not mark them",
   "//": "dont_use and LibreLane offers it to synthesis, which used one as a buffer inside the core; global",
