@@ -22,7 +22,13 @@ small bounds, registers never loaded since RUN are flagged, and the mux-change o
 Slice 7 (F, review 7 S2, review 9 F3 / T4): SHORT is image configuration, in force for an edge latched
 during the RUN check (t5) and for a runt right after the start at six placements (t6), with the negative
 control (a fixed SHORT of 5 gives the wrong VIOLATION); the hardware form (AGE, short bits, OPEN) equals
-the level definition (fuzz) and the 16-edge history it replaced."""
+the level definition (fuzz) and the 16-edge history it replaced.
+
+Slice 8 (W, review 9 F5, the fifth review's finding 1): flag W's after side (any edge of another
+channel), before side (with the trigger's own window), never the trigger's own channel, every open
+snapshot marked (not only the newest), TWIN in force from the first cycle (four placements) with its
+negative control, the two one-cycle relations (they hold, and shifting either breaks the I2C referee),
+and the I2C referee testing W only after every window has closed."""
 
 import subprocess
 import sys
@@ -61,6 +67,16 @@ SLICE7 = [
     "test_review9.py::test_t4_taint_hardware_form_equals_the_level_definition_fuzz",
     "test_v1_core.py::test_taint_hardware_form_equals_the_edge_history_it_replaced",
 ]
+SLICE8 = [
+    "test_v1_core.py::test_flag_w_after_side_any_edge_of_another_channel",
+    "test_v1_core.py::test_flag_w_before_side_with_the_triggers_own_window",
+    "test_v1_core.py::test_flag_w_own_channel_never_counts",
+    "test_v1_core.py::test_flag_w_marks_every_open_snapshot_not_only_the_newest",
+    "test_review9.py::test_f5_twin_is_in_force_from_the_first_cycle",  # (4 placements)
+    "test_review9.py::test_f5_negative_control_no_windows_no_w",
+    "test_ref_i2c_analog.py::test_review5_wtiming_the_two_one_cycle_relations_hold_and_are_needed",
+    "test_ref_i2c.py::test_sda_event_tests_w_only_after_every_window_has_closed",
+]
 
 RUNNER = """
 import sys
@@ -83,7 +99,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7], cwd=tests, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7, *SLICE8], cwd=tests, capture_output=True, text=True,
                        timeout=600)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6 placements)
+    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5 + len(SLICE8) + 3} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6; f5: 4)

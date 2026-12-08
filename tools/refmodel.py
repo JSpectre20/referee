@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 7  # the last RTL v1 slice built
+BUILT = 8  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -294,6 +294,8 @@ class V1Engine(model_v1.Model):
             o["SHBR"] = sum(ed.shb[ch][0] << ch for ch in range(4))
             o["SHBF"] = sum(ed.shb[ch][1] << ch for ch in range(4))
             o["TNTX"], o["TNTY"] = self._tainted(self.tag["X"]), self._tainted(self.tag["Y"])
+        if self.sw["W"] and self.referee:  # flag W of the head (slice 8), the register a BR reads
+            o["W"] = self._close()
         if self.sw["A"]:
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:

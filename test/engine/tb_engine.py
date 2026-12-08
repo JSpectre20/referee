@@ -95,6 +95,8 @@ class Lockstep:
             if "AGE" in ob:  # ISA v1 F (slice 7), the Referee only: AGE, the short bits, the tags' taint
                 rtl.update(AGE=int(e.AGE.value), SHBR=int(e.SHBR.value), SHBF=int(e.SHBF.value),
                            TNTX=int(e.tnt_x.value), TNTY=int(e.tnt_y.value))
+            if "W" in ob:  # ISA v1 W (slice 8), the Referee only: the head's flag W
+                rtl["W"] = int(e.sn_w.value)
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
                 for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "A", "pc"):
@@ -1119,6 +1121,96 @@ loop:   tmon 1023, x16
     assert md.state == "running"
     dut._log.info("F: taint at each JUDGE (bound, X, Y): %s", seen)
     assert seen[:5] == [(1, 0, 1), (0, 0, 0), (0, 1, 0), (2, 1, 0), (1, 0, 0)], seen
+
+
+@cocotb.test()
+async def lockstep_w_windows_before_after_and_queued(dut):
+    """Slice 8 (ISA v1 W, close-edge windows) in lockstep, with TWIN written straight into the image's
+    configuration words (the test assembler leaves them 0): CH0 rise 6 / fall 2, CH1 rise 8 / fall 4,
+    CH2 3 / 3, CH3 0 / 0. The trigger is CH0's rise. Directed part: one CH1 edge per event at an offset
+    from the trigger of -9 .. +10 cycles; the expected flag W is computed HERE from the spec's rule (before
+    the trigger: 2 .. TWIN[CH0][rise] cycles; after it: 2 .. TWIN[CH1][that edge's direction]; 0-1 apart:
+    ORD, not W) and checked when every window has closed; the trigger's own channel never counts (a CH0
+    fall 2 cycles after the trigger, inside TWIN[CH0][fall]). Random part: CH1-CH3 edges around triggers
+    that come close together, so that a second snapshot is queued (q1) and the released head after REL
+    are marked too. And a stale edge never counts on the before side: a CH1 edge 65,539 cycles before the
+    trigger looks 3 cycles old through the 16-bit wrap. The head's W is compared with the model every cycle and the program branches on it
+    (`jw`), so the pc checks the branch reads the same W."""
+    rng = random.Random(99)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tmon 30            ; let every window close (TWIN <= 8 here)
+        waitp 0, 1         ; (input 0 stays low: this times out)
+        jw   isw
+        rel
+        jmp  loop
+isw:    rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    p = refasm.image_words(0) - 39
+    twin = [(6, 2), (8, 4), (3, 3), (0, 0)]  # (rise, fall) per channel
+    for ch, (wr, wf) in enumerate(twin):
+        img[p + 33 + ch] = (wf << 6) | wr
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    lv = [0, 0, 0, 0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running" and md.twin == [list(t) for t in twin], md.twin
+    got, want = [], []
+    T = 20  # the trigger's cycle inside each 200-cycle event
+    for o in list(range(-9, 11)) + ["own"]:
+        at = {T: [flip(0)]}  # CH0 rises: the trigger
+        if o == "own":
+            at[T + 2] = [flip(0)]  # CH0 falls 2 cycles later: the trigger's own channel never counts
+            want.append(0)
+        else:
+            at[T + 60] = [flip(0)]  # (CH0 falls long after every window)
+            rise = lv[1] == 0  # this CH1 edge's direction
+            at.setdefault(T + o, []).append(flip(1))
+            win = twin[0][0] if o < 0 else twin[1][0 if rise else 1]  # before: the trigger's window
+            want.append(int(2 <= abs(o) <= win))
+        await run_for(T + 26, {k: v for k, v in at.items() if k < T + 26})
+        got.append(md._close())  # every window has closed: W is final
+        await run_for(200 - T - 26, {k - T - 26: v for k, v in at.items() if k >= T + 26})
+    # a stale edge never counts: CH1's edge 65,539 cycles before the trigger reads as 3 cycles old
+    # through the 16-bit timestamp's wrap, inside TWIN[CH0][rise] = 6, but it is stale
+    at = {0: [flip(1)], 65539: [flip(0)]}
+    await run_for(65539 + 26, at)
+    got.append(md._close())
+    want.append(0)
+    await run_for(150, {34: [flip(0)]})
+    dut._log.info("W directed: got %s want %s", got, want)
+    assert got == want, (got, want)
+    # random part: triggers 4-15 cycles apart (q1 queued), other channels' edges around them
+    for ev in range(30):
+        at = {}
+        t = 10
+        for k in range(rng.choice([1, 2, 2, 3])):
+            at.setdefault(t, []).append(flip(0))
+            at.setdefault(t + 2, []).append(flip(0))
+            t += rng.randint(4, 15)
+        for _ in range(rng.randint(1, 4)):
+            at.setdefault(rng.randint(0, t + 12), []).append(flip(rng.choice([1, 2, 3])))
+        await run_for(t + 150, at)
+    assert md.state == "running"
 
 
 @cocotb.test()

@@ -34,7 +34,7 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 5 | **Snapshot tests and the second trigger term:** `tsts` + flag A, `trigq` | E2, K | snapshot.v, engine.v | lockstep with `i2c_fm_referee.s` on synthetic waves; snap formal (level / trig / armed copied with the entry) | 1 |
 | 6 | **Candidate M:** SEEN per register (cleared by the Referee's start only), OLD-OK / YOUNG at TSGET, `m_rule` (+-8,192), the SEEN rule of reporting JUDGEs, (O2) +-64 for flag JUDGEs | M | edge_ts.v, snapshot.v, engine.v, verdict.v | M1-M6 (M4 / M5 in the prove4 / prove8 harness, free mux word); negative controls (young = fresh; pre-RUN X; fresh not-SEEN end exact) | 2 |
 | 7 | **Per-channel short-level taint (built 8 December):** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
-| 8 | **Close-edge windows:** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
+| 8 | **Close-edge windows (built 8 December):** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
 | 9 | **`tnow`:** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
 | 10 | **MUST (since 5 December):** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
 | 11 | **SHOULD, cut first:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
@@ -319,13 +319,63 @@ I, L, the symmetric option (owner).
   or a flag JUDGE when that end is SEEN); AGE counts as specified; a short bit rises only with an edge of its
   channel; no taint without a valid snapshot. Slice 6's M properties now require untainted ends (the
   induction step found the old ones false under F, as it should).
-- X-start reset check: 79 control registers, 0 X (AGE, the short bits and the tags reset with `rst_n`).
+- X-start reset check: 79 control registers, 0 X at the slice's commit; the check's list did not yet name the
+  new registers. Extended with slice 8 (AGE, the short bits, the taint tags, the snapshot's taint records): 0 X.
 - Mutants (11, each restored after): ash as `<` instead of `<=`, AGE not saturating, the short bit
   without the level after it, the snapshot close ignoring ash, closing the wrong kind, the tag's own close
   missing, TSGET's OPEN ignoring this cycle's edge and FX without the taint fail the lockstep (most within
   seconds: the taint state is compared every cycle); an old SEEN end ignoring the taint passed every
   lockstep test until `lockstep_f_taint_old_young_and_open` was written, which fails it. FX without the
   taint and ash as `<` also fail engine `prove` on their own.
+- **Area and timing:** from the hardening run of this slice (README).
+
+## Slice 8 as built
+
+- **Where it lives:** `src/snapshot.v`, next to the queue it marks. TWIN comes from the image's configuration
+  words P + 33 .. P + 36 ({fall, rise}, 6 bits each, stored since slice 1); the snapshot gets `now` and the
+  two TWIN vectors from the engine. Flag W of the head (`sn_w`) is a flip-flop, so the branch condition mux
+  (`br_flag`, code 14 / 15) only gains an input from a register: the fetch -> branch -> next pc loop, the
+  chip's tightest path after the timing fix (+2.61 ns), gets one wider mux and nothing else.
+- **Before side** (at a trigger's acceptance, cycle r): w = the largest TWIN of this cycle's trigger edges
+  (a max over at most 8 values); each latest edge of a channel that is not a trigger channel, not stale,
+  2 .. w cycles old (8 subtractions of the latched timestamps from `now`, from registers) makes the pending
+  trigger's `pw` 1. It is kept until the capture in r + 2.
+- **After side:** each slot (head, q1) keeps W and its trigger's age (`hd_wa` / `q1_wa`: 3 in the cycle
+  after the capture, +1 per cycle, saturating at 127, so a window of at most 63 cycles closes by itself). In
+  every cycle an edge of a channel that is not one of the slot's trigger channels (the entry's tm_r | tm_f),
+  with the slot's age <= TWIN[that channel][that direction], sets the slot's W. The capture cycle (age 2)
+  marks the captured entry; a shift carries q1's W and age into the head; the released head after a REL
+  that emptied the queue keeps being marked. A lost capture keeps nothing (no snapshot to read).
+- **The two one-cycle relations** (the fifth review's finding 1): the mark is set in the edge's report cycle
+  k and is the register a BR in k + 1 reads; WAITP on inputs 12-15 reads edge_ts's s2, the stage edge_ts
+  reports from, so a `waitp` that ends on an edge ends in its report cycle.
+- Model: `BUILT = 8`; the wrapper reports the head's W and the lockstep compares it every cycle (and the pc,
+  so the branch reads the same W). `test/tools/test_wrapper_spike.py` runs the spike's W regressions through
+  the wrapper: the after side (any edge of another channel), the before side (the trigger's own window), the
+  trigger's own channel never counts, every open snapshot marked, review 9's F5 (TWIN in force from the
+  first cycle, four placements, and its negative control), the fifth review's two one-cycle relations (they
+  hold, and shifting either breaks the I2C referee) and the I2C referee testing W only after every window
+  has closed: 11 more tests.
+- Lockstep: `lockstep_w_windows_before_after_and_queued` (TWIN written into the configuration words, which
+  the test assembler leaves 0): one CH1 edge per event at -9 .. +10 cycles from the trigger and a CH0 fall 2
+  cycles after it, with the expected W computed in the test from the spec's rule (before: 2 .. TWIN[CH0]
+  [rise]; after: 2 .. TWIN[CH1][the edge's direction]; 0-1 apart: ORD; own channel: never) and checked
+  when every window has closed: 21 of 21 agree with the model and the RTL, and a stale edge that reads 3
+  cycles old through the timestamp's wrap never counts; then 30 random events with
+  triggers 4-15 cycles apart (q1 queued, released heads) and edges of CH1-CH3 around them.
+  `lockstep_i2c_fm_referee` now runs with W on (its program sets `.twin` and branches on `jw`). 13 tests.
+- Formal: engine `prove`: P-W1 (in a report cycle the level WAITP sees is already the new one). `snap`:
+  P-W2 with ghosts (the cycle each pending / head / q1 trigger was accepted, from a counting `now`), so the
+  window age is measured independently of the hardware's counter: the ages agree until saturation; while the
+  head stays, an edge in its window makes W 1 in the next cycle, W never falls and rises only so.
+- X-start reset check: 95 control registers (slice 7's and slice 8's added: AGE, SHBR / SHBF, the taint
+  tags, the snapshot's taint records, `pw`, the slots' W and ages), 0 X.
+- Mutants (10, each restored after): the before side counting an edge 1 cycle away (ORD), counting the
+  trigger's own channel, the after side counting the own channel or swapping the directions' windows, the
+  capture's age 2 instead of 3, the capture cycle's edges not marked, q1 never marked, the released head not
+  marked, and the branch reading W as 0 fail the lockstep (the directed test, the random programs or the
+  I2C referee); the before side ignoring the stale bit passed until the directed test got a CH1 edge
+  65,539 cycles before the trigger (3 cycles old through the 16-bit wrap), which fails it.
 - **Area and timing:** from the hardening run of this slice (README).
 
 ## Timing fix (3 December, between slices 2 and 3)

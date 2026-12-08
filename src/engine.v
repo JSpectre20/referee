@@ -491,6 +491,10 @@ module engine #(
   wire [3:0] sn_rseen, sn_fseen;  // ISA v1 M: SEEN, copied with the entry
   wire [15:0] sn_r;  // ISA v1 M: the head's trigger report cycle
   wire [3:0] sn_rshb, sn_fshb, sn_open;  // ISA v1 F: the head's short bits and OPEN mask
+  wire       sn_w;  // ISA v1 W (slice 8): flag W of the head, a register in src/snapshot.v
+  // TWIN[ch] (image words P + 33 .. P + 36, {fall[11:6], rise[5:0]}, stored since slice 1)
+  wire [23:0] twin_r = {cfg[3][5:0], cfg[2][5:0], cfg[1][5:0], cfg[0][5:0]};
+  wire [23:0] twin_f = {cfg[3][11:6], cfg[2][11:6], cfg[1][11:6], cfg[0][11:6]};
 
   // ISA v1 F (RTL v1 slice 7; ISA-V1-DIFF 2.F "Hardware"): the short-level
   // taint's per-channel state. SHORT[ch] is image configuration (P + 37 / 38,
@@ -603,10 +607,13 @@ module engine #(
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
   wire        sho_bit = f_msb ? SR[15] : SR[0];
   wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z, U and W
-  // read 0 until their slices (docs/rtl-v1-plan.md), so !Z, !U, !W are always taken
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z and U read
+  // 0 (Z until slice 11; U is the dropped bit stuffing's), so !Z, !U are always
+  // taken. W (slice 8) is the head snapshot's flag W: a flip-flop in
+  // src/snapshot.v, so the branch mux only gains an input from a register (the
+  // fetch -> branch -> next pc loop is the chip's tightest path)
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
-                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : 1'b0;
+                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
   // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
   wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
                            ((op == OP_LOOP) && (RC != 8'd0));
@@ -979,13 +986,13 @@ module engine #(
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
           .et_last_fall(et_last_fall), .et_level3(et_level3), .et_rise_seen(et_rise_seen), .et_fall_seen(et_fall_seen),
-          .et_rshb(SHBR), .et_fshb(SHBF), .ash(ash),
+          .et_rshb(SHBR), .et_fshb(SHBF), .ash(ash), .now(now), .twin_r(twin_r), .twin_f(twin_f),
           .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
           .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
           .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f),
           .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r),
-          .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open)
+          .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open), .sn_w(sn_w)
 `ifdef FORMAL
           , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
@@ -1009,12 +1016,13 @@ module engine #(
       assign {sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = 20'd0;
       assign {sn_rseen, sn_fseen, sn_r} = 24'd0;
       assign {sn_rshb, sn_fshb, sn_open} = 12'd0;
+      assign sn_w = 1'b0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
-      wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
+      wire _unused_et = &{1'b0, twin_r, twin_f, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
                           et_missed, et_last_fall, et_level3, et_rise_seen, et_fall_seen, trig_mr, trig_mf, hit_mr, hit_mf, tq_mr, tq_mf,
                           rel_now, rd_now, resync_now, desync_now};
     end

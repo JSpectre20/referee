@@ -359,6 +359,13 @@ module engine_sys #(
   (* anyconst *) reg [2:0] f_gidx;  // any global config word
   integer fp;
 
+  // -- ISA v1 W (slice 8), P-W1 (the fifth review's finding 1, relation 1): WAITP
+  //    on inputs 12-15 sees a judge channel's new level in the very cycle edge_ts
+  //    reports that channel's edge (both read the synchronizer's s2; the
+  //    engines' in_sync[15:12] is et_level). So a `waitp` that ends on an edge
+  //    ends in its report cycle.
+  always @(*) if (rst_n) assert ((et_rise & ~et_level) == 4'd0 && (et_fall & et_level) == 4'd0);
+
   always @(posedge clk) begin
     if (rst_n && f_past) begin
       // the global config (pin owners and modes, channel mux) changes only by a

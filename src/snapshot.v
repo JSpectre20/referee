@@ -98,6 +98,23 @@
  * queue (TSGET can still read it). An empty q1 slot is closed too: harmless,
  * since a capture into it writes the whole record.
  *
+ * ISA v1 W (RTL v1 slice 8, close-edge windows, ISA-V1-DIFF 2.W): two edges on
+ * different channels are CLOSE when the later one is reported 2 .. TWIN[its
+ * channel][its direction] cycles after the earlier one (TWIN: image
+ * configuration, 6 bits each). Flag W of the head = its trigger edge is close
+ * to an edge of another channel. BEFORE side, when a trigger is accepted in
+ * cycle r: the latest edge of each channel that is not a trigger channel, not
+ * stale and 2 .. w cycles old, w = the largest window of the trigger's own
+ * edges (8 age compares from the latched timestamps): kept in `pw` until the
+ * capture. AFTER side: each slot keeps W and the age of its trigger (cycles
+ * since r: 3 in the cycle after the capture, saturating at 127, so a window of
+ * at most 63 closes by itself); in every cycle an edge of a channel that is not
+ * one of the slot's trigger channels, with the slot's age <= TWIN[ch][dir],
+ * sets the slot's W (in the capture cycle itself, age 2, into the captured
+ * entry). The mark is set in the edge's report cycle k and is the register a
+ * BR in k + 1 reads (relation 2 of 2.W). The released head after a REL that
+ * emptied the queue keeps being marked, as it stays readable.
+ *
  * `clear` (a RUN starting) empties everything: no valid snapshot, epoch 0,
  * no pending capture, poisoned, and the 2- and 3-cycle report history.
  */
@@ -136,6 +153,9 @@ module snapshot #(
     input  wire [     N-1:0] et_rshb,    // F: the short bit of each channel's rise register (engine)
     input  wire [     N-1:0] et_fshb,    // F: ... and of its fall register
     input  wire [     N-1:0] ash,        // F: AGE[ch] <= SHORT[ch] (the level an edge now would end is short)
+    input  wire [  TS_W-1:0] now,        // W: the cycle counter (edge_ts's timestamps are its values)
+    input  wire [   6*N-1:0] twin_r,     // W: TWIN[ch][rise] at [6*ch +: 6] (image configuration)
+    input  wire [   6*N-1:0] twin_f,     // W: TWIN[ch][fall]
 
     output wire              S,          // the queue holds a snapshot
     output reg               valid,      // a snapshot was taken since the RUN started
@@ -163,7 +183,8 @@ module snapshot #(
     output wire [  TS_W-1:0] sn_r,       // M: the head's trigger report cycle (its trigger edges' timestamp)
     output wire [     N-1:0] sn_rshb,    // F: the head's short bits (rise / fall registers) ...
     output wire [     N-1:0] sn_fshb,
-    output wire [     N-1:0] sn_open     // F: ... and its OPEN mask
+    output wire [     N-1:0] sn_open,    // F: ... and its OPEN mask
+    output wire              sn_w        // W: flag W of the head (its trigger edge is close to another channel's edge)
 `ifdef FORMAL
     ,
     output wire [       1:0] f_cap_stage,
@@ -250,6 +271,53 @@ module snapshot #(
   wire [3*N-1:0] q1_t_d = tc_close(cap_q1 ? ent_t : q1_t, cap_q1 ? et_last_fall : q1_last, evc, ash);
   assign {sn_rshb, sn_fshb, sn_open} = hd_t;
 
+  // ISA v1 W: the before side, at acceptance. w_trig = the largest window of this
+  // cycle's trigger edges; a channel's latest edge of either kind, not a trigger
+  // channel, not stale, 2 .. w_trig cycles old: close.
+  wire [N-1:0] chs_new = hit_r | hit_f;
+  reg  [5:0] w_trig;
+  reg        pw_d;
+  integer wi;
+  always @(*) begin
+    w_trig = 6'd0;
+    for (wi = 0; wi < N; wi = wi + 1) begin
+      if (hit_r[wi] && twin_r[6*wi+:6] > w_trig) w_trig = twin_r[6*wi+:6];
+      if (hit_f[wi] && twin_f[6*wi+:6] > w_trig) w_trig = twin_f[6*wi+:6];
+    end
+    pw_d = 1'b0;
+    for (wi = 0; wi < N; wi = wi + 1)
+      if (!chs_new[wi])
+        pw_d = pw_d || w_before(now - et_rise_ts[wi*TS_W+:TS_W], et_rise_stale[wi], w_trig)
+                    || w_before(now - et_fall_ts[wi*TS_W+:TS_W], et_fall_stale[wi], w_trig);
+  end
+  function w_before(input [TS_W-1:0] d, input stale, input [5:0] w);
+    w_before = !stale && (d[TS_W-1:6] == {(TS_W - 6) {1'b0}}) && (d[5:0] >= 6'd2) && (d[5:0] <= w);
+  endfunction
+  // the after side: this cycle's edges mark a record whose trigger is `a` cycles
+  // old (a >= 2) and whose trigger channels are `c`
+  function w_mark(input [6:0] a, input [N-1:0] c, input [N-1:0] er, input [N-1:0] ef,
+                  input [6*N-1:0] tr, input [6*N-1:0] tf);
+    integer k;
+    begin
+      w_mark = 1'b0;
+      for (k = 0; k < N; k = k + 1)
+        if (!c[k]) w_mark = w_mark || (er[k] && a <= {1'b0, tr[6*k+:6]}) || (ef[k] && a <= {1'b0, tf[6*k+:6]});
+    end
+  endfunction
+  reg pw;  // the pending trigger's before-side W (accepted in r, captured in r + 2)
+  reg hd_w, q1_w;  // W of the head / of q1
+  reg [6:0] hd_wa, q1_wa;  // their triggers' age (cycles since r), saturating at 127
+  wire [N-1:0] hd_chs = sn_tm_r | sn_tm_f, q1_chs = q1[5*N+:N] | q1[4*N+:N];  // (the entry's tm_r / tm_f)
+  wire ent_w = pw || w_mark(7'd2, tm_r | tm_f, et_rise, et_fall, twin_r, twin_f);
+  wire q1_wm = q1_w || w_mark(q1_wa, q1_chs, et_rise, et_fall, twin_r, twin_f);
+  wire hd_wm = hd_w || w_mark(hd_wa, hd_chs, et_rise, et_fall, twin_r, twin_f);
+  wire [6:0] q1_wa1 = (&q1_wa) ? q1_wa : q1_wa + 7'd1, hd_wa1 = (&hd_wa) ? hd_wa : hd_wa + 7'd1;
+  wire hd_w_d = cap_hd ? ent_w : shift ? q1_wm : hd_wm;
+  wire [6:0] hd_wa_d = cap_hd ? 7'd3 : shift ? q1_wa1 : hd_wa1;
+  wire q1_w_d = cap_q1 ? ent_w : q1_wm;
+  wire [6:0] q1_wa_d = cap_q1 ? 7'd3 : q1_wa1;
+  assign sn_w = hd_w;
+
   // next state (reset and RUN are applied after this, below)
   wire [EW-1:0] hd_d = cap_hd ? ent : shift ? q1 : hd;
   wire [EW-1:0] q1_d = cap_q1 ? ent : q1;
@@ -267,6 +335,11 @@ module snapshot #(
     hd <= clr ? {EW{1'b0}} : hd_d;
     q1 <= clr ? {EW{1'b0}} : q1_d;
     hd_t <= clr ? {3 * N{1'b0}} : hd_t_d;
+    pw <= !clr && (new_pending ? pw_d : pw);
+    hd_w <= !clr && hd_w_d;
+    q1_w <= !clr && q1_w_d;
+    hd_wa <= clr ? 7'd127 : hd_wa_d;  // (127: no window open)
+    q1_wa <= clr ? 7'd127 : q1_wa_d;
     q1_t <= clr ? {3 * N{1'b0}} : q1_t_d;
     q1_gap <= !clr && q1_gap_d;
     gap_pend <= !clr && gap_pend_d;
@@ -441,6 +514,48 @@ module snapshot #(
       cover ($past(shift) && poison && !$past(poison));  // a gap poisons when its snapshot becomes the head
       cover (!poison && $past(poison));  // RESYNC after a read
       cover ($past(sn_open[0]) && !sn_open[0] && sn_fshb[0] && !$past(sn_fshb[0]) && !$past(head_new));  // F: a short level closed
+    end
+  end
+
+  // -- ISA v1 W (slice 8), P-W2 (the fifth review's finding 1, relation 2). Ghosts:
+  //    `now` counts cycles (assumed here, where it is free), f_pr / f_hr / f_qr are
+  //    the cycle the pending / head / q1 trigger was accepted (r), so the head's
+  //    window age f_hage = now - r is measured without the hardware's counter.
+  //    While the head stays: an edge of a channel that is not one of its trigger
+  //    channels, reported in cycle k with the head's age 2 .. TWIN[ch][dir], makes
+  //    W 1 in k + 1 (the register a BR in k + 1 reads); W never falls, and rises
+  //    only so. The hardware age equals the ghost age until it saturates.
+  reg f_nv = 1'b0;
+  reg [TS_W-1:0] f_pr, f_hr, f_qr;
+  always @(posedge clk) begin
+    f_nv <= 1'b1;
+    if (f_nv) assume (now == $past(now) + {{(TS_W - 1) {1'b0}}, 1'b1});
+    if (new_pending) f_pr <= now;
+    if (cap_hd) f_hr <= f_pr; else if (shift) f_hr <= f_qr;
+    if (cap_q1) f_qr <= f_pr;
+  end
+  wire [TS_W-1:0] f_hage = now - f_hr;
+  reg f_win;  // an edge in the head's window this cycle
+  integer fw;
+  always @(*) begin
+    f_win = 1'b0;
+    for (fw = 0; fw < N; fw = fw + 1)
+      if (!hd_chs[fw] && f_hage >= 2 && f_hage < 64)
+        f_win = f_win || (et_rise[fw] && f_hage[5:0] <= twin_r[6*fw+:6]) || (et_fall[fw] && f_hage[5:0] <= twin_f[6*fw+:6]);
+  end
+  always @(posedge clk) begin
+    // the ages: the pending trigger is 1 / 2 cycles old in the capture pipeline,
+    // the head's and q1's hardware ages equal the ghosts' until they saturate
+    if (rst_n && f_nv) begin
+      if (cap_stage == 2'd1) assert (now - f_pr == {{(TS_W - 1) {1'b0}}, 1'b1});
+      if (cap_stage == 2'd2) assert (now - f_pr == {{(TS_W - 2) {1'b0}}, 2'd2});
+      if (valid && hd_wa != 7'd127) assert (f_hage == {{(TS_W - 7) {1'b0}}, hd_wa});
+      if (n == 2'd2 && q1_wa != 7'd127) assert (now - f_qr == {{(TS_W - 7) {1'b0}}, q1_wa});
+    end
+    if (rst_n && f_up >= 3'd4 && valid && !$past(head_new) && $past(valid)) begin
+      if ($past(f_win && hd_wa != 7'd127)) assert (sn_w);
+      if ($past(sn_w)) assert (sn_w);
+      if (sn_w && !$past(sn_w)) assert ($past(f_win));
     end
   end
 
