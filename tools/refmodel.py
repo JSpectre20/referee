@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 8  # the last RTL v1 slice built
+BUILT = 9  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -280,7 +280,9 @@ class V1Engine(model_v1.Model):
             o["poison"] = self.poison
             for r in ("X", "Y"):
                 o["F" + r], o["O" + r], o["E" + r] = self.tag[r][:3]
-        if self.sw["M"]:  # the M tags as the RTL keeps them: OLD-OK, YOUNG (F = 0), SEEN, from a valid snapshot
+        if self.sw["M"] and self.referee:  # the M tags as the RTL keeps them: OLD-OK, YOUNG (F = 0), SEEN, from a
+            # valid snapshot (the Referee's: the Player's are tied to 0 in the RTL and nothing reads them; since slice
+            # 9 its `tnow` would load NOW tags in the model)
             for r in ("X", "Y"):
                 t = self.tag[r]
                 mt = t[4]
@@ -294,6 +296,8 @@ class V1Engine(model_v1.Model):
             o["SHBR"] = sum(ed.shb[ch][0] << ch for ch in range(4))
             o["SHBF"] = sum(ed.shb[ch][1] << ch for ch in range(4))
             o["TNTX"], o["TNTY"] = self._tainted(self.tag["X"]), self._tainted(self.tag["Y"])
+        if self.sw["T"] and self.referee:  # the NOW tags (slice 9): the register was written by `tnow`
+            o["NWX"], o["NWY"] = (int(bool((self.tag[r][4] or {}).get("now"))) for r in ("X", "Y"))
         if self.sw["W"] and self.referee:  # flag W of the head (slice 8), the register a BR reads
             o["W"] = self._close()
         if self.sw["A"]:

@@ -95,6 +95,8 @@ class Lockstep:
             if "AGE" in ob:  # ISA v1 F (slice 7), the Referee only: AGE, the short bits, the tags' taint
                 rtl.update(AGE=int(e.AGE.value), SHBR=int(e.SHBR.value), SHBF=int(e.SHBF.value),
                            TNTX=int(e.tnt_x.value), TNTY=int(e.tnt_y.value))
+            if "NWX" in ob:  # ISA v1 T (slice 9), the Referee only: the NOW tags
+                rtl.update(NWX=int(e.NWX.value), NWY=int(e.NWY.value))
             if "W" in ob:  # ISA v1 W (slice 8), the Referee only: the head's flag W
                 rtl["W"] = int(e.sn_w.value)
             want = dict(ob, state=ST[ob["state"]], status=me.status())
@@ -1211,6 +1213,99 @@ isw:    rel
             at.setdefault(rng.randint(0, t + 12), []).append(flip(rng.choice([1, 2, 3])))
         await run_for(t + 150, at)
     assert md.state == "running"
+
+
+@cocotb.test()
+async def lockstep_t_tnow_long_side_liveness_and_live_stale(dut):
+    """Slice 9 (ISA v1 T, `tnow`) in lockstep. The trigger is CH0's fall; X = that fall; the program waits 150
+    cycles (or until CH0 rises: `waitp` on input 12, CH0's level), then `tnow Y` and judges max 100 / min 100
+    cycles; while CH0 is still low it waits up to 16,368 more cycles and judges again. Lows of 50 and 120
+    cycles have ended before the TNOW: X is no longer its channel's latest edge, so both JUDGEs are CAN'T
+    TELL (FX), the liveness check. A low of 300 cycles is still going on: max VIOLATION / min PASS, m = NOW
+    - X exact (the raw slot). A low of 17,000 cycles: the same at the first TNOW, and at the second X's
+    register has gone stale (its LIVE stale bit, review 9 F1): m = +8,192, one-sided. Never a max PASS or a
+    min VIOLATION. The 300-cycle low comes after a 17,000-cycle idle, so the rise register is stale while X
+    (the fall) is fresh: the live stale bit must be X's own kind's. Each event starts poisoned (DESYNC at
+    the end of the previous one) and runs `tnow` then RESYNC first: `tnow` is not a read of the snapshot,
+    so that RESYNC leaves the poison (the poison is compared every cycle). The NOW tags are compared every
+    cycle, the verdicts here."""
+    rng = random.Random(111)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, max, 100
+.bound 1, min, 100
+        trig CH0, fall
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tnow Y             ; not a read of the snapshot: this RESYNC must not clear the poison
+        resync
+        tsget X, 0, fall
+        resync             ; (the snapshot read: clears the poison)
+        tmon 150
+        waitp 12, 1        ; CH0 back high ends the wait early
+        tnow Y
+        judge 0, raw
+        judge 1
+        tmon 1023, x16
+        waitp 12, 1
+        jnt  done          ; CH0 rose: no second TNOW
+        tnow Y
+        judge 0, raw
+        judge 1
+done:   desync             ; poisoned again: the next event's first RESYNC must leave it so
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    lv = [1, 0, 0, 0]  # CH0 idles high
+    ls.ui = 1 << 4
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    words = []
+    pop0 = ls.md.verdict_pop
+
+    def pop():
+        v = pop0()
+        words.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running"
+    for low in (50, 120, 300, 17000):
+        if low == 300:  # a long idle first: CH0's rise register is stale while its fall (X) is fresh
+            await run_for(17000)
+        await run_for(low + 400, {10: [flip(0)], 10 + low: [flip(0)]})
+    hs, raws, k = [], [], 0
+    while k < len(words):
+        if words[k] is None:
+            k += 1
+            continue
+        hs.append(words[k])
+        if words[k] >> 8 & 1:
+            raws.append(words[k + 1])
+            k += 1
+        k += 1
+    v = [(["INDET", "PASS", "VIOL"][h >> 14], h >> 4 & 15, h >> 13 & 1) for h in hs]
+    dut._log.info("T: verdicts %s raws %s", v, raws)
+    assert v == [("INDET", 0, 1), ("INDET", 1, 1), ("INDET", 0, 1), ("INDET", 1, 1),
+                 ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0)], v
+    assert 150 <= raws[2] < 170 and 150 <= raws[3] < 170 and raws[4] == 8192, raws
 
 
 @cocotb.test()

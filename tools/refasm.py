@@ -36,8 +36,8 @@ reported.
 Encodings are ISA v1's (RTL v1 slice 2; isa.yaml): 7-bit address (a target must be below the
 engine's size: ISA-V1-DIFF 7, post-tag diff 3), 4-bit branch condition, `trig <mask>, e`, the
 new opcodes. Bounds are ISA v1's D (RTL v1 slice 4): {n_lo[19:4]}, {n_lo[3:0], 0, is_max,
-width[9:0]}, n_lo signed. The v1-only directives (.bus, .line, .rx, .twin, .tshort, `tnow`) are
-spike/asm_v1.py's until their slices.
+width[9:0]}, n_lo signed. `tnow X|Y` (ISA v1 T, RTL v1 slice 9) is TSGET
+with e = any. The v1-only directives (.bus, .line, .rx, .twin, .tshort) are spike/asm_v1.py's.
 
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
     python3 tools/refasm.py prog.s --image                    the engine image (P + 39 words) + CRC
@@ -283,6 +283,10 @@ class Assembler:
     def encode(self, mnemonic, args):
         if mnemonic in T.ALIASES:
             return self.encode("br", [T.ALIASES[mnemonic]] + args)
+        if mnemonic == "tnow":  # ISA v1 T (RTL v1 slice 9): `tnow X|Y` = TSGET with e = any, ch 0
+            if len(args) != 1 or args[0].strip().upper() not in ("X", "Y"):
+                raise AsmError("tnow takes X or Y")
+            return self.encode("tsget", [args[0], "0", "any"])
         if mnemonic not in T.INSTR:
             raise AsmError(f"unknown instruction {mnemonic!r}")
         if not self.has_bounds and mnemonic in REFEREE_ONLY:
@@ -330,8 +334,6 @@ class Assembler:
             # names CH0..CH3 joined by | are accepted (as spike/asm_v1.py), so an old source cannot
             # silently select a different channel.
             raise AsmError("trig takes a channel mask in v1: write CH0, CH1, CH0|CH1 ... (not a channel number)")
-        if mnemonic == "tsget" and values.get("e") == T.ENUMS["e"]["any"]:
-            raise AsmError("tsget needs rise, fall or last (`tnow` is ISA v1's T, not built yet)")
         if mnemonic == "shi" and values.get("sm") == T.ENUMS["sm"]["crc"]:
             raise AsmError("shi has no crc mode")
         return [encode_word(mnemonic, values)]

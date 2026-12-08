@@ -28,7 +28,13 @@ Slice 8 (W, review 9 F5, the fifth review's finding 1): flag W's after side (any
 channel), before side (with the trigger's own window), never the trigger's own channel, every open
 snapshot marked (not only the newest), TWIN in force from the first cycle (four placements) with its
 negative control, the two one-cycle relations (they hold, and shifting either breaks the I2C referee),
-and the I2C referee testing W only after every window has closed."""
+and the I2C referee testing W only after every window has closed.
+
+Slice 9 (T, `tnow`; review 9 F1, review 10 N1): the NOW path judges the long side only while the level
+lasts (and without the liveness check both answers go wrong), long waits up to 63,750 cycles never answer
+the short side (the live stale bit), a NOW kept across an epoch reuse is refused (with its positive and
+negative controls), and the UART and SPI referees report a stuck line without waiting for its end edge
+(with their negative controls)."""
 
 import subprocess
 import sys
@@ -77,6 +83,18 @@ SLICE8 = [
     "test_ref_i2c_analog.py::test_review5_wtiming_the_two_one_cycle_relations_hold_and_are_needed",
     "test_ref_i2c.py::test_sda_event_tests_w_only_after_every_window_has_closed",
 ]
+SLICE9 = [
+    "test_v1_core.py::test_tnow_judges_the_long_side_only_while_the_level_lasts",
+    "test_v1_core.py::test_tnow_negative_control_without_the_liveness_check",
+    "test_review9.py::test_f1_tnow_long_wait_never_answers_the_short_side",  # (5 waits)
+    "test_review10.py::test_n1_tnow_kept_across_an_epoch_reuse_is_refused",  # (12)
+    "test_review10.py::test_n1_positive_control_fresh_tnow_still_answers",  # (3)
+    "test_review10.py::test_n1_negative_control_ignoring_the_now_tag_gives_wrong_verdicts",
+    "test_ref_uart.py::test_tnow_stuck_low_is_reported_without_waiting_for_the_end_edge",  # (3)
+    "test_ref_uart.py::test_tnow_negative_control_without_the_level_test_and_the_liveness_check",
+    "test_ref_spi.py::test_tnow_cs_held_low_too_long_is_reported_without_waiting_for_the_cs_rise",  # (6)
+    "test_ref_spi.py::test_tnow_spi_negative_control_without_the_level_test_and_the_liveness_check",
+]
 
 RUNNER = """
 import sys
@@ -99,7 +117,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7, *SLICE8], cwd=tests, capture_output=True, text=True,
-                       timeout=600)
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7, *SLICE8, *SLICE9], cwd=tests, capture_output=True, text=True,
+                       timeout=1200)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5 + len(SLICE8) + 3} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6; f5: 4)
+    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5 + len(SLICE8) + 3 + 34} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6; f5: 4; slice 9: 34)

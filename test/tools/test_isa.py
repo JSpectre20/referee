@@ -88,7 +88,11 @@ def test_aliases_and_enums():
     assert refasm.decode_word(w[4]) == ("trig", {"tm": 4, "e": 1})
     assert refasm.decode_word(w[5]) == ("trig", {"tm": 9, "e": 3})
     assert refasm.decode_word(w[6]) == ("br", {"c": T.ENUMS["c"]["nW"], "a": 0})
-    for bad in ("trig CH0, last", "trig 1, rise", "tsget X, 0, any", "shi 3, crc"):
+    # ISA v1 T (RTL v1 slice 9): `tnow X|Y` is TSGET with e = any, ch 0 (refused before slice 9)
+    _, w = asm("tnow X\ntnow Y\ntsget Y, 0, any")
+    assert [refasm.decode_word(x) for x in w] == [("tsget", {"r": 0, "ch": 0, "e": 3}), ("tsget", {"r": 1, "ch": 0, "e": 3}),
+                                                 ("tsget", {"r": 1, "ch": 0, "e": 3})]
+    for bad in ("trig CH0, last", "trig 1, rise", "shi 3, crc", "tnow", "tnow Z", "tnow X, Y"):
         with pytest.raises(refasm.AsmError):
             asm(bad)
 
