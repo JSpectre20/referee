@@ -118,7 +118,7 @@ class Lockstep:
         await FallingEdge(d.clk)
         self.compare()
         if read_shadow:  # the stats shadow through the host read port (combinational)
-            for idx in range(5):
+            for idx in range(6):  # (pass, viol, indet, min, max, poisoned: slice 10)
                 d.h_stats_idx.value = idx
                 await Timer(1, unit="ns")
                 assert int(d.stats_rdata.value) == md.stats_read(idx), f"cycle {self.cycle}: stats idx {idx}"
@@ -299,9 +299,9 @@ async def random_traffic(ls, rng, cycles):
         elif r < 0.22:
             ops.append(("vf",))
         elif r < 0.23:
-            ops.append(("latch", rng.randrange(4)))
+            ops.append(("latch", rng.randrange(16)))  # (16 bounds since slice 10)
         elif r < 0.235:
-            ops.append(("sclear", rng.randrange(4)))
+            ops.append(("sclear", rng.randrange(16)))
         elif r < 0.24:
             ops.append(("lclear",))
         elif r < 0.243:
@@ -337,7 +337,13 @@ async def lockstep_random_programs(dut):
     refused, started = [0, 0], [0, 0]
     for prog in range(seeds):
         pins, mux = random_config(rng)
-        glob = refasm.global_image(pins, mux)
+        g = None
+        if rng.random() < 0.5:  # ISA v1 G (slice 10): the non-PASS pulse, usually configured right (owner 3,
+            gpin = rng.randrange(15)  # push-pull); otherwise both RUN checks must refuse the images
+            if rng.random() < 0.85:
+                pins[gpin] = (3, 1)
+            g = (gpin, rng.randint(1, 16), rng.random() < 0.3)
+        glob = refasm.global_image(pins, mux, g=g)
         await halt_all(ls)
         imgs = [random_image(rng, pins, e) for e in (0, 1)]
         bad = [rng.random() < 0.1 for e in (0, 1)]
@@ -619,9 +625,9 @@ loop:   tmon 1023, x16
             if r < 0.30:
                 ops.append(("vf",))
             elif r < 0.33:
-                ops.append(("latch", rng.randrange(4)))
+                ops.append(("latch", rng.randrange(16)))  # (16 bounds since slice 10)
             elif r < 0.35:
-                ops.append(("sclear", rng.randrange(4)))
+                ops.append(("sclear", rng.randrange(16)))
             elif r < 0.37:
                 ops.append(("stclear",))
             await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops, read_shadow=ls.latched)
@@ -1306,6 +1312,85 @@ done:   desync             ; poisoned again: the next event's first RESYNC must 
     assert v == [("INDET", 0, 1), ("INDET", 1, 1), ("INDET", 0, 1), ("INDET", 1, 1),
                  ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0)], v
     assert 150 <= raws[2] < 170 and 150 <= raws[3] < 170 and raws[4] == 8192, raws
+
+
+@cocotb.test()
+async def lockstep_stats_16_bounds_and_g_pulse(dut):
+    """Slice 10 (ISA v1 stats, G) in lockstep. The program judges CH1's rise to the trigger (CH0's rise)
+    against all 16 bounds, half of them first while poisoned (a DESYNC before the first JUDGEs of an event:
+    those count in the poisoned counter only), with limits that give PASS, VIOLATION and CAN'T TELL; then
+    the host latches every slot and reads all 6 shadow words (compared with the model: pass, viol, indet,
+    min, max (bounds 0-3 only), poisoned), clears a few and reads again. Bounds 4-15 judge the mirrored
+    pair (m = -gap), so a min / max wrongly kept for them would change bounds 0-3's. The G pulse is enabled on
+    uo pin 10 (length 5), then VIOLATION-only on uio pin 2 (length 16): the pads are compared every
+    cycle, and the pulse must be seen. Last, an enabled G whose pin is NOT configured for it (owner 1):
+    the RUN check refuses the image."""
+    rng = random.Random(1010)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    bounds = "".join(f".bound {b}, {'min' if b % 2 else 'max'}, {(20, 300, 40)[b % 3]}\n" for b in range(16))
+    src = bounds + """
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 1, rise
+        resync
+        tsget Y, 0, rise
+        desync             ; poisoned: the next 8 JUDGEs count as poisoned
+""" + "".join(f"        judge {b}\n" for b in range(8)) + """        resync
+""" + "".join(f"        judge {b}\n" for b in range(4)) + """        tsget X, 0, rise   ; the mirror for bounds 4-15: m = -gap, so a min / max kept for
+        tsget Y, 1, rise   ; them (they have none) would show in bounds 0-3's
+""" + "".join(f"        judge {b}\n" for b in range(4, 16)) + """        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    md = ls.md.ref
+    lv = [0, 0, 0, 0]
+    seen_g = [0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+            seen_g[0] += md.g_left > 0
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    async def read_all():
+        for slot in range(16):
+            await ls.tick(ops=[("latch", slot)])
+            await ls.tick(read_shadow=True)
+
+    for g, pins in (((10, 5, False), {10: (3, 1)}), ((2, 16, True), {2: (3, 1)})):
+        await halt_all(ls)
+        await ls.load(refasm.global_image(pins, g=g), img)
+        await ls.tick(ops=[("run",)])
+        await run_check(ls, 0)
+        assert md.state == "running", md.state
+        for k, gap in enumerate((30, 120, 250, 400, 30, 600)):  # CH1 rises `gap` cycles before CH0
+            await run_for(gap + 300, {10: [flip(1)], 10 + gap: [flip(0)], 40 + gap: [flip(0)], 60 + gap: [flip(1)]})
+        await read_all()
+        st = [list(x) for x in md.stats]  # (before the clears)
+        for slot in (0, 5, 15):
+            await ls.tick(ops=[("sclear", slot)])
+        await read_all()
+        assert all(md.stats[b][k] in (0, None) for b in (0, 5, 15) for k in range(6)), md.stats
+    assert seen_g[0] > 20, seen_g
+    assert all(st[b][5] > 0 for b in range(8)) and all(sum(st[b][:3]) > 0 for b in range(16)), st
+    # an enabled pulse on a pin that is not configured for it: the RUN check refuses
+    await halt_all(ls)
+    await ls.load(refasm.global_image({10: (1, 1)}, g=(10, 5, False)), img)
+    await ls.tick(ops=[("run",)])
+    for _ in range(400):
+        await ls.tick()
+        if md.state != "check":
+            break
+    assert md.state == "halted" and md.crc_fail, (md.state, md.crc_fail)
 
 
 @cocotb.test()

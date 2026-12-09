@@ -27,7 +27,7 @@ module engine_tb #(
   wire [15:0] vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [3:0] vf_count;
   reg h_stats_latch = 0, h_stats_clear = 0, h_lost_clear = 0, h_status_clear = 0, h_fault_clear = 0;
-  reg [1:0] h_stats_slot = 0;
+  reg [3:0] h_stats_slot = 0;  // (16 bounds since RTL v1 slice 10)
   reg [2:0] h_stats_idx = 0;
   wire ni;
   wire [1:0] halted, running, checking;

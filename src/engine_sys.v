@@ -97,7 +97,7 @@ module engine_sys #(
     output wire [15:0] vf_data,
     output wire [ 3:0] vf_count,
     input  wire        h_stats_latch,
-    input  wire [ 1:0] h_stats_slot,
+    input  wire [ 3:0] h_stats_slot,
     input  wire [ 2:0] h_stats_idx,
     output wire [15:0] stats_rdata,
     input  wire        h_stats_clear,
@@ -177,6 +177,26 @@ module engine_sys #(
     end
   endgenerate
 
+  // ISA v1 G (RTL v1 slice 10): the non-PASS pulse. Global word 7 = {enable[15],
+  // viol_only[14], length - 1 [7:4], pin[3:0]}. While enabled, every reporting
+  // JUDGE of the Referee whose verdict is not PASS (VIOLATION only, with
+  // viol_only; a poisoned answer is CAN'T TELL; a flag JUDGE never) drives the
+  // pin high for `length` cycles from the cycle after the verdict, restarted by
+  // the next one. The pin's config nibble must be owner 3 (unused otherwise)
+  // and push-pull, so no engine can own it: both engines' RUN checks refuse the
+  // image otherwise (g_cfg_ok). Driven only once the Referee has had a RUN start.
+  wire        g_en = glob[7][15], g_vo = glob[7][14];
+  wire [ 3:0] g_len1 = glob[7][7:4], gp_pin = glob[7][3:0];
+  wire [ 3:0] g_nib = pin_nib[4*gp_pin+:4];
+  wire        g_pin_ok = (gp_pin != 4'd15) && (g_nib == 4'b1101);  // owner 3, mode 1 (push-pull)
+  wire        g_cfg_ok = !g_en || g_pin_ok;
+  wire        g_np, g_viol;  // from the Referee's JUDGE cycle 2
+  wire        g_np1, g_viol1;  // (the Player's: always 0)
+  wire        g_fire = g_en && (g_vo ? g_viol : g_np);
+  reg  [ 4:0] g_left;  // cycles of the pulse still to come
+  wire [ 4:0] g_left_d = g_fire ? {1'b0, g_len1} + 5'd1 : (g_left != 5'd0) ? g_left - 5'd1 : 5'd0;
+  always @(posedge clk) g_left <= {5{rst_n}} & g_left_d;
+
   // judge-channel mux (word 6): 0 = ui_in[4+ch], 1..8 = uio_in[0..7]
   wire [3:0] ch_raw;
   wire [3:0] ch_src_is_ui;
@@ -251,6 +271,7 @@ module engine_sys #(
       .et_clear_missed(et_clear_missed), .run_start(run_start0),
       .owned(owned0), .od_mode(od_mode), .ni(ni),
       .gw_addr(gw_addr0), .gw_data(gw_data0), .g_crc_exp(g_crc_exp),
+      .g_cfg_ok(g_cfg_ok), .g_np(g_np), .g_viol(g_viol),
       .out_val(out_val0),
       .h_we(h_we && e0), .h_addr(h_addr), .h_wdata(h_wdata), .h_raddr(h_raddr), .h_rdata(h_rdata0),
       .h_crc_we(h_crc_we && e0), .h_crc(h_crc), .h_run(h_run && e0), .h_halt(h_halt && e0),
@@ -280,13 +301,14 @@ module engine_sys #(
       .et_clear_missed(et_clear_missed1), .run_start(run_start1),
       .owned(owned1), .od_mode(od_mode), .ni(ni),
       .gw_addr(gw_addr1), .gw_data(gw_data1), .g_crc_exp(g_crc_exp),
+      .g_cfg_ok(g_cfg_ok), .g_np(g_np1), .g_viol(g_viol1),
       .out_val(out_val1),
       .h_we(h_we && e1), .h_addr(h_addr), .h_wdata(h_wdata), .h_raddr(h_raddr), .h_rdata(h_rdata1),
       .h_crc_we(h_crc_we && e1), .h_crc(h_crc), .h_run(h_run && e1), .h_halt(h_halt && e1),
       .h_in_push(h_in_push && e1), .h_in_data(h_in_data), .in_full(in_full1),
       .h_out_pop(h_out_pop && e1), .out_data(out_data1), .out_empty(out_empty1),
       .h_vf_pop(1'b0), .vf_data(vf_data1), .vf_count(vf_count1),
-      .h_stats_latch(1'b0), .h_stats_slot(2'd0), .h_stats_idx(3'd0),
+      .h_stats_latch(1'b0), .h_stats_slot(4'd0), .h_stats_idx(3'd0),
       .stats_rdata(stats_rdata1), .h_stats_clear(1'b0),
       .h_lost_clear(1'b0), .lost(lost1), .h_status_clear(h_status_clear && e1), .h_fault_clear(h_fault_clear && e1),
       .halted(halted[1]), .running(running[1]), .checking(checking[1]),
@@ -328,24 +350,26 @@ module engine_sys #(
     end
   end
   wire [14:0] drive = (ran[0] ? owned0 : 15'd0) | (ran[1] ? owned1 : 15'd0);
+  // ISA v1 G: the pulse pin (one-hot; owner 3, so no engine drives it) and its level
+  wire [14:0] g_drv = (g_en && g_pin_ok && ran[0]) ? (15'd1 << gp_pin) : 15'd0;
+  wire        g_on = (g_left != 5'd0);
   // each pin shows its owner's value (for an unowned pin it doesn't matter)
   wire [14:0] val = (owned1 & out_val1) | (~owned1 & out_val0);
 
   generate
     for (p = 0; p < 8; p = p + 1) begin : g_uio
       // push-pull: drive the value; open-drain: drive 0 when the value is 0, else release
-      assign uio_oe[p] = drive[p] && (pp_mode[p] || !val[p]);
-      assign uio_out[p] = drive[p] && pp_mode[p] && val[p];
+      // (ISA v1 G: the pulse pin is owner 3, so drive[p] is 0 there)
+      assign uio_oe[p] = (drive[p] && (pp_mode[p] || !val[p])) || g_drv[p];
+      assign uio_out[p] = (drive[p] && pp_mode[p] && val[p]) || (g_drv[p] && g_on);
     end
   endgenerate
   // pins 8..14 -> uo_out[0,1,2,3,5,6,7]
-  assign uo_eng = {
-    drive[14] & val[14], drive[13] & val[13], drive[12] & val[12], 1'b0,
-    drive[11] & val[11], drive[10] & val[10], drive[9] & val[9], drive[8] & val[8]
-  };
+  wire [14:8] uo_v = (drive[14:8] & val[14:8]) | (g_drv[14:8] & {7{g_on}});  // (pins 8..14: push-pull only)
+  assign uo_eng = {uo_v[14], uo_v[13], uo_v[12], 1'b0, uo_v[11], uo_v[10], uo_v[9], uo_v[8]};
 
   // pin 15 is reserved; the Player's verdict / stats / LOST outputs are constant 0
-  wire _unused = &{1'b0, et_toggled, pp_mode[14:8], pin_nib[63:60], et_clear_missed1,
+  wire _unused = &{1'b0, g_np1, g_viol1, et_toggled, pp_mode[14:8], pin_nib[63:60], et_clear_missed1,
                    vf_data1, vf_count1, stats_rdata1, lost1};
 
 `ifdef FORMAL
@@ -387,12 +411,25 @@ module engine_sys #(
           if (owned0[fp] && $past(running[0]) && running[0]) assert ($past(f_drive0[fp]));
           if (owned1[fp] && $past(running[1]) && running[1]) assert ($past(f_drive1[fp]));
           // a pin owned by neither never changes while an engine runs (the
-          // config is frozen then)
-          if (!owned0[fp] && !owned1[fp]) assert ($past(all_halted));
+          // config is frozen then), unless it is the G pulse's pin (slice 10),
+          // which changes only as the pulse starts or ends
+          if (!owned0[fp] && !owned1[fp] && !$past(g_drv[fp])) assert ($past(all_halted) || (g_drv[fp] && $past(run_start0)));
+          if (!owned0[fp] && !owned1[fp] && $past(g_drv[fp]) && g_drv[fp]) assert (g_on != $past(g_on));
         end
       end
-      // an unowned pin is never driven, and uo_out[4] (host TX) never by an engine
-      for (fp = 0; fp < 8; fp = fp + 1) if (!owned0[fp] && !owned1[fp]) assert (!uio_oe[fp] && !uio_out[fp]);
+      // an unowned pin is never driven (but the G pulse's), and uo_out[4] (host TX) never by an engine
+      for (fp = 0; fp < 8; fp = fp + 1) if (!owned0[fp] && !owned1[fp] && !g_drv[fp]) assert (!uio_oe[fp] && !uio_out[fp]);
+      // -- ISA v1 G (slice 10): the pulse pin is driven only while G is enabled, the pin is
+      //    configured for it (owner 3, push-pull: no engine owns it) and the Referee has run;
+      //    it is high exactly while the pulse lasts. The pulse starts (length cycles) in the
+      //    cycle after a reporting non-PASS JUDGE's cycle 2 (VIOLATION only with viol_only),
+      //    is restarted by the next one, and otherwise counts down to 0.
+      assert ((g_drv & (owned0 | owned1)) == 15'd0);
+      if (g_drv != 15'd0) assert (g_en && g_pin_ok && ran[0] && (g_drv == (15'd1 << gp_pin)));
+      for (fp = 0; fp < 8; fp = fp + 1) if (g_drv[fp]) assert (uio_oe[fp] && uio_out[fp] == g_on);
+      if ($past(g_en && (g_vo ? g_viol : g_np))) assert (g_left == {1'b0, $past(g_len1)} + 5'd1);
+      else if ($past(g_left) != 5'd0) assert (g_left == $past(g_left) - 5'd1);
+      else assert (g_left == 5'd0);
       assert (!uo_eng[4]);
       // -- before engine e's first RUN since reset none of its pins is driven,
       //    and only its own RUN start ends that

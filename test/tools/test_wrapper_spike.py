@@ -34,7 +34,11 @@ Slice 9 (T, `tnow`; review 9 F1, review 10 N1): the NOW path judges the long sid
 lasts (and without the liveness check both answers go wrong), long waits up to 63,750 cycles never answer
 the short side (the live stale bit), a NOW kept across an epoch reuse is refused (with its positive and
 negative controls), and the UART and SPI referees report a stuck line without waiting for its end edge
-(with their negative controls)."""
+(with their negative controls).
+
+Slice 10 (stats, G): every bound counts (PASS, VIOLATION, CAN'T TELL, poisoned) and min / max are kept for
+bounds 0-3 only; the non-PASS pulse on the chosen pin for every non-PASS verdict; the pulse pin must be
+configured for it (owner 3, push-pull) or the RUN check refuses."""
 
 import subprocess
 import sys
@@ -95,6 +99,11 @@ SLICE9 = [
     "test_ref_spi.py::test_tnow_cs_held_low_too_long_is_reported_without_waiting_for_the_cs_rise",  # (6)
     "test_ref_spi.py::test_tnow_spi_negative_control_without_the_level_test_and_the_liveness_check",
 ]
+SLICE10 = [
+    "test_v1_core.py::test_stats_count_every_bound_and_keep_min_max_for_bounds_0_to_3",
+    "test_v1_core.py::test_g_pulses_the_chosen_pin_for_every_non_pass_verdict",
+    "test_v1_core.py::test_g_pin_must_be_configured_for_it",
+]
 
 RUNNER = """
 import sys
@@ -117,7 +126,7 @@ sys.exit(pytest.main(["-q", "-p", "no:cacheprovider", "--rootdir", {tests!r}] + 
 def test_spike_regressions_of_the_built_slices_pass_through_the_wrapper():
     tests = ROOT / "spike" / "tests"
     code = RUNNER.format(tools=str(ROOT / "tools"), spike=str(ROOT / "spike"), tests=str(tests))
-    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7, *SLICE8, *SLICE9], cwd=tests, capture_output=True, text=True,
+    r = subprocess.run([sys.executable, "-c", code, *SLICE3, *SLICE5, *SLICE6, *SLICE7, *SLICE8, *SLICE9, *SLICE10], cwd=tests, capture_output=True, text=True,
                        timeout=1200)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-2000:]
-    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5 + len(SLICE8) + 3 + 34} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6; f5: 4; slice 9: 34)
+    assert f"{6 + len(SLICE5) + len(SLICE6) + len(SLICE7) + 5 + len(SLICE8) + 3 + 34 + len(SLICE10)} passed" in r.stdout, r.stdout[-500:]  # (f7: 3 depths; t6: 6; f5: 4; slice 9: 34)

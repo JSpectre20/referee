@@ -65,7 +65,7 @@ SLICES = {
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
     "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
 }
-BUILT = 9  # the last RTL v1 slice built
+BUILT = 10  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):

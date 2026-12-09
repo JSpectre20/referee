@@ -93,7 +93,7 @@ module tt_um_shreyansh_referee #(
   wire [15:0] h_gwdata, h_gcrc, h_wdata, h_crc, h_grdata, h_rdata, vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [7:0] h_in_data, out_data, lost;
   wire [8:0] status;
-  wire [1:0] h_stats_slot;
+  wire [3:0] h_stats_slot;
   wire [3:0] vf_count;
   wire in_full, out_empty, ni, h_e;
   wire [1:0] halted, running, checking;  // per engine

@@ -415,12 +415,16 @@ def crc16(words):
     return crc16_bytes(b"".join(bytes([(w >> 8) & 0xFF, w & 0xFF]) for w in words))
 
 
-def global_image(pins=None, mux=None, engines=2):
-    """pins: {pin: (owner 0 none / 1 engine 0 / 2 engine 1, mode 0 input / 1 push-pull /
-    2 open-drain)}; mux: 4 sources (0 = ui_in[4 + ch], 1..8 = uio_in[0..7])."""
+def global_image(pins=None, mux=None, engines=2, g=None):
+    """pins: {pin: (owner 0 none / 1 engine 0 / 2 engine 1 / 3 the G pulse, mode 0 input / 1 push-pull /
+    2 open-drain)}; mux: 4 sources (0 = ui_in[4 + ch], 1..8 = uio_in[0..7]); g: the non-PASS pulse
+    (ISA v1 G, RTL v1 slice 10) as (pin, length, viol_only), word 7 = {enable, viol_only, length - 1, pin}."""
     pins = pins or {}
     mux = mux or [0, 0, 0, 0]
     w = [0x5246, (5 << 8) | engines, 0, 0, 0, 0, 0, 0]  # format 5 (ISA v1 section 5)
+    if g is not None:
+        gpin, glen, gvo = g
+        w[7] = (1 << 15) | (int(bool(gvo)) << 14) | ((glen - 1) << 4) | gpin
     for p, (owner, mode) in pins.items():
         nib = (owner << 2) | mode
         w[2 + p // 4] |= nib << (4 * (p % 4))

@@ -40,10 +40,11 @@
  *   'p' 0x70   e        -        -       pop OUT (NAK if empty)                 the byte
  *   'D' 0x44   0        max      -       VERDICT drain: reply ACK, n, then      n
  *                                        n x {hi, lo} slots, n = min(max, level)
- *   'S' 0x53   0        slot     -       latch stats slot 0..3 (atomic)         slot
- *   's' 0x73   0        idx      part    read latched stats word idx 0..4        byte
- *                                        (pass, viol, indet, min, max); part as 'r'
- *   'Z' 0x5A   0        slot     -       clear stats slot                       slot
+ *   'S' 0x53   0        slot     -       latch stats slot 0..15 (atomic)        slot
+ *   's' 0x73   0        idx      part    read latched stats word idx 0..5        byte
+ *                                        (pass, viol, indet, min, max, poisoned;
+ *                                        min / max 0 for slots 4..15); part as 'r'
+ *   'Z' 0x5A   0        slot     -       clear stats slot 0..15                 slot
  *   'L' 0x4C   0        op       -       LOST; op 1 also clears it              LOST
  *   'B' 0x42   div_hi   div_lo   -       UART bit period in cycles (>= 6),       div_lo
  *                                        applied after this reply has been sent
@@ -137,7 +138,7 @@ module host_port #(
     input  wire [15:0] vf_data,
     input  wire [ 3:0] vf_count,
     output wire        h_stats_latch,
-    output wire [ 1:0] h_stats_slot,
+    output wire [ 3:0] h_stats_slot,
     output wire [ 2:0] h_stats_idx,
     input  wire [15:0] stats_rdata,
     output wire        h_stats_clear,
@@ -366,7 +367,7 @@ module host_port #(
   assign h_out_pop = q_out_pop;
   assign h_stats_latch = q_slatch;
   assign h_stats_clear = q_sclr;
-  assign h_stats_slot = q_wdata[9:8];
+  assign h_stats_slot = q_wdata[11:8];  // (16 bounds since RTL v1 slice 10)
   assign h_stats_idx = bb[2:0];  // read side ('s'): packet cycle
   // read-and-clear: in the packet cycle, together with the read (0b, diff 6)
   assign h_lost_clear = go && cmd == C_LOST && bb[0];

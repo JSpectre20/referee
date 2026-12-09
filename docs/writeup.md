@@ -548,12 +548,12 @@ is where the AI's part is stated.
 - No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
   Vivado or onto a board. The held-out round has not run yet (25 December - 5 January).
 - The chip on `main` is ISA v0.3 (+1.34 ns at 60 MHz, 54.4%, gate level included; run
-  44425384876). On the RTL v1 branch slices 1-9 are built: the sizes, image format 5, the v1 decode
+  44425384876). On the RTL v1 branch slices 1-10 are built: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
   and qualified trigger (slice 5) and idle-safe judging (slice 6): +1.59 ns, 67.5%, gate level from
-  all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). Slices 7-9 add the short-level taint (F), the close-edge
-  windows (W) and `tnow` (T), not yet hardened; T's tick-level theorem (T3) is proved in the model's tests
+  all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). Slices 7-10 add the short-level taint (F), the close-edge
+  windows (W), `tnow` (T), and the stats for all 16 bounds and the G pin, not yet all hardened; T's tick-level theorem (T3) is proved in the model's tests
   only, not yet in the hardware proof.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
@@ -609,6 +609,7 @@ is where the AI's part is stated.
 | 8 December | slice 7 built: the short-level taint (F) in its hardware form (AGE, short bits, OPEN per snapshot and tag), CAN'T TELL next to a level of SHORT cycles or less; lockstep at three sizes with the taint state compared every cycle, a new directed test, formal (taint record, flagging, AGE), 11 mutants caught |
 | 8 December | slice 8 built: close-edge windows (W): flag W from the image's windows, before and after the trigger, every open snapshot marked, a register the branch reads; the expected W computed from the spec's rule in the lockstep test, P-W1 / P-W2 proved |
 | 8 December | slice 9 built: `tnow` (T): a max bound on a level still going on, the long side only, the live stale bit, the NOW tag's validity (N1); the configuration words now reset (found by the slice's test) |
+| 9 December | slice 10 built (the last MUST): counters for all 16 bounds with a separate poisoned counter, the host reads any bound; the G pin pulses on every non-PASS verdict, on a pin no engine can own; lockstep with G in random configurations, formal for the stats and the pulse |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).

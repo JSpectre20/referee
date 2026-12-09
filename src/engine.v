@@ -108,6 +108,9 @@ module engine #(
     input  wire [ 7:0] od_mode,   // uio pins in open-drain mode
     input  wire        ni,        // all judge channels on ui_in
     output wire [ 2:0] gw_addr,   // global image word read during the RUN check
+    input  wire        g_cfg_ok,  // ISA v1 G (slice 10): the pulse pin, if enabled, is configured for it
+    output wire        g_np,      // ISA v1 G: a reporting JUDGE's cycle 2 with a non-PASS verdict ...
+    output wire        g_viol,    // ... with a VIOLATION (Referee only; 0 in the Player)
     input  wire [15:0] gw_data,
     input  wire [15:0] g_crc_exp,
 
@@ -133,7 +136,7 @@ module engine #(
     output wire [15:0] vf_data,
     output wire [ 3:0] vf_count,
     input  wire        h_stats_latch,
-    input  wire [ 1:0] h_stats_slot,
+    input  wire [ 3:0] h_stats_slot,  // ISA v1 stats (slice 10): any of the 16 bounds
     input  wire [ 2:0] h_stats_idx,
     output wire [15:0] stats_rdata,
     input  wire        h_stats_clear,
@@ -831,16 +834,25 @@ module engine #(
   wire host_v = h_vf_pop && (fv_n != 4'd0);
 
   // ---------------------------------------------------------------------------
-  // Stats (slots 0..3)
+  // Stats (ISA v1 section 5, RTL v1 slice 10): count-only counters for all 16
+  // bounds (PASS, VIOLATION, CAN'T TELL, poisoned; 16 bits, saturating; a
+  // poisoned verdict counts as poisoned only, ISA v1 P), min / max of m for
+  // bounds 0..3 only. Every reporting JUDGE counts (any push mode); a flag
+  // JUDGE (J) does not. The host latches one bound into the 6-word shadow
+  // (pass, viol, indet, min, max, poisoned; bounds 4..15 read min / max 0).
   // ---------------------------------------------------------------------------
-  reg [15:0] st_pass[0:3], st_viol[0:3], st_indet[0:3], st_min[0:3], st_max[0:3];
+  reg [15:0] st_pass[0:15], st_viol[0:15], st_indet[0:15], st_pois[0:15], st_min[0:3], st_max[0:3];
   reg [3:0] st_seen;
-  reg [15:0] shadow[0:4];
+  reg [15:0] shadow[0:5];
   // Player: no stats (output 0; the counters then have no fanout and go away).
   // STATS_MINMAX = 0: min / max are never latched into the shadow (they read 0),
   // so st_min / st_max / st_seen have no fanout and go away too.
-  assign stats_rdata = (REFEREE != 0 && h_stats_idx <= 3'd4) ? shadow[h_stats_idx] : 16'd0;
-  wire stats_upd = j_v && !j_flag && (j_b[3:2] == 2'b00);  // JUDGE cycle 2, bound slots 0..3 (J: not a flag JUDGE)
+  assign stats_rdata = (REFEREE != 0 && h_stats_idx <= 3'd5) ? shadow[h_stats_idx] : 16'd0;
+  wire stats_upd = j_v && !j_flag;  // JUDGE cycle 2 of a reporting JUDGE (J: not a flag JUDGE), any bound
+  wire stats_mm = stats_upd && (j_b[3:2] == 2'b00);  // min / max: bounds 0..3
+  // ISA v1 G: what the non-PASS pulse needs from cycle 2 (engine_sys has the pin)
+  assign g_np = (REFEREE != 0) && stats_upd && !v_pass;
+  assign g_viol = (REFEREE != 0) && stats_upd && v_viol;
 
   // ---------------------------------------------------------------------------
   // Snapshot trigger
@@ -890,7 +902,7 @@ module engine #(
   wire [15:0] crc_g_next = crc16_word(crc_got_g, gw_data);
   wire [15:0] crc_e_final = crc16_word(crc_e_next, last_word);  // valid at chk_idx CHECK_LAST - 1
   wire check_last = checking && (chk_idx == CHECK_LAST);
-  wire claims_ok = ((claims[14:0] & ~owned) == 15'd0) && !claims[15];
+  wire claims_ok = ((claims[14:0] & ~owned) == 15'd0) && !claims[15] && g_cfg_ok;  // (ISA v1 G: and the pulse pin)
   // a host halt in the cycle before the last ends the check, so no start
   wire check_ok_ahead = checking && !h_halt && (chk_idx == CHECK_LAST - 8'd1) &&
       (crc_got_g == g_crc_exp) && (crc_e_final == crc_exp_e) && claims_ok;
@@ -1109,14 +1121,17 @@ module engine #(
       {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison} <= 8'd0;
       j_one <= 1'b0;
       st_seen <= 4'd0;
-      for (i = 0; i < 4; i = i + 1) begin
+      for (i = 0; i < 16; i = i + 1) begin
         st_pass[i] <= 16'd0;
         st_viol[i] <= 16'd0;
         st_indet[i] <= 16'd0;
+        st_pois[i] <= 16'd0;
+      end
+      for (i = 0; i < 4; i = i + 1) begin
         st_min[i] <= 16'd0;
         st_max[i] <= 16'd0;
       end
-      for (i = 0; i < 5; i = i + 1) shadow[i] <= 16'd0;
+      for (i = 0; i < 6; i = i + 1) shadow[i] <= 16'd0;
     end else begin
       // ---- host: expected CRC, run, halt ---------------------------------
       // the expected CRC is part of what the RUN check verifies: written only
@@ -1238,31 +1253,36 @@ module engine #(
       if (j_flag_wr) C <= v_pass;
       if (do_push && !vf_room) vf_ovf <= 1'b1;
       if (stats_upd) begin
-        if (v_pass) st_pass[j_b[1:0]] <= (&st_pass[j_b[1:0]]) ? st_pass[j_b[1:0]] : st_pass[j_b[1:0]] + 16'd1;
-        else if (v_viol) st_viol[j_b[1:0]] <= (&st_viol[j_b[1:0]]) ? st_viol[j_b[1:0]] : st_viol[j_b[1:0]] + 16'd1;
-        else st_indet[j_b[1:0]] <= (&st_indet[j_b[1:0]]) ? st_indet[j_b[1:0]] : st_indet[j_b[1:0]] + 16'd1;
-        if (STATS_MINMAX != 0 && !j_invalid && !j_one) begin  // (ISA v1 M: a one-sided m is no measurement)
-          if (!st_seen[j_b[1:0]] || $signed(m) < $signed(st_min[j_b[1:0]])) st_min[j_b[1:0]] <= m;
-          if (!st_seen[j_b[1:0]] || $signed(m) > $signed(st_max[j_b[1:0]])) st_max[j_b[1:0]] <= m;
-          st_seen[j_b[1:0]] <= 1'b1;
-        end
+        if (j_poison) st_pois[j_b] <= (&st_pois[j_b]) ? st_pois[j_b] : st_pois[j_b] + 16'd1;
+        else if (v_pass) st_pass[j_b] <= (&st_pass[j_b]) ? st_pass[j_b] : st_pass[j_b] + 16'd1;
+        else if (v_viol) st_viol[j_b] <= (&st_viol[j_b]) ? st_viol[j_b] : st_viol[j_b] + 16'd1;
+        else st_indet[j_b] <= (&st_indet[j_b]) ? st_indet[j_b] : st_indet[j_b] + 16'd1;
+      end
+      if (stats_mm && STATS_MINMAX != 0 && !j_invalid && !j_one) begin  // (ISA v1 M: a one-sided m is no measurement)
+        if (!st_seen[j_b[1:0]] || $signed(m) < $signed(st_min[j_b[1:0]])) st_min[j_b[1:0]] <= m;
+        if (!st_seen[j_b[1:0]] || $signed(m) > $signed(st_max[j_b[1:0]])) st_max[j_b[1:0]] <= m;
+        st_seen[j_b[1:0]] <= 1'b1;
       end
       if (h_stats_latch) begin
         shadow[0] <= st_pass[h_stats_slot];
         shadow[1] <= st_viol[h_stats_slot];
         shadow[2] <= st_indet[h_stats_slot];
-        if (STATS_MINMAX != 0) begin
-          shadow[3] <= st_min[h_stats_slot];
-          shadow[4] <= st_max[h_stats_slot];
+        shadow[5] <= st_pois[h_stats_slot];
+        if (STATS_MINMAX != 0) begin  // (bounds 4..15: min / max read 0)
+          shadow[3] <= (h_stats_slot[3:2] == 2'b00) ? st_min[h_stats_slot[1:0]] : 16'd0;
+          shadow[4] <= (h_stats_slot[3:2] == 2'b00) ? st_max[h_stats_slot[1:0]] : 16'd0;
         end
       end
       if (h_stats_clear) begin
         st_pass[h_stats_slot] <= 16'd0;
         st_viol[h_stats_slot] <= 16'd0;
         st_indet[h_stats_slot] <= 16'd0;
-        st_min[h_stats_slot] <= 16'd0;
-        st_max[h_stats_slot] <= 16'd0;
-        st_seen[h_stats_slot] <= 1'b0;
+        st_pois[h_stats_slot] <= 16'd0;
+        if (h_stats_slot[3:2] == 2'b00) begin
+          st_min[h_stats_slot[1:0]] <= 16'd0;
+          st_max[h_stats_slot[1:0]] <= 16'd0;
+          st_seen[h_stats_slot[1:0]] <= 1'b0;
+        end
       end
 
       // ---- FIFOs ---------------------------------------------------------------
@@ -1380,7 +1400,7 @@ module engine #(
   (* anyconst *) reg [2:0] f_cidx;  // any configuration word (0..5)
   wire [7:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
   (* anyconst *) reg [3:0] f_pin;  // any output pin
-  (* anyconst *) reg [1:0] f_slot;  // any stats slot
+  (* anyconst *) reg [3:0] f_slot;  // any stats slot (16 since slice 10)
 
   // the push a JUDGE asked for, from its issue-cycle fields (2 cycles ago) and
   // its verdict (cycle 2, last cycle); used at the cycle after its cycle 2
@@ -1660,6 +1680,8 @@ module engine #(
       if (TOX) assert (!f_xo);
       if (TOY) assert (!f_yo);
       if (REFEREE == 0) assert ({NWX, NWY} == 2'd0);
+      // -- ISA v1 G (slice 10): what the pulse needs comes only from a reporting JUDGE's cycle 2
+      assert (g_np == ((REFEREE != 0) && j_v && !j_flag && !v_pass) && g_viol == ((REFEREE != 0) && j_v && !j_flag && v_viol));
       //    a tag not from a valid snapshot carries no taint (the model's tag without an edge)
       if (!VX) assert (!TSX && !TOX);
       if (!VY) assert (!TSY && !TOY);
@@ -1693,11 +1715,18 @@ module engine #(
       if (vf_ovf && !$past(vf_ovf)) assert ($past(j_v) && f_want && $past(fv_n) + f_need > 4'd8);
       //   a stats slot's counts change only in a cycle 2 for that slot, by
       //   the verdict that cycle computes, or by a host clear of the slot
+      //   (slice 10: any of the 16 bounds; a poisoned verdict counts as poisoned only)
       if (!$past(h_stats_clear && h_stats_slot == f_slot)) begin
-        if (st_pass[f_slot] != $past(st_pass[f_slot])) assert ($past(stats_upd && j_b[1:0] == f_slot && v_pass));
-        if (st_viol[f_slot] != $past(st_viol[f_slot])) assert ($past(stats_upd && j_b[1:0] == f_slot && v_viol));
+        if (st_pass[f_slot] != $past(st_pass[f_slot])) assert ($past(stats_upd && j_b == f_slot && !j_poison && v_pass));
+        if (st_viol[f_slot] != $past(st_viol[f_slot])) assert ($past(stats_upd && j_b == f_slot && !j_poison && v_viol));
         if (st_indet[f_slot] != $past(st_indet[f_slot]))
-          assert ($past(stats_upd && j_b[1:0] == f_slot && !v_pass && !v_viol));
+          assert ($past(stats_upd && j_b == f_slot && !j_poison && !v_pass && !v_viol));
+        if (st_pois[f_slot] != $past(st_pois[f_slot])) assert ($past(stats_upd && j_b == f_slot && j_poison));
+        //   and every reporting JUDGE of the slot counts once (unless saturated)
+        if ($past(stats_upd && j_b == f_slot && j_poison && !(&st_pois[f_slot]))) assert (st_pois[f_slot] == $past(st_pois[f_slot]) + 16'd1);
+        //   min / max (bounds 0..3 only) change only by a JUDGE of that same bound
+        if (f_slot[3:2] == 2'b00 && (st_min[f_slot[1:0]] != $past(st_min[f_slot[1:0]]) || st_max[f_slot[1:0]] != $past(st_max[f_slot[1:0]])))
+          assert ($past(stats_mm && j_b == f_slot));
       end
 
       // -- 9. LOST counts exactly the captures that find the queue full

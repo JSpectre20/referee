@@ -36,7 +36,7 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 7 | **Per-channel short-level taint (built 8 December):** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
 | 8 | **Close-edge windows (built 8 December):** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
 | 9 | **`tnow` (built 8 December):** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
-| 10 | **MUST (since 5 December):** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
+| 10 | **MUST (since 5 December), built 9 December:** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
 | 11 | **SHOULD, cut first:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
 
 Total about 16 days. Slices 1-5 (about 7.5 days) were planned for a first hardening run on about 10
@@ -425,6 +425,49 @@ I, L, the symmetric option (owner).
   as a read and the other kind's stale bit passed both until the directed test got the poisoned start and the
   idle before the 300-cycle low, which fail them.
 - **Area and timing:** from the hardening run of this slice (README).
+
+## Slice 10 as built
+
+- **Stats for all 16 bounds** (`src/engine.v`): count-only counters PASS, VIOLATION, CAN'T TELL and
+  **poisoned** (16 bits, saturating) per bound; a poisoned verdict counts as poisoned only (ISA v1 P), so
+  the CAN'T TELL counter is the measurement's own. Every reporting JUDGE counts (any push mode); a flag
+  JUDGE does not. Min / max of m stay on bounds 0-3 (and skip a one-sided m, as since slice 6). The host
+  latches any bound (`'S'` slot 0..15, 4 bits: `src/host_port.v` takes the command's byte bits 11:8) into a
+  6-word shadow and reads it with `'s'` idx 0..5 (pass, viol, indet, min, max, poisoned; min / max read 0
+  for bounds 4-15); `'Z'` clears any bound. +16 x 4 x 16 bits of counters (the spec's estimate: 768 more
+  flip-flops, about 37,600 um2, 3.1% of the core): measured by this slice's hardening run.
+- **The G pin, the non-PASS pulse** (`src/engine_sys.v`): global word 7 = {enable, viol_only, length - 1,
+  pin}. Every reporting JUDGE whose verdict is not PASS (VIOLATION only with viol_only; a poisoned answer
+  is CAN'T TELL; a flag JUDGE never) loads a 5-bit counter with the length, from its cycle 2; the pin is
+  high while the counter is not 0 (so `length` cycles from the cycle after the verdict, restarted by the
+  next one). The pin's own config nibble must be owner 3 (unused otherwise) and push-pull, so no engine
+  can own it; both engines' RUN checks refuse the image otherwise (`g_cfg_ok` in `claims_ok`). It is
+  driven only once the Referee has had a RUN start, as every engine pin.
+- Model: `BUILT = 10` (every switch of the tag's model is now on except slice 11's A and C2). The
+  lockstep reads all 6 shadow words of random slots 0..15; the random programs now enable G in half of
+  their configurations (sometimes on a pin not configured for it, so the RUN checks must refuse), and the
+  pads are compared every cycle. `test/tools/test_wrapper_spike.py` runs the spike's stats / G tests
+  through the wrapper (every bound counts and min / max for bounds 0-3; the pulse on the chosen pin; the
+  refused configuration): 3 more tests. `tools/refasm.global_image` takes `g=(pin, length, viol_only)`.
+- Lockstep: `lockstep_stats_16_bounds_and_g_pulse`: JUDGEs on all 16 bounds (PASS, VIOLATION and CAN'T
+  TELL), the first 8 of each event poisoned; every slot latched and read (6 words), three cleared and read
+  again; the pulse on a uo pin (length 5) and then VIOLATION-only on a uio pin (length 16); last, an
+  enabled pulse on a pin owned by engine 0: the RUN check refuses. 15 tests.
+- Formal: engine `prove`: the stats property for any of the 16 slots (each counter changes only by a
+  reporting JUDGE of that slot with that verdict, poisoned only into the poisoned counter, and every
+  poisoned one counts), the pulse's inputs come only from a reporting JUDGE's cycle 2; engine_sys: the
+  pulse pin is driven only while enabled, configured and after the Referee's RUN, never an engine's pin,
+  high exactly while the counter runs, the counter's load / count-down / restart. Two pad properties
+  ("an unowned pin is never driven / never changes while an engine runs") now except the pulse pin: the
+  induction step found its start at the Referee's RUN.
+- X-start reset check: 100 control registers (the G pulse's counter and `ran` added), 0 X.
+- Mutants (12, each restored after): a poisoned verdict counted as CAN'T TELL, stats only for bounds 0-3,
+  a flag JUDGE counting, the shadow's poisoned word read from CAN'T TELL, a clear that keeps the poisoned
+  count, G ignoring viol_only, a pulse one cycle short, a pulse not restarted, the G configuration check
+  ignored, and G counting a flag JUDGE fail the lockstep; the pulse pin driven before the Referee's RUN
+  passes the lockstep and fails engine `prove`; min / max kept for every bound (bounds 4-15 sharing bounds
+  0-3's registers) passed both until the directed test gave bounds 4-15 the mirrored pair (m = -gap) and a
+  property said a min / max changes only by a JUDGE of its own bound; both now fail it.
 
 ## Timing fix (3 December, between slices 2 and 3)
 
