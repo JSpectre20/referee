@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# I/O constraints of fpga/polarfire/rtl/pf_top.v on the PolarFire SoC Discovery Kit (MPFS095T-1FCSG325E).
+# Every pin, I/O standard and bank voltage is copied from Microchip's
+# polarfire-soc-discovery-kit-reference-design, script_support/constraints/:
+#   MPFS_DISCOVERY_KIT_BANK_SETTINGS.pdc  Bank0 1.8 V, Bank1 3.3 V (jumper J45 on 1-2, the default)
+#   MPFS_DISCOVERY_KIT_BOARD_MISC.pdc     REF_CLK_50MHz, SWITCH1/2, DIP1..8, LED1..7
+#   MPFS_DISCOVERY_UARTS.pdc / RV32/RV32_IO.pdc  the FTDI's interface D on fabric pins W21 / Y21
+#   MPFS_DISCOVERY_RPi.pdc                the 40-pin Pi header's fabric pins (LVCMOS33)
+# The Pi header pin numbers assume the standard Raspberry Pi numbering of those GPIO names; the
+# header is mounted rotated by 180 degrees on this board: find pin 1 on the silkscreen first.
+# Not verified on a board: the LED polarity, SWITCH1's polarity, the pull-up syntax (-RES_PULL).
+
+set_iobank -bank_name Bank0 -vcci 1.80 -fixed true -update_iostd true
+set_iobank -bank_name Bank1 -vcci 3.30 -fixed true -update_iostd true
+
+# the 50 MHz oscillator (MPFS_DISCOVERY_KIT_BOARD_MISC.pdc REF_CLK_50MHz)
+set_io -port_name {REF_CLK_50MHz} -pin_name R18 -fixed true -DIRECTION INPUT -io_std LVCMOS18
+# FTDI interface D TXD -> fabric (RV32_IO.pdc RX; UARTS.pdc FTDI_UART_D_TXD)
+set_io -port_name {UART_RX} -pin_name W21 -fixed true -DIRECTION INPUT
+# fabric -> FTDI interface D RXD (RV32_IO.pdc TX; UARTS.pdc FTDI_UART_D_RXD)
+set_io -port_name {UART_TX} -pin_name Y21 -fixed true -DIRECTION OUTPUT
+# SWITCH2, wired as USER_RST to CORERESET_PF EXT_RST_N in the RV32 design: pressed = 0
+set_io -port_name {USER_RST_N} -pin_name U18 -fixed true -DIRECTION INPUT
+# SWITCH1 (polarity not verified: recorded only, as the capture's mark probe)
+set_io -port_name {MARK_BTN} -pin_name T19 -fixed true -DIRECTION INPUT
+# DIP switch 1: on = the USB-UART talks to the capture
+set_io -port_name {DIP1} -pin_name U17 -fixed true -DIRECTION INPUT
+# Pi header pin 5 (RPI_I2C_SCL)
+set_io -port_name {I2C_SCL} -pin_name F18 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 3 (RPI_I2C_SDA)
+set_io -port_name {I2C_SDA} -pin_name E18 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 7 (RPI_GPIO4): chip uio[0]
+set_io -port_name {GPIO_UIO[0]} -pin_name E12 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 11 (RPI_GPIO17): chip uio[1]
+set_io -port_name {GPIO_UIO[1]} -pin_name G18 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 13 (RPI_GPIO27): chip uio[4] (SPI SCK in spi_cpha*.s)
+set_io -port_name {GPIO_UIO[2]} -pin_name F21 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 15 (RPI_GPIO22): chip uio[5] (MOSI)
+set_io -port_name {GPIO_UIO[3]} -pin_name F20 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 16 (RPI_GPIO23): chip uio[6] (CS)
+set_io -port_name {GPIO_UIO[4]} -pin_name E21 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 18 (RPI_GPIO24): chip uio[7] (MISO)
+set_io -port_name {GPIO_UIO[5]} -pin_name F19 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
+# Pi header pin 22 (RPI_GPIO25): chip uo_out[0], engine pin 8
+set_io -port_name {GPIO_UO[0]} -pin_name A19 -fixed true -DIRECTION OUTPUT -io_std LVCMOS33
+# Pi header pin 29 (RPI_GPIO5): chip uo_out[1], engine pin 9
+set_io -port_name {GPIO_UO[1]} -pin_name D17 -fixed true -DIRECTION OUTPUT -io_std LVCMOS33
+# Pi header pin 31 (RPI_GPIO6): chip uo_out[2], engine pin 10
+set_io -port_name {GPIO_UO[2]} -pin_name D18 -fixed true -DIRECTION OUTPUT -io_std LVCMOS33
+# Pi header pin 32 (RPI_GPIO12): chip uo_out[3], engine pin 11
+set_io -port_name {GPIO_UO[3]} -pin_name B20 -fixed true -DIRECTION OUTPUT -io_std LVCMOS33
+# LED1
+set_io -port_name {LED[0]} -pin_name T18 -fixed true -DIRECTION OUTPUT
+# LED2
+set_io -port_name {LED[1]} -pin_name V17 -fixed true -DIRECTION OUTPUT
+# LED3
+set_io -port_name {LED[2]} -pin_name U20 -fixed true -DIRECTION OUTPUT
+# LED4
+set_io -port_name {LED[3]} -pin_name U21 -fixed true -DIRECTION OUTPUT
+# LED5
+set_io -port_name {LED[4]} -pin_name AA18 -fixed true -DIRECTION OUTPUT
+# LED6
+set_io -port_name {LED[5]} -pin_name V16 -fixed true -DIRECTION OUTPUT
+# LED7
+set_io -port_name {LED[6]} -pin_name U15 -fixed true -DIRECTION OUTPUT
