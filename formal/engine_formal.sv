@@ -20,7 +20,7 @@ module engine_formal ();
   (* anyseq *) reg [7:0] h_addr, h_raddr;
   (* anyseq *) reg [15:0] h_gwdata, h_gcrc, h_wdata, h_crc;
   (* anyseq *) reg [7:0] h_in_data;
-  (* anyseq *) reg [1:0] h_stats_slot;
+  (* anyseq *) reg [3:0] h_stats_slot;  // all 16 bounds (review 11, V3: was 2 bits)
   always @(*) if (f_init) assume (!rst_n);
 
   wire [7:0] uio_out, uio_oe, uo_eng, out_data, lost;

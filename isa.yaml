@@ -8,14 +8,15 @@
 # any`), slice 3 (Q: snapshot queue depth 2; P: poison, RESYNC, DESYNC, header bit 10; tags F = 1 at
 # RUN, epoch-reuse invalidation; post-tag diff 3: PC_FAULT), slice 4 (D: bounds {signed n_lo, width};
 # J: `judge b, flag` and flag A), slice 5 (E2: TSTS; K: TRIGQ), slice 6 (M: SEEN per timestamp register,
-# OLD-OK / YOUNG tags, the one-sided M answer, the SEEN rule). Until their slice, an instruction or
-# operand of a later item behaves as on the v0.3 machine:
+# OLD-OK / YOUNG tags, the one-sided M answer, the SEEN rule), slice 7 (F: per-channel short-level taint),
+# slice 8 (W: close-edge windows, flag W), slice 9 (T: `tnow`, NOW tags, N1), slice 10 (count-only
+# stats for all 16 bounds and the poisoned counter; G: the non-PASS pulse pin, global word 7).
+# Not built (slice 11, a "should"): A and C2. Until then, on the v0.3 machine's behaviour:
 #   - opcodes CRCP, BSC (and reserved 0x1A, 0x1B) execute as NOP;
-#   - branch conditions Z, U, W (codes 8..11, 14, 15) read their flag as 0 (so !Z, !U, !W are taken);
-#   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR: A is slice 11);
-#   - TSGET e = 3 (`tnow`) reads the fall edge (T is slice 9);
-#   - stats: bounds 0-3 only, a poisoned JUDGE counts as INDETERMINATE (the counters are slice 10).
-# The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off.
+#   - branch conditions Z, U (codes 8..11) read their flag as 0 (so !Z, !U are taken);
+#   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR).
+# The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off
+# (BUILT = 10: only slice 11's switches are off).
 #
 # Single source of truth. In step 2 a generator (tools/isagen.py) produces from
 # this file: the opcode include for the RTL (src/isa_defs.vh), the assembler,
@@ -66,7 +67,7 @@ machine:                 # per engine
     RC:  {bits: 8,  doc: "repeat counter for LOOP; one level, no nesting in v0"}
     DL:  {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
     TO:  {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
-  flags:                 # all testable with BR (4-bit condition c; Z, U, W read 0 until their slices: 11, 11, 8)
+  flags:                 # all testable with BR (4-bit condition c; Z, U read 0 until slice 11; W since slice 8)
     T:  "1 if the last WAITP/WAITS ended by its timeout, 0 if by its event"
     C:  "last bit sampled by SHI or TSTP, or the result of CMP"
     E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
@@ -149,14 +150,15 @@ verdict_entry:           # VERDICT FIFO slot 1 (header); slot 2 only with `raw`
     "2:0": "m saturated to -4..+3 cycles (coarse; use raw for the exact value)"
   raw: "slot 2: m[15:0], the measured interval in cycles, signed"
 
-stats:                   # per engine, bound slots b = 0..3, updated by every JUDGE b (any push mode)
-  slots: 4
+stats:                   # the Referee, bound slots b = 0..15 (RTL v1 slice 10), updated by every reporting JUDGE b (any push mode; not a flag JUDGE)
+  slots: 16
   per_slot:
     n_pass:  {bits: 16, saturating: true}
     n_viol:  {bits: 16, saturating: true}
-    n_indet: {bits: 16, saturating: true}
-    m_min:   {bits: 16, signed: true, doc: "over judgments that were not invalid"}
+    n_indet: {bits: 16, saturating: true, doc: "CAN'T TELL that was not poisoned"}
+    m_min:   {bits: 16, signed: true, doc: "bounds 0..3 only (reads 0 for 4..15, and with STATS_MINMAX = 0); over judgments that were not invalid and not one-sided"}
     m_max:   {bits: 16, signed: true, doc: "same"}
+    n_poisoned: {bits: 16, saturating: true, doc: "v1 P: a poisoned JUDGE counts here only; host word idx 5"}
   reserved_for_later: {sum_m: 32, sum_m2: 48}   # vernier statistics; address space reserved now
   host: "latch one slot into a shadow (atomic), then read it byte by byte; clear per slot"
 
@@ -177,7 +179,7 @@ images:
       1:   "format version (5 since RTL v1 slice 1; 3 before) | engine count"
       2-5: "output pins 0..14 (+1 reserved): 4 bits each = {owner[1:0] (0 none, 1 engine 0, 2 engine 1, 3 none), mode[1:0]}"
       6:   "judge channel mux: 4 bits per channel (0 = ui_in default, 1..8 = uio_in[0..7])"
-      7:   "reserved (0)"
+      7:   "v1 G (RTL v1 slice 10): the non-PASS pulse pin {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]}; the pin must be owner 3, push-pull (else both RUN checks refuse); 0 = off"
     crc: "CRC-16/CCITT-FALSE over words 0..7"
     written: "only while ALL engines are halted (enforced in hardware)"
   per_engine:              # image format 5 (ISA v1 section 5; docs/isa-timing.md 0b, diff 24), P = program_words

@@ -273,11 +273,13 @@ module host_port #(
       end
       C_SLATCH, C_SCLR: begin
         dt = bb;
-        if (!ref_ok || bb > 8'd3) st = NAK;
+        // slot 0..15 (RTL v1 slice 10: every bound has counters; the slot is bb[3:0])
+        if (!ref_ok || bb > 8'd15) st = NAK;
       end
       C_SREAD: begin
         dt = c[0] ? stats_rdata[15:8] : stats_rdata[7:0];
-        if (!ref_ok || bb > 8'd4) st = NAK;
+        // idx 0..5: pass, viol, indet, min, max, poisoned (slice 10 added word 5)
+        if (!ref_ok || bb > 8'd5) st = NAK;
       end
       C_LOST: begin
         dt = lost;

@@ -475,7 +475,7 @@ def main(argv=None):
             print(" ".join(f"{b:02x}" for b in ref.spi_frame(args.data)))
         elif args.cmd == "stats":
             ref.must(pkt_stats_latch(args.slot))
-            names = ["pass", "viol", "indet", "min", "max"]
+            names = ["pass", "viol", "indet", "min", "max", "poisoned"]  # min / max 0 for slots 4..15
             print({"slot": args.slot,
                    **{n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)}})
         elif args.cmd == "stats-clear":

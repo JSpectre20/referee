@@ -469,6 +469,35 @@ I, L, the symmetric option (owner).
   0-3's registers) passed both until the directed test gave bounds 4-15 the mirrored pair (m = -gap) and a
   property said a min / max changes only by a JUDGE of its own bound; both now fail it.
 
+## Review 11 fixes and the REL timing path (9 December)
+
+The milestone review of slices 1-10 (independent, adversarial) found no wrong verdict: 16 million
+cycles of random programs and waveforms through the model, every PASS / VIOLATION checked against the
+true interval of the edges its tags name (0 wrong of 34,031), and 480,000 cycles of NOW / M / epoch-heavy
+programs with the RTL compared to the model every cycle (no difference). What it found, and what changed:
+- **H1 (the chip):** `src/host_port.v` still refused `'S'` / `'Z'` slots above 3 and `'s'` idx 5 (the
+  v0.3 limits), so slice 10's counters for bounds 4-15 and the poisoned word could not be reached from
+  the pins; the engine lockstep drives engine_sys directly and the chip tests used slots 0-1 only. Now
+  slot 0..15 and idx 0..5. New chip test `stats_slot15_through_the_host` (firmware
+  `firmware/engine/stats_slot15.s`): judges on bound 15, compares slot 15's counts and the poisoned word
+  with the streamed verdicts, clears slot 15, and checks slot 16 / word 6 are refused; with the old limit
+  it fails. `Host.stats` and `tools/referee_host.py stats` read all six words.
+- **V1 / V2 (proof gaps):** the M and NOW properties said "these conditions give an answer" but not "an
+  answer needs these conditions": dropping YOUNG from the M answer, or "X not missed" from the NOW answer,
+  passed `prove`. Two converse properties (stated from the tags, not from the `jm_*` / `jn_*` wires) now
+  fail both mutants at the new assertions.
+- **V3 (harness):** `formal/engine_formal.sv` drove a 2-bit stats slot into the 4-bit port, so host
+  clears of slots 4-15 were never checked; now 4 bits, and the review's two clear mutants fail `prove`.
+- **D1:** stale and over-claiming text in the README, the write-up, `docs/info.md`, `isa.yaml` and
+  `docs/isa-timing.md` (rows 29-33 added for slices 6-10).
+- **Timing (run 48212126635, slices 1-10, +0.83 ns at the slow corner, 78.9%):** the slowest 353 paths
+  ran from the pc copies through fetch, REL's decode and the queue's pop / n1 / cap_hd logic into the
+  select of all 360 head / q1 flip-flops, through a chain of ten size-1 placement buffers. `src/snapshot.v`
+  now computes both next values from early signals (n, capture, the entry) and lets `rel` pick last
+  (`(* keep *)` cut nets). Same function: a Yosys equivalence check of the module against 02dcae1 proves
+  all 1,416 points, and a deliberately wrong variant fails it. The next paths
+  in that build: `out_val0` +1.21, the next-pc loop +1.22.
+
 ## Timing fix (3 December, between slices 2 and 3)
 
 The first hardening of slice 1 (run 46853949136, Referee 112 / Player 96) used 63.2% of the core and

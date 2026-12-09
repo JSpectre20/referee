@@ -137,7 +137,7 @@ class Host:
 
     async def stats(self, slot):
         await self.must(host.pkt_stats_latch(slot))
-        names = ["pass", "viol", "indet", "min", "max"]
+        names = ["pass", "viol", "indet", "min", "max", "poisoned"]
         return {n: await self.word16(host.pkt_stats_read(i, 0), host.pkt_stats_read(i, 1)) for i, n in enumerate(names)}
 
 
@@ -582,6 +582,55 @@ async def referee_oracle(dut):
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at this pace"
 
 
+@cocotb.test()
+async def stats_slot15_through_the_host(dut):
+    """Slice 10's counters reach the pins (review 11, H1): a program judges against bound
+    slot 15 (firmware/engine/stats_slot15.s); the host latches slot 15 ('S'), reads all six
+    words ('s' idx 0..5, idx 5 = poisoned) and clears it ('Z'). The counts must equal the
+    streamed verdicts: the first JUDGE after RUN is poisoned (counted as poisoned only), the
+    rest PASS or VIOLATION by the interval. Slots above 15 and idx above 5 are still refused."""
+    h = await start(dut)
+    await load_and_run(h, "stats_slot15.s")
+    sda = scl = 0
+
+    def pins():
+        dut.ui_in_pins.value = (sda << 4) | (scl << 5)
+
+    plan = [200, 1500, 300, 1200, 250, 2000]  # ns from data's edge to the clock rise (max bound 700 ns)
+    verdicts = []
+    for T in plan:
+        await Timer(2, unit="us")
+        sda ^= 1
+        pins()
+        await Timer(T, unit="ns")
+        scl = 1
+        pins()
+        await Timer(300, unit="ns")
+        scl = 0
+        pins()
+        await Timer(1, unit="us")
+        verdicts += host.split_verdicts(await h.drain())
+    assert len(verdicts) == len(plan), verdicts
+    assert all(hd["b"] == 15 for hd, _ in verdicts), verdicts
+    first, rest = verdicts[0][0], [hd for hd, _ in verdicts[1:]]
+    assert first["P"] and first["verdict"] == "INDETERMINATE", f"the first JUDGE after RUN is poisoned: {first}"
+    for (hd, m), T in zip(verdicts[1:], plan[1:]):
+        assert not hd["P"], hd
+        assert hd["verdict"] == ("PASS" if T <= 700 else "VIOLATION"), (T, m, hd)
+
+    st = await h.stats(15)
+    want = {"pass": sum(hd["verdict"] == "PASS" for hd in rest),
+            "viol": sum(hd["verdict"] == "VIOLATION" for hd in rest),
+            "indet": 0, "min": 0, "max": 0, "poisoned": 1}  # min / max are kept for bounds 0..3 only
+    assert st == want, (st, want)
+    assert await h.stats(0) == {"pass": 0, "viol": 0, "indet": 0, "min": 0, "max": 0, "poisoned": 0}
+
+    assert (await h.transact(host.pkt_stats_clear(15)))[0] == host.ACK
+    assert await h.stats(15) == {k: 0 for k in want}, "'Z' 15 clears slot 15"
+    for p in (host.pkt_stats_latch(16), host.pkt_stats_clear(16), host.pkt_stats_read(6, 0)):
+        assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: no slot 16 / no word 6"
+
+
 @cocotb.test(skip=GL)
 async def resync_after_partial_packet(dut):
     """Half a packet, then silence: the chip drops it and the next packet works."""
@@ -852,7 +901,7 @@ far:    nop
     assert not st["running"] and not st["S"] and not st["verdict_ovf"] and not st["pin_fault"], st
     assert await h.drain() == [], "the Player's JUDGEs put nothing in the Referee's VERDICT FIFO"
     stats = await h.stats(0)
-    assert stats == {"pass": 0, "viol": 0, "indet": 0, "min": 0, "max": 0}, stats
+    assert stats == {"pass": 0, "viol": 0, "indet": 0, "min": 0, "max": 0, "poisoned": 0}, stats
     for p in (host.pkt_drain(8, e=1), host.pkt_stats_latch(0, e=1), host.pkt_lost(e=1)):
         assert (await h.transact(p))[0] == host.NAK
 

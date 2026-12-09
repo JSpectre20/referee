@@ -43,8 +43,10 @@ bus the Player drives.
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
   only within the bus envelope (edges complete within the assumed rise / fall time, levels reach
   VIL / VIH); see `docs/writeup.md` section 3.
-  **Stats** count verdicts per bound, and a FIFO streams them
-  (all, or only the non-PASS ones) to the host.
+  **Stats** count verdicts for each of the 16 bounds (PASS, VIOLATION, INDETERMINATE and
+  poisoned), and a FIFO streams them (all, or only the non-PASS ones) to the host.
+  The **G pin** (global word 7) pulses a chosen unowned pin for every non-PASS verdict (or
+  every VIOLATION), so a scope or logic analyser can trigger on it.
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.
@@ -64,7 +66,7 @@ bus the Player drives.
 | Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 cycles): ACK only if it passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
-| Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; per bound slot 0..3: PASS, VIOLATION, INDETERMINATE counts, min and max m |
+| Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
 | Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear |
@@ -74,6 +76,9 @@ Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out
 engine can ever drive. Each pin has one owner (none, Referee or Player) in the global config,
 and RUN refuses an image that claims a pin its engine doesn't own, so two engines never drive
 one pin. A pin is driven only once its owner's RUN check has passed.
+Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
+pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
+driven only after the Referee's first RUN.
 
 ## How to test
 

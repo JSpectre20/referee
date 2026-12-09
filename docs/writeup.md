@@ -234,9 +234,9 @@ dropped**, where a real program passes a bus-level test against an independent d
 Soundness mechanisms are not instructions and are decided by the owner, not by the count. The diff,
 with the evidence for each item, is `spike/ISA-V1-DIFF.md`, tagged `isa-v1.0` on 1 December after
 the tenth independent review (the planned 21 November date was missed). **Everything in this section
-is specified and checked on the reference model.** In the RTL so far (branch `rtl-v1`, slices 1-3):
-the memory sizes, image format 5, the v1 instruction decode, the snapshot queue and poison. The rest follows slice by slice
-(section 14).
+is specified and checked on the reference model.** In the RTL (branch `rtl-v1`, slices 1-10, 9 December):
+everything in this section except slice 11's separate shift registers and the Player's CRC / parity unit (A, C2);
+section 14 has the remaining work.
 
 - **Separate input and output shift registers** (an SPI controller for all four modes drops from
   29 + 28 words in two files to 26 in one; an SPI target becomes possible), a source flag `o` on
@@ -553,8 +553,11 @@ is where the AI's part is stated.
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
   and qualified trigger (slice 5) and idle-safe judging (slice 6): +1.59 ns, 67.5%, gate level from
   all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). Slices 7-10 add the short-level taint (F), the close-edge
-  windows (W), `tnow` (T), and the stats for all 16 bounds and the G pin, not yet all hardened; T's tick-level theorem (T3) is proved in the model's tests
-  only, not yet in the hardware proof.
+  windows (W), `tnow` (T), and the stats for all 16 bounds and the G pin. Their first full build (run 48212126635) met the slow corner by only
+  +0.83 ns, below the +1 ns rule; the slowest path (REL from the fetched instruction into the snapshot queue's 360
+  flip-flops) was restructured with no change of function (a Yosys equivalence check) and is measured by the next build.
+  T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
+  verdict in 16 million cycles), not proved, and not yet in the hardware proof.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
   within the declared rise / fall time, and every level reaches VIL / VIH. A runt or a bounce outside
@@ -694,14 +697,14 @@ the broadest entries, and we have no project site or film.
 
 Everything in this section is planned, not a result.
 
-**RTL v1, slice by slice** ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Done: 1-3 (sizes, image
-format 5, the v1 decode, the snapshot queue and poison, PC_FAULT). Must-haves still to come, in
-order: 4, the guard band and the verdict as a branch condition;
-5, snapshot tests and the second trigger term; 6, candidate M (idle-safe judging); 7, the
-per-channel short-level flag; 8, close-edge windows (W); 9, `tnow`; 10, count-only statistics for
-every bound and a pin that pulses on every non-PASS verdict (a scope trigger; a must-have since
-5 December). Should-have, and the first to cut: 11, separate shift registers and the Player's CRC /
-parity unit. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
+**RTL v1, slice by slice** ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Done, every must-have
+(9 December): 1-3 (sizes, image format 5, the v1 decode, the snapshot queue and poison, PC_FAULT),
+4 (the guard band and the verdict as a branch condition), 5 (snapshot tests and the second trigger
+term), 6 (idle-safe judging), 7 (the per-channel short-level flag), 8 (close-edge windows), 9
+(`tnow`), 10 (count-only statistics for every bound and a pin that pulses on every non-PASS
+verdict). Still to do: a green build of slices 1-10 (the first one missed the +1 ns rule; see
+section 11), the tick-level proof of `tnow` (T3), and, should-have and the first to cut, 11:
+separate shift registers and the Player's CRC / parity unit. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
 **Hardening.** Three variants that differ only in parameters: A (Referee 112 / Player 96, the plan),

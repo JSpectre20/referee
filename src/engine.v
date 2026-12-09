@@ -1637,6 +1637,22 @@ module engine #(
         assert (j_one && j_m == 16'd8192 && !j_fx && !j_fy && !j_inv_tags);
       if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KY && NY && GX && NX && !tnt_x && !tnt_y && !NWX && !NWY))
         assert (j_one && j_m == 16'hE000 && !j_fx && !j_fy && !j_inv_tags);
+      //    ... and the converse (review 11, V1): a one-sided answer off the NOW path is
+      //    only ever one of those (or, for a flag JUDGE, the pre-RUN +-64 of M6 below),
+      //    stated from the tags, not from the jm_* wires: one capture, neither ORD,
+      //    both VALID; X old (OLD-OK; SEEN and untainted, or a flag JUDGE's pre-RUN
+      //    end) and Y young (YOUNG, SEEN, untainted), or the mirror; or a flag JUDGE
+      //    with exactly one end not SEEN, both fresh and untainted, |Y - X| >= 64.
+      if ($past(is_judge && !NWX && !NWY) && j_one) begin
+        assert ($past(VX && VY && !OX && !OY && EX == EY));
+        assert (($past(KX && (NX ? !tnt_x : f_push == PUSH_FLAG) && GY && NY && !tnt_y) &&
+                 j_m == ($past(NX) ? 16'd8192 : 16'd64)) ||
+                ($past(KY && (NY ? !tnt_y : f_push == PUSH_FLAG) && GX && NX && !tnt_x) &&
+                 j_m == ($past(NY) ? 16'hE000 : 16'hFFC0)) ||
+                ($past(f_push == PUSH_FLAG && (NX ^ NY) && !FX && !FY && !tnt_x && !tnt_y) &&
+                 ($signed($past(Y - X)) >= 16'sd64 || $signed($past(Y - X)) <= -16'sd64) &&
+                 j_m == (($signed($past(Y - X)) < 0) ? 16'hFFC0 : 16'd64)));
+      end
       // -- ISA v1 F (slice 7, ISA-V1-DIFF 2.F): a tainted X or Y (its short bit,
       //    or its level still open and not longer than SHORT) is flagged and
       //    the JUDGE gives no PASS or VIOLATION: a reporting JUDGE always, a
@@ -1675,6 +1691,11 @@ module engine #(
         assert (!(v_pass && j_blo[10]) && !(v_viol && !j_blo[10]));
       end
       if ($past(is_judge && (NWX || (NWY && (!TOX || FY))))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
+      //    The converse, every condition of an answer (review 11, V2), from the tags:
+      //    Y = NOW (valid: FY = 0) and X an edge from a valid snapshot, not missed
+      //    (fresh, or OLD-OK), not ORD, of Y's epoch, SEEN, untainted, still OPEN.
+      if ($past(is_judge && (NWX || NWY)) && !j_fx)
+        assert ($past(!NWX && NWY && !FY && VX && (!FX || KX) && !OX && EX == EY && NX && !tnt_x && TOX));
       //    T2 (one direction, what soundness needs): OPEN of a tag implies no edge of its
       //    channel was reported since TSGET loaded it (f_xo / f_yo: ghosts)
       if (TOX) assert (!f_xo);

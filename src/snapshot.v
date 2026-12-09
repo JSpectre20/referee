@@ -319,8 +319,22 @@ module snapshot #(
   assign sn_w = hd_w;
 
   // next state (reset and RUN are applied after this, below)
-  wire [EW-1:0] hd_d = cap_hd ? ent : shift ? q1 : hd;
-  wire [EW-1:0] q1_d = cap_q1 ? ent : q1;
+  // The head and q1 (2 x EW = 360 flops at N = 4) are the widest loads of `rel`, and `rel`
+  // arrives late: it is decoded from the instruction fetched this cycle (the slowest
+  // path of run 48212126635, +0.83 ns: fetch -> REL -> pop / n1 / cap_hd -> 360 selects).
+  // So both next values are computed from early signals only (n, capture, ent) for
+  // rel = 0 and rel = 1, and `rel` picks one last: the same function as
+  //   hd_d = cap_hd ? ent : shift ? q1 : hd,  q1_d = cap_q1 ? ent : q1
+  // (checked equal to the old form by a Yosys equivalence check). With rel: n1 = n - (n != 0),
+  // so the capture becomes the head when n <= 1, q1 when n == 2 (and q1 shifts up);
+  // without rel: the head when n == 0, q1 when n == 1. (* keep *): synthesis must not fold
+  // `rel` back into the selects.
+  (* keep *) wire [EW-1:0] hd_d_rel = (capture && !n[1]) ? ent : (n == 2'd2) ? q1 : hd;
+  (* keep *) wire [EW-1:0] hd_d_nor = (capture && n == 2'd0) ? ent : hd;
+  (* keep *) wire [EW-1:0] q1_d_rel = (capture && n == 2'd2) ? ent : q1;
+  (* keep *) wire [EW-1:0] q1_d_nor = (capture && n == 2'd1) ? ent : q1;
+  wire [EW-1:0] hd_d = rel ? hd_d_rel : hd_d_nor;
+  wire [EW-1:0] q1_d = rel ? q1_d_rel : q1_d_nor;
   wire q1_gap_d = cap_q1 ? gap_pend : q1_gap;
   wire gap_pend_d = lost_now || (gap_pend && !cap_ok);
   wire [1:0] n_d = n1 + {1'b0, cap_ok};
