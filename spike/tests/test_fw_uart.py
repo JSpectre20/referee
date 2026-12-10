@@ -87,19 +87,13 @@ def test_uart_rx_8n1_random_bytes_and_framing_error_dropped():
 
 
 def decode_8e1(out):
-    """OUT bytes of uart_rx_8e1.s -> [(byte, "ok" | "parity" | "framing")] (its documented protocol)."""
-    res, i = [], 0
-    while i < len(out):
-        d, s = out[i], out[i + 1]
-        if s == 0xFF:
-            res.append((d, "ok"))
-            i += 2
-        else:
-            assert s == 0x00, f"bad status byte {s:#x}"
-            res.append((d, "parity" if out[i + 2] == 0xFF else "framing"))
-            assert out[i + 2] in (0x00, 0xFF)
-            i += 3
-    return res
+    """OUT bytes of uart_rx_8e1.s -> [(byte, "ok" | "parity" | "framing")] (its documented protocol:
+    D, then a status byte 00 good / 01 parity error / 02 framing error)."""
+    assert len(out) % 2 == 0, out
+    names = {0x00: "ok", 0x01: "parity", 0x02: "framing"}
+    for s in out[1::2]:
+        assert s in names, f"bad status byte {s:#x}"
+    return [(d, names[s]) for d, s in zip(out[0::2], out[1::2])]
 
 
 def test_uart_rx_8e1_random_bytes_with_parity_and_framing_errors():
@@ -127,6 +121,49 @@ def test_uart_rx_8e1_back_to_back_frames(bit):
     b.run_until(tx.idle, TIMEOUT * len(frames) + 2000)
     b.run(2 * bit)
     assert decode_8e1(e.out()) == [(d, fault or "ok") for d, fault in frames]
+
+
+def test_negative_control_uart_rx_8e1_without_the_o_flag_fails():
+    """Candidate A's fix: `push o` sends the status constant from SRO. Without the flag, `push`
+    reads SRI (the received data), and the status bytes are wrong."""
+    src = (Path(__file__).resolve().parents[1] / "firmware" / "uart_rx_8e1.s").read_text()
+    bad = src.replace("push o", "push  ")
+    assert bad != src
+    rng = random.Random(21)
+    frames = [(rng.randrange(256), rng.choice([None, "parity", "framing"])) for _ in range(8)]
+    b, e, tx = rx_bench(bad, "even", gap=int(2 * BIT))
+    for d, fault in frames:
+        tx.send(d, fault)
+    b.run_until(tx.idle, TIMEOUT * len(frames) + 2000)
+    b.run(2 * BIT)
+    with pytest.raises(AssertionError):
+        assert decode_8e1(e.out()) == [(d, fault or "ok") for d, fault in frames]
+
+
+CMP_PROG = """
+wait:   pull
+        je   wait
+        cmp  0x53, o
+        jnc  no
+        ldsr 0xAA
+        push o
+        halt
+no:     ldsr 0x55
+        push o
+        halt
+"""
+
+
+@pytest.mark.parametrize("prog, want", [(CMP_PROG, 0xAA), (CMP_PROG.replace("0x53, o", "0x53   "), 0x55)])
+def test_cmp_o_branches_on_a_host_byte(prog, want):
+    """`pull; cmp imm, o` (the I2C controller's command dispatch) works again with the fix; without
+    the flag (negative control) cmp reads SRI, which no `shi` wrote, and the branch goes wrong."""
+    from bench import Bench
+    b = Bench()
+    e = b.engine("A", {}).load(prog, {})
+    e.send(0x53)
+    b.run(400)
+    assert e.out() == [want]
 
 
 def two_engines(tx_prog, rx_prog, parity, data):

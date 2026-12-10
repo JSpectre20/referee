@@ -1,7 +1,8 @@
-# Referee engine ISA, v1 CANDIDATES (spike; not approved). A copy of isa.yaml (v0.3) with the
-# candidate changes of spike/README.md. Only the parts the generator reads (fields, enums,
-# flags_kw, aliases, reserved_opcodes, instructions) are kept current here; the descriptive
-# sections above them still describe v0.3 except where marked v1.
+# Referee engine ISA v1 (spike; the ISA v1.0 text with spike/ISA-V1-DIFF.md). A copy of isa.yaml
+# (v0.3) with the v1 changes. Every section describes v1 (since 27 Nov, review 7 S4: machine, flags,
+# tags, stats, edge_ts / snapshot and the per-channel state were brought up from v0.3), so RTL v1 can
+# be written from this file and ISA-V1-DIFF.md; the generator reads fields, enums, flags_kw, aliases,
+# reserved_opcodes and instructions.
 #
 # Single source of truth. In step 2 a generator (tools/isagen.py) produces from
 # this file: the opcode include for the RTL (src/isa_defs.vh), the assembler,
@@ -28,42 +29,61 @@ clock:
   # image is built for (.clock_hz / --clock-hz). See bounds_table.
 
 engines:
-  v0: 1
-  planned: 2             # decided at the 8 Nov gate from the area ledger
+  count: 2               # v1: Referee (engine 0) and Player (engine 1), one parameterized module
+  referee: "program 112 or 128 words (v1.0 default 128; the synthesis estimate decides); judge hardware (edge_ts tags, snapshot queue, JUDGE, stats); NO bitstream unit"
+  player: "program 96 words; the bitstream unit (CRC / parity L + POLY, bit stuffing); no judge hardware"
   shared: "one edge_ts (4 channels), one host port, the global config"
-  per_engine: "program, bounds, registers, flags, FIFOs, snapshot + trigger, stats, lost-trigger counter"
+  per_engine: "program, bounds, registers, flags, FIFOs, snapshot queue + trigger, stats, lost-trigger counter"
+  unimplemented_opcodes: "an opcode an engine does not implement executes as NOP (v0.3: src/engine.v `default: ;`). On the Referee: CRCP, BSC are NOPs; SHO / SHI with sm = crc | stuff act as sm = data; flags Z and U read 0 (review 7, S5)"
 
 machine:                 # per engine
   pc_bits: 7             # v1 (C1)
-  program_words: 128     # v1: the maximum (Player 96 or 128; the Referee engine 64). pc wraps at the engine's own size
+  program_words: "the engine's own size P: Referee 112 or 128, Player 96 (pc wraps at P; images of other sizes are refused by the assembler)"
   registers:
-    X:   {bits: 16, doc: "general; first timestamp for JUDGE (+ 2-bit epoch tag EX, flag FX)"}
-    Y:   {bits: 16, doc: "general; second timestamp for JUDGE (+ EY, FY)"}
-    SR:  {bits: 16, doc: "shift register (SHO/SHI/PULL/PUSH/LDSR/CMP)"}
-    RC:  {bits: 8,  doc: "repeat counter for LOOP; one level, no nesting in v0"}
-    DL:  {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
-    TO:  {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
-  flags:                 # all testable with BR
+    X:    {bits: 16, doc: "general; first timestamp for JUDGE (+ tags, timestamp_tags)"}
+    Y:    {bits: 16, doc: "general; second timestamp for JUDGE (+ tags)"}
+    SRO:  {bits: 16, doc: "v1 (A): output shift register (SHO, PULL, LDSR; CMP / PUSH with o)"}
+    SRI:  {bits: 16, doc: "v1 (A): input shift register (SHI; CMP, PUSH)"}
+    RC:   {bits: 8,  doc: "repeat counter for LOOP; one counter (v1's second one, B, dropped 18 Nov)"}
+    DL:   {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
+    TO:   {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
+    L:    {bits: 16, doc: "v1 (C2, Player only): CRC / parity register"}
+    POLY: {bits: 16, doc: "v1 (C2, Player only): polynomial without its top term, left-aligned"}
+    BSC:  {bits: 6,  doc: "v1 (C2/C3, Player only): tap (2), stuffing rule (2), inv (1) + the run counter (3 bits) and last stream bit"}
+    TWIN: {bits: 48, doc: "v1 (W, Referee): 4 channels x rise / fall x 6-bit close-edge window: IMAGE CONFIGURATION (image_config; review 9), not a register the program writes"}
+    SHORT: {bits: 24, doc: "v1 (F, Referee): 4 channels x 6-bit short-level threshold: IMAGE CONFIGURATION (image_config; review 9)"}
+  flags:                 # all testable with BR (4-bit condition, field c)
     T:  "1 if the last WAITP/WAITS ended by its timeout, 0 if by its event"
-    C:  "last bit sampled by SHI or TSTP, or the result of CMP"
-    E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
-    S:  "a snapshot is pending (taken, not yet released by REL)"
-  timestamp_tags:        # copied by TSGET
-    FX: "X's timestamp is unusable: stale | missed | no valid snapshot yet"
+    C:  "last bit sampled by SHI or TSTP, the result of CMP, TSTS's answer, or a flag JUDGE's PASS"
+    E:  "1 if the last PULL found the IN FIFO empty (SRO unchanged)"
+    S:  "a snapshot is pending (the queue is not empty; REL pops the head)"
+    Z:  "v1 (C2): L == 0 (Player; reads 0 on the Referee)"
+    U:  "v1 (C3): a stuff bit is due (Player; reads 0 on the Referee)"
+    A:  "v1 (E2, J): the last TSTS answer was ambiguous, or a flag JUDGE answered CAN'T TELL"
+    W:  "v1 (W): the head snapshot's trigger edge is close to an edge of another channel (see TWIN)"
+  poisoned: "v1 (P): 1 bit; set by RUN, DESYNC and a snapshot with a gap becoming the head; cleared only by RESYNC (header bit 10)"
+  timestamp_tags:        # written by TSGET (and `tnow`), read by JUDGE
+    FX: "X's timestamp is unusable (TSGET's F): stale | missed | no valid snapshot yet | never loaded since RUN (reset value) | invalidated by an epoch reuse. The verdict header's FX bit is wider: it is set for F, OR the taint, OR the SEEN rule (reporting JUDGE, X not SEEN), OR a refused NOW pair; and cleared for an answered M / NOW verdict. Priority at JUDGE issue (review 9 S6.8): (1) a NOW tag on X or Y: the NOW rule decides (answered: FX = FY = 0; refused: FX = 1); (2) else M applies: FX = FY = 0; (3) else FX = F | taint, then the SEEN rule ORs in (reporting: not SEEN; flag: both not SEEN, or one not SEEN with F, taint, ORD or another epoch)"
     OX: "X's edge is order-ambiguous with the trigger (latched in cycles r-1..r+1, r = the trigger's report cycle; never the trigger edge itself)"
     EX: "2-bit epoch of the snapshot X came from"
+    MX: "v1 (M): OLD-OK (stale, not missed, valid snapshot), SEEN (latched since the RUN check passed), YOUNG (fresh, FX = 0, and (r + 1 - value) mod 2^16 < M_SPAN = 8192 cycles); NOW (v1 (T): X was written by `tnow`)"
+    KX: "v1 (F, review 7 S2): X's channel and edge kind (3 bits), its short bit SHB (copied from the snapshot, then closed live) and OPEN (the edge is its channel's latest and the level after it is still going on)"
     FY: "same for Y"
     OY: "same for Y"
     EY: "same for Y"
+    MY: "same for Y"
+    KY: "same for Y"
+  tag_reset: "v1 (review 9 F2, S6.1): after reset and when the engine starts executing (start_core) X and Y have F = 1, O = 0, epoch 0, no M tags (OLD-OK = SEEN = YOUNG = NOW = 0) and no K tags: a JUDGE that uses a register never loaded since RUN is INDETERMINATE with FX / FY (flag JUDGE: A). The snapshot epoch counter and EX of the (absent) head are 0 before the first snapshot"
+  epoch_reuse: "v1 (review 9 F7): the epoch is 2 bits. In the cycle a capture takes epoch e, every X / Y tag with epoch e, edge or NOW tag, is invalidated (F = 1, OLD-OK = YOUNG = 0; the NOW rule refuses an invalidated NOW tag, review 10 N1): EX == EY then means the same capture, which (O1) and the exact rule (|Y - X| < 2^15) need. (The released head, if any, is replaced by that capture in the same cycle.) Cost: 2 x 2-bit compares, no flop"
   counters:
-    LOST: {bits: 8, doc: "triggers that arrived while a snapshot was held or a capture pending; saturating; host-readable; host-clearable only"}
+    LOST: {bits: 8, doc: "v1 (Q): trigger events that found the snapshot queue full (in no snapshot); saturating; host-readable; host-clearable only"}
   sticky_status:         # host-visible; cleared by the host status read or a new RUN
     OUT_OVF:     "PUSH found OUT full; byte dropped"
     VERDICT_OVF: "JUDGE found VERDICT full; entry dropped"
     IN_UNDERRUN: "a PULL found IN empty"
     PIN_FAULT:   "SET/SHO addressed a pin this engine doesn't own (no effect)"
     CRC_FAIL:    "the last RUN was refused: checksum or pin-claim check failed"
-  now: {bits: 16, doc: "free-running cycle counter shared with edge_ts; read-only"}
+  now: {bits: 16, doc: "free-running cycle counter shared with edge_ts; read by MARK / TMON and (v1 (T)) by `tnow`"}
 
 pins:
   outputs:               # SET / SHO pin numbers (p, 4 bits)
@@ -85,20 +105,33 @@ pins:
 
 edge_ts_snapshot:        # one edge_ts; one snapshot + trigger per engine
   tracks_last_edge: "per channel, which of rise/fall was latched last (for TSGET e = last)"
+  seen: "v1 (M): per timestamp register one bit SEEN = an edge of that kind was latched since the RUN check passed (cleared in the cycle the engine starts executing, start_core, 8 + P + 39 cycles after the RUN command: an edge latched during the check is not SEEN, one latched in that cycle is; review 7 S3); every latch sets it; copied by the snapshot with the stale bits"
+  missed: "v1 (review 9 S6.5): per channel, set when two transitions are in the channel's synchronizer at once (s1 != s2 and s2 != s3 while armed: a level of about one sample), sticky; cleared when the Referee starts executing (start_core): a pre-RUN one-sample level is forgotten, which matters only for the exact pre-RUN order path (its F)"
+  seen_owner: "v1 (review 9 S6.6): edge_ts is shared by both engines, but SEEN belongs to the REFEREE: only the Referee's start_core clears it (a Player RUN does not). Global word 6 (and every global word) is written only while EVERY engine is halted, and an engine in its RUN check is not halted: the write is refused (NAK)"
+  mux_change: "v1 (review 7 F2): global word 6 (the judge-channel mux) can be written only while every engine is halted; after a change a register may hold the OLD source's edge (never SEEN since the next RUN). Hence the SEEN rule of JUDGE"
+  short_level: "v1 (F, review 7 S2), Referee: per channel AGE (6 bits: cycles since the channel's last reported edge, 0 at reset, 1 in the cycle after a report, saturating at 63); per register SHB: when an edge of kind e is latched on ch, SHB[ch][e] <- (AGE[ch] <= SHORT[ch]) and SHB[ch][!e] |= (AGE[ch] <= SHORT[ch]). Per queued snapshot: the 8 SHB bits as of the end of r+1 and a 4-bit OPEN mask (1 at capture); when ch reports an edge, every snapshot with OPEN[ch] ORs (AGE[ch] <= SHORT[ch]) into its SHB[ch][latest kind at capture] and clears OPEN[ch]. 90 flops at depth 2 (ISA-V1-DIFF 2.F)"
   trigger: "per engine, set by TRIG ch, e (default: disabled)"
   on_trigger: >-
-    if !S and no capture pending: snapshot <- every channel's {rise_ts, fall_ts, last_edge, rise_stale,
-    fall_stale, missed} AS LATCHED AT THE END OF CYCLE r+1 (r = the trigger's report cycle; copied at the
-    end of r+2 from the edge_ts registers, so S, epoch and valid are visible from r+3), plus per edge an ORD
-    bit = "latched in cycle r-1, r or r+1", except the trigger edge itself (order relative to the trigger is
-    ambiguous: report latencies differ by < 2 cycles in either direction); epoch <- epoch + 1; S <- 1; valid <- 1.
-    The one-cycle delay guarantees every edge that truly happened before the trigger edge is in the
-    snapshot, so no earlier edge can be missed (that would allow a false PASS).
-    If S or a capture is pending (r..r+2): snapshot unchanged (it is still one consistent instant), LOST <- LOST + 1 (saturating),
-    lost_since_verdict <- 1. A lost trigger does NOT force INDETERMINATE.
+    v1 (Q, P; ISA-V1-DIFF 2.P, section 3): a trigger edge reported in cycle r starts a capture if no
+    capture accepted in r-1 is still in its first stage (an armed edge reported one cycle after an
+    accepted trigger is inside that snapshot, flagged ORD: not lost). The capture copies every
+    channel's {rise_ts, fall_ts, last_edge, rise_stale, fall_stale, v1 (M) rise_seen, fall_seen,
+    missed}, the levels, the trigger edges and the armed set AS LATCHED AT THE END OF CYCLE r+1 (copied
+    at the end of r+2), plus per edge an ORD bit = "latched in cycle r-1, r or r+1", except the trigger
+    edge itself, and r (the trigger's own timestamp, for M's age at capture). It goes into the snapshot
+    QUEUE (depth 2; 1 and 4 in the model for comparison) if there is room: epoch <- epoch + 1 (2 bits),
+    valid <- 1; the head of the queue is the snapshot the program sees (S = queue not empty; REL pops
+    it). If the queue is full, the event is in no snapshot: LOST <- LOST + 1 (saturating) and the next
+    snapshot that gets a slot carries a GAP mark; when a snapshot with a gap becomes the head, the
+    referee is POISONED (every reporting JUDGE INDETERMINATE until RESYNC). The one-cycle delay
+    guarantees every edge that truly happened before the trigger edge is in the snapshot.
+    v1 (W): each accepted trigger also gets a close-edge entry (age, trigger channel mask, W bit): W is
+    set at acceptance if another channel's latest edge is 2..TWIN[trigger channel][direction] cycles
+    old, and in any later cycle k in which another channel ch reports an edge of direction d with
+    2 <= k - r <= TWIN[ch][d] (relation 2 of ISA-V1-DIFF 2.W: a BR in cycle k + 1 reads it).
   read_by: TSGET
-  released_by: REL
-  formal: "after an accepted trigger, snapshot == edge_ts state as of the end of cycle r+1; every edge truly before the trigger edge is in it; ORD marks exactly the edges latched in cycles r-1..r+1 other than the trigger edge itself; any edge latched at r-2 or earlier is truly before the trigger; snapshot and epoch constant while S; LOST increments iff a trigger arrives while S or a capture is pending, and saturates"
+  released_by: "REL (v1, review 9 F6): pops the head of the queue and clears RESYNC's last-read mark. If the queue becomes empty, the popped snapshot stays readable: TSGET / TSTS read its timestamps, levels, trigger edges, epoch and valid bit (valid stays 1) and its SHB / OPEN bits, which later edges still close, until the next snapshot becomes the head (then that one is read). S = 0 meanwhile, so WAITS waits and RESYNC has no effect (it needs S). The tnow programs (spi_referee.s csl, uart_referee.s tmo_) read the released head this way"
+  formal: "v1 (review 9; the table in ISA-V1-DIFF 2.V is the list RTL v1 carries): EX == EY at a JUDGE => X and Y come from the same capture (epoch-reuse invalidation); a JUDGE before any TSGET of a register is INDETERMINATE (tag reset); the taint state equals the level definition with the image's SHORT; TWIN in force at acceptance / at an edge's report = the image's; the NOW path answers only the long side, with m > 0, for every capture-to-JUDGE delay (including > 2^15 cycles: live stale bit); (O2) with a never-latched register = an edge infinitely early. v1 (review 7): SEEN iff latched since the RUN check passed; a reporting JUDGE with X or Y not SEEN is INDETERMINATE with FX / FY, and in a harness with the mux word a free input written while halted every reported PASS / VIOLATION is sound against the current source (F2); a flag JUDGE with one end not SEEN answers as m_rule(+-64) unless that end is fresh and |m| < 64 (exact), both not SEEN: A; the taint state (AGE, SHB, snapshot SHB / OPEN, tag SHB / OPEN) equals the level-history definition (S2); (T) `tnow` and the NOW rule of JUDGE (ISA-V1-DIFF 2.T). After an accepted trigger, snapshot == edge_ts state as of the end of cycle r+1; every edge truly before the trigger edge is in it; ORD marks exactly the edges latched in cycles r-1..r+1 other than the trigger edge itself; any edge latched at r-2 or earlier is truly before the trigger; a queued snapshot is constant until popped; LOST increments iff a trigger finds the queue full, and saturates; the gap mark poisons exactly when its snapshot becomes the head. v1 (2.W): P-W1 (WAITP on 12-15 reads s2), P-W2 (an edge reported in k sets W for a BR in k + 1). v1 (2.M): SEEN iff latched since RUN; stale => no edge of that kind in the last Q cycles; the M theorem. v1 (review 9, lockstep properties of the same-cycle cases, S6.7): P-F1 a TSGET in the cycle its channel reports an edge takes the snapshot's OPEN = 1 and is closed in that same cycle (the tag's SHB |= AGE <= SHORT, OPEN <- 0); P-F2 a JUDGE in the cycle an edge of X's channel is reported still sees OPEN = 1 and AGE = the whole level (the closing edge is visible from the next cycle); P-F3 a capture in that cycle takes the state as of the end of the previous cycle and the edge closes it in the same cycle; P-E1 a capture taking epoch e invalidates the X / Y tags of epoch e in that cycle (edge and NOW tags), and a NOW verdict implies Y's TNOW came after X's capture (review 10 N1)"
 
 fifos:                   # per engine
   IN:      {width: 8,  depth: 4, dir: host_to_engine, engine_side: "PULL: never stalls; empty -> E <- 1, SR unchanged, IN_UNDERRUN"}
@@ -119,48 +152,52 @@ verdict_entry:           # VERDICT FIFO slot 1 (header); slot 2 only with `raw`
     "2:0": "m saturated to -4..+3 cycles (coarse; use raw for the exact value)"
   raw: "slot 2: m[15:0], the measured interval in cycles, signed"
 
-stats:                   # per engine, bound slots b = 0..3, updated by every JUDGE b (any push mode)
-  slots: 4
+stats:                   # v1 (owner, 17 Nov): per Referee, every bound b = 0..15, updated by every JUDGE b that reports (any push mode; a flag JUDGE never)
+  slots: 16
   per_slot:
-    n_pass:  {bits: 16, saturating: true}
-    n_viol:  {bits: 16, saturating: true}
-    n_indet: {bits: 16, saturating: true}
-    m_min:   {bits: 16, signed: true, doc: "over judgments that were not invalid"}
-    m_max:   {bits: 16, signed: true, doc: "same"}
+    n_pass:     {bits: 16, saturating: true}
+    n_viol:     {bits: 16, saturating: true}
+    n_indet:    {bits: 16, saturating: true}
+    n_poisoned: {bits: 16, saturating: true, doc: "v1 (P): a poisoned JUDGE counts here, not as INDETERMINATE"}
+    m_min:      {bits: 16, signed: true, doc: "bounds 0..3 only (4..15 read 0); over judgments that were not invalid and not one-sided (M, NOW)"}
+    m_max:      {bits: 16, signed: true, doc: "same"}
   reserved_for_later: {sum_m: 32, sum_m2: 48}   # vernier statistics; address space reserved now
   host: "latch one slot into a shadow (atomic), then read it byte by byte; clear per slot"
 
 bounds_table:            # per engine
   entries: 16
   entry:
-    n_lo:    {bits: 20, frac_bits: 4, doc: "bound in cycles, rounded DOWN to 1/16 cycle"}
-    inexact: {bits: 1, doc: "1 if the conversion was not exact; then n_hi = n_lo + 1/16"}
+    n_lo:    {bits: 20, frac_bits: 4, signed: true, doc: "v1 (D): the near end of the guard band, 1/16 cycle, signed"}
+    width:   {bits: 10, doc: "v1 (D): n_hi = n_lo + width (1/16 cycle; v0.3's inexact bit is width = 1)"}
     is_max:  {bits: 1}
-  source: "assembler: .bound b, min|max, <time> with the image's clock (.clock_hz)"
-  rule: "PASS tests against the rounded-up bound, VIOLATION against the rounded-down one: sound for any clock"
+  source: "assembler: .bound b, min|max, <time>[, START, END] with the image's clock (.clock_hz); the guard is derived from .bus / .line (ISA-V1-DIFF 2.D)"
+  rule: "PASS tests against n_lo + width, VIOLATION against n_lo (min; mirrored for max): sound for the declared bus"
 
 images:
   global:
     words: 8
     layout:
       0:   "magic 0x5246 ('RF') "
-      1:   "format version (3) | engine count"
+      1:   "format version (5) | engine count"
       2-5: "output pins 0..14 (+1 reserved): 4 bits each = {owner[1:0] (0 none, 1 engine 0, 2 engine 1), mode[1:0]}"
       6:   "judge channel mux: 4 bits per channel (0 = ui_in default, 1..8 = uio_in[0..7])"
-      7:   "reserved (0)"
+      7:   "v1 (G): non-PASS pulse {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]}"
     crc: "CRC-16/CCITT-FALSE over words 0..7"
     written: "only while ALL engines are halted"
-  per_engine:
-    words: 97
+  per_engine:   # v1: image format 5 (ISA-V1-DIFF 5), P = the engine's program size
+    sizes: "Referee 112 or 128 words (v1.0 default 128; chosen by the synthesis estimate), Player 96"
+    words: "P + 39 (167 at P = 128, 151 at 112, 135 at 96): the host's engine-image address is 8 bits (format 5 since review 9: + 6 configuration words)"
     layout:
-      0-63:  "program"
-      64-95: "bounds 0..15, 2 words each: n_lo[19:4]; {n_lo[3:0], inexact, is_max, 10 zeros}"
-      96:    "claimed output pins: 15-bit mask (bit 15 = 0), computed by the assembler from SET/SHO"
-    crc: "CRC-16/CCITT-FALSE over words 0..96"
+      0..P-1:      "program"
+      P..P+31:     "bounds 0..15, 2 words each: n_lo[19:4]; {n_lo[3:0], 0, is_max, width[9:0]}"
+      P+32:        "claimed output pins: 15-bit mask (bit 15 = 0), computed by the assembler from SET/SHO"
+      P+33..P+36:  "v1 (W; review 9): TWIN of channel 0..3: {0000, fall[11:6], rise[5:0]} (image_config)"
+      P+37..P+38:  "v1 (F; review 9): SHORT: {0000, SHORT[2k+1][11:6], SHORT[2k][5:0]} for k = 0, 1 (image_config)"
+    crc: "CRC-16/CCITT-FALSE over words 0..P+38"
     written: "only while that engine is halted"
   run_checks: >-
     RUN(e) reads the global image and engine e's image through the engines' read ports
-    (8 + 97 = 105 cycles), and starts only if both CRCs match the host's expected values AND
+    (8 + P + 39 cycles: 175 at P = 128, 111 at 64; v0.3: 105), and starts only if both CRCs match the host's expected values AND
     every pin engine e claims is owned by e in the global config (so two engines can never
     drive one pin). Otherwise e stays halted and CRC_FAIL is set.
   readback: "every word of every image and the computed CRCs, while halted"
@@ -171,26 +208,31 @@ host_uart:
   fast: "a host command sets the divisor (applied after its reply): 1, 2 or 3 Mbaud at 60 MHz = 60, 30, 20 cycles per bit"
   drain: "a bulk read returns up to 8 VERDICT slots in one reply (count + 2 bytes per slot)"
 
+image_config:            # v1 (review 9 F3 / F5, 27 Nov): per-channel constants of the Referee, held in its image
+  why: "until 27 Nov they were the TWIN / TSHORT instructions, with RUN resetting them (TWIN 0, SHORT 5): an edge latched, or a trigger accepted, before the program's own TWIN / TSHORT got the wrong windows and thresholds (review 9: a wrong tLOW VIOLATION on legal I2C traffic when RUN came mid-traffic; flag W off for an SCL rise 2-3 cycles after the start). As image words they are in force from the image write on (writes only while halted), during the RUN check and from the first cycle of execution, and the RUN CRC covers them; nothing in the program can run before them"
+  twin: "TWIN[ch][e] (6 bits, 0..63 cycles), from `.twin ch, wn, rise|fall|any` (default 0). Two edges on DIFFERENT channels are CLOSE when the later one (as reported) comes 2..TWIN[its channel][its direction] cycles after the earlier one: on a bus with slow edges their true order (at the levels the protocol counts) may then be the other way round, so a program must not classify an event by their order. The assembler derives the values from the .bus / .line declaration (NAME_RISE_W, NAME_FALL_W, NAME_W: the edge's whole pad-crossing range relative to its first spec level, minus the earliest any other edge can cross, plus skew, rounded up, + 1 for the report uncertainty; RX_W from .rx). A snapshot's W bit = its trigger edge is close to ANY edge (trigger or not) of another channel: BEFORE it (from the latched timestamps when the trigger is accepted, with the trigger's own window) or AFTER it (set while the window is open, for every pending and queued snapshot). Edges 0-1 cycles apart are ORD (flag A) instead. W is final once the largest window (the largest TWIN value) has passed since the trigger's report cycle: BUS_W for the .line windows, RX_WAIT = max(RX_W, BUS_W) with .rx; the program waits that long, or until the only later edge that can set W has come (the I2C referee's waitp on SCL: relations 1 and 2 of ISA-V1-DIFF 2.W). 92 flops at queue depth 2 (136 at depth 4): 8 x 6-bit TWIN (48, now image words), per pending / queued snapshot (4 at depth 2) a 6-bit age, a 4-bit trigger channel mask and the W bit (44), and 8 before-side age compares. The TWIN in force when a trigger is accepted (before side) and when an edge is reported (after side) is the image's: there is only one"
+  short: "SHORT[ch] (6 bits), from `.tshort ch, n` (default 5, the 17 Nov value); 0..62 (the assembler refuses 63; the hardware with 63 taints every timestamp of that channel, since AGE <= 63 always). A timestamp of judge channel ch next to a level that, as sampled, lasted SHORT[ch] cycles or less is tainted: a JUDGE using it answers CAN'T TELL, flagged (FX / FY). The assembler derives NAME_SHORT from the .line declaration: the longest level the pads can show for a runt (E3: one turn) or a spike of the declared edge, SHORT = ceil((max(R_hi + F_hi, F_lo + R_lo) + tsp + skew) x (1 + ppm) + 2), at least 5 (review 7 S1: the additive form; ISA-V1-DIFF 2.F derives it; slow example bus: 20 cycles). The taint is evaluated at JUDGE issue from the tag's SHB and OPEN bits and AGE (edge_ts_snapshot.short_level; ISA-V1-DIFF 2.F). Every SHB bit is computed with the image's SHORT; an edge latched before the last image write (while halted) may carry the previous image's value: such an edge is never SEEN, is more than the RUN check before execution, and only the one-sided +-64 order path (which does not depend on the taint) can use it"
+  player: "the Player's image has the same words; it has no judge hardware and ignores them"
+
 fields:
   p:    {bits: [3, 0],  doc: "output pin 0..14 (see pins.outputs)"}
   q:    {bits: [3, 0],  doc: "input pin 0..15"}
   v:    {bits: [4, 4],  doc: "level 0/1"}
   msb:  {bits: [4, 4],  doc: "1: MSB first (shift left), 0: LSB first (shift right)"}
   raw:  {bits: [4, 4],  doc: "JUDGE: also push the exact m"}
-  push: {bits: [6, 5],  doc: "JUDGE push mode: 0 all, 1 nonpass, 2 none (stats only)"}
+  push: {bits: [6, 5],  doc: "JUDGE push mode: 0 all, 1 nonpass, 2 none (stats only), 3 v1 (J): flag (no push, no stats; C <- PASS, A <- CAN'T TELL, written at the end of the cycle after issue)"}
   hi:   {bits: [8, 8],  doc: "1: bits [15:8], 0: bits [7:0] (of SRO, SRI or POLY)"}
   n:    {bits: [10, 0], doc: "unsigned cycles 0..2047; the assembler splits longer waits"}
   t:    {bits: [9, 0],  doc: "timeout count 0..1023, in units of 1 or 16 cycles (x16)"}
   x16:  {bits: [10, 10], doc: "1: t counts 16-cycle units (timeouts up to 16368 cycles)"}
-  a:    {bits: [6, 0],  doc: "v1: program address 0..127 (Player up to 128 words; Referee uses 0..63)"}
-  c:    {bits: [10, 7], doc: "v1: branch condition, 4 bits: 0 T, 1 !T, 2 C, 3 !C, 4 E, 5 !E, 6 S, 7 !S, 8 Z, 9 !Z, 10 U, 11 !U, 12 A, 13 !A; 14 and 15 reserved (never / always)"}
+  a:    {bits: [6, 0],  doc: "v1: program address 0..127 (the engine's size: Referee 112 or 128, Player 96)"}
+  c:    {bits: [10, 7], doc: "v1: branch condition, 4 bits: 0 T, 1 !T, 2 C, 3 !C, 4 E, 5 !E, 6 S, 7 !S, 8 Z, 9 !Z, 10 U, 11 !U, 12 A, 13 !A, 14 W, 15 !W (W: the head snapshot's trigger edge is CLOSE to an edge of another channel, before or after it: see TWIN)"}
   imm:  {bits: [7, 0],  doc: "8-bit immediate"}
   r:    {bits: [5, 5],  doc: "0: X, 1: Y"}
   ch:   {bits: [1, 0],  doc: "judge channel 0..3"}
-  e:    {bits: [3, 2],  doc: "0: rising edge, 1: falling edge, 2: last edge (whichever was latched later; TSGET only), 3: v1: any edge (TRIG only)"}
+  e:    {bits: [3, 2],  doc: "0: rising edge, 1: falling edge, 2: last edge (whichever was latched later; TSGET only), 3: v1: any edge (TRIG, TRIGQ); in TSGET v1 (T): NOW (`tnow r`; ch must be 0)"}
   b:    {bits: [3, 0],  doc: "bounds-table entry 0..15 (stats for 0..3)"}
   # v1 candidates
-  rc1:  {bits: [8, 8],  doc: "B: 1 = the second loop counter RC1 (LDRC / LOOP)"}
   sm:   {bits: [6, 5],  doc: "C2/C3: SHO / SHI mode: 0 data, 1 crc (SHO only), 2 stuff; other values reserved (as data)"}
   tap:  {bits: [1, 0],  doc: "C2: bit stream the CRC register and the run counter follow: 0 off, 1 the bits SHO sends, 2 the bits SHI samples"}
   init: {bits: [3, 2],  doc: "C2: 0 keep L, 1 L <- 0, 2 L <- all ones in the CRC's own bits (bit 15 down to POLY's lowest set bit; load POLY first); 1 and 2 also clear the run counter"}
@@ -198,19 +240,21 @@ fields:
   inv:  {bits: [6, 6],  doc: "C2: for CRCs sent inverted (USB): invert the CRC bits `sho p, crc` sends, and the tapped bits on their way into L. Firmware sets it (with init keep) only for the CRC field, never for the data"}
   tm:   {bits: [7, 4],  doc: "E1: judge-channel mask (bit i = channel i)"}
   lv:   {bits: [8, 8],  doc: "K: the level the qualifying channel must have"}
+  o:    {bits: [9, 9],  doc: "A fix: CMP / PUSH read SRO instead of SRI (branch on a host byte, push a constant)"}
+  wn:   {bits: [9, 4],  doc: "unused since review 9 (was TWIN / TSHORT's window; kept so old encodings decode)"}
   w:    {bits: [3, 2],  doc: "E2: what TSTS reads: 0 level, 1 the trigger was this channel's rise, 2 ... fall, 3 reserved (as 2)"}
 
 enums:             # operand keywords (structured form of the field docs above)
-  c:    {T: 0, nT: 1, C: 2, nC: 3, E: 4, nE: 5, S: 6, nS: 7, Z: 8, nZ: 9, U: 10, nU: 11, A: 12, nA: 13}
+  c:    {T: 0, nT: 1, C: 2, nC: 3, E: 4, nE: 5, S: 6, nS: 7, Z: 8, nZ: 9, U: 10, nU: 11, A: 12, nA: 13, W: 14, nW: 15}
   e:    {rise: 0, fall: 1, last: 2, any: 3}   # last: TSGET only; any: TRIG only
   r:    {X: 0, Y: 1}
-  push: {all: 0, nonpass: 1, none: 2}
+  push: {all: 0, nonpass: 1, none: 2, flag: 3}
   sm:   {crc: 1, stuff: 2}
   tap:  {"off": 0, sho: 1, shi: 2}   # quoted: YAML 1.1 reads a bare off as False
   init: {keep: 0, zeros: 1, ones: 2}
   st:   {nostuff: 0, can: 1, usb: 2}
   w:    {level: 0, trise: 1, tfall: 2}
-flags_kw: [msb, hi, raw, x16, rc1, inv]   # 1-bit operands written as a bare keyword: `sho 0, msb`
+flags_kw: [msb, hi, raw, x16, inv, o]  # (v1: rc1 dropped with B, 18 Nov)   # 1-bit operands written as a bare keyword: `sho 0, msb`
 aliases:           # assembler aliases for BR
   jt: T
   jnt: nT
@@ -226,10 +270,12 @@ aliases:           # assembler aliases for BR
   jnu: nU
   ja: A
   jna: nA
+  jw: W
+  jnw: nW
 
-reserved_opcodes:
-  0x1A: "v1 bitstream unit (not needed so far)"
-  0x1B: "v1 bitstream unit (not needed so far)"
+reserved_opcodes:      # v1 (review 9, 27 Nov): TWIN / TSHORT became image configuration (`.twin` / `.tshort`)
+  0x1A: "was TWIN (18 Nov - 27 Nov): unimplemented, executes as NOP (engines.unimplemented_opcodes)"
+  0x1B: "was TSHORT (18 Nov - 27 Nov): unimplemented, executes as NOP (review 9 S6.3: the hardware's SHORT = 63 case is now an image value the assembler refuses; image_config.short)"
 
 instructions:
   - {name: NOP,   opcode: 0x00, syntax: "nop",            cycles: 1, semantics: "nothing"}
@@ -247,27 +293,27 @@ instructions:
   - {name: WAITD, opcode: 0x08, syntax: "waitd n",        cycles: 1, waits: true,
      semantics: "DL <- DL + n; the next instruction issues at max(t + 1, DL)"}
   - {name: WAITP, opcode: 0x09, syntax: "waitp q, v",     cycles: 1, waits: true,
-     semantics: "until in[q] == v (T <- 0) or NOW - TO >= 0 (T <- 1); pin event wins a tie; DL and TO unchanged"}
+     semantics: "until in[q] == v (T <- 0) or NOW - TO >= 0 (T <- 1); pin event wins a tie; DL and TO unchanged. v1 (ISA-V1-DIFF 2.W, relation 1): inputs 12-15 are the judge channels' synchronizer stage s2, the stage edge_ts compares with s3, so WAITP on a judge channel ends in the very cycle edge_ts reports that channel's edge (the I2C referee's SDA-event release depends on it)"}
   - {name: WAITS, opcode: 0x0A, syntax: "waits",          cycles: 1, waits: true,
      semantics: "until S (T <- 0) or NOW - TO >= 0 (T <- 1); snapshot wins a tie; DL and TO unchanged"}
   - {name: JMP,   opcode: 0x0B, syntax: "jmp a",          cycles: 1, semantics: "pc <- a"}
   - {name: BR,    opcode: 0x0C, syntax: "br c, a",        cycles: 1,
-     semantics: "if condition c: pc <- a. Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna"}
-  - {name: LOOP,  opcode: 0x0D, syntax: "loop a[, rc1]",  cycles: 1, semantics: "v1 (B): with RC = rc1 ? RC1 : RC0: if RC != 0: RC <- RC - 1, pc <- a; else fall through"}
-  - {name: LDRC,  opcode: 0x0E, syntax: "ldrc imm[, rc1]", cycles: 1, semantics: "v1 (B): RC0 (or RC1) <- imm"}
+     semantics: "if condition c: pc <- a. Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W))"}
+  - {name: LOOP,  opcode: 0x0D, syntax: "loop a",         cycles: 1, semantics: "if RC != 0: RC <- RC - 1, pc <- a; else fall through (v1: one counter; B, a second one, dropped 18 Nov)"}
+  - {name: LDRC,  opcode: 0x0E, syntax: "ldrc imm",       cycles: 1, semantics: "RC <- imm"}
   - {name: LDSR,  opcode: 0x0F, syntax: "ldsr imm[, hi]", cycles: 1, semantics: "v1 (A): SRO[7:0] (or SRO[15:8]) <- imm"}
   - {name: PULL,  opcode: 0x10, syntax: "pull[ hi]",      cycles: 1,
      semantics: "v1 (A): if IN non-empty: SRO byte <- IN, E <- 0; else E <- 1, SRO unchanged, IN_UNDERRUN <- 1. Never stalls."}
-  - {name: PUSH,  opcode: 0x11, syntax: "push[ hi]",      cycles: 1,
-     semantics: "v1 (A): OUT <- SRI byte; never stalls; full -> drop, OUT_OVF <- 1"}
+  - {name: PUSH,  opcode: 0x11, syntax: "push[ hi][, o]", cycles: 1,
+     semantics: "v1 (A): OUT <- SRI byte (o: SRO byte); never stalls; full -> drop, OUT_OVF <- 1"}
   - {name: TRIG,  opcode: 0x12, syntax: "trig tm, e",     cycles: 1, semantics: "v1 (E1): this engine's snapshot trigger <- any channel in the mask tm, edge e (rise, fall or any); clears the second term (TRIGQ). The assembler defines CH0..CH3 = 1, 2, 4, 8"}
-  - {name: REL,   opcode: 0x13, syntax: "rel",            cycles: 1, semantics: "S <- 0 (release the snapshot; the next trigger may replace it)"}
+  - {name: REL,   opcode: 0x13, syntax: "rel",            cycles: 1, semantics: "v1 (review 9 F6): pops the head of the queue and clears RESYNC's last-read mark; if the queue becomes empty, the popped head stays readable (see snapshot.released_by)"}
   - {name: TSGET, opcode: 0x14, syntax: "tsget r, ch, e", cycles: 1,
-     semantics: "r <- snapshot timestamp of channel ch, edge e (rise, fall or last); F(r) <- its stale | missed | !valid; O(r) <- its ORD bit; E(r) <- snapshot epoch"}
+     semantics: "r <- snapshot timestamp of channel ch, edge e (rise, fall or last); F(r) <- its stale | missed | !valid; O(r) <- its ORD bit; E(r) <- snapshot epoch; v1 (M): M(r) <- OLD-OK, SEEN, YOUNG ((snapshot r + 1 - value) mod 2^16 < 8192, fresh and F = 0); v1 (F): K(r) <- ch, the edge kind, the snapshot's SHB bit for that register, OPEN = the snapshot's OPEN[ch] and that register holds the channel's latest edge. v1 (T, ISA-V1-DIFF 2.T): e = 3 (assembler: `tnow r`; the ch field is ignored by the hardware and written 0 by the assembler, review 9 S6.4): r <- NOW of the issue cycle, tags F = 0, O = 0, SEEN, YOUNG, NOW, epoch = the current snapshot's, no K; not a read of the snapshot (RESYNC's read mark unchanged)"}
   - {name: JUDGE, opcode: 0x15, syntax: "judge b[, raw][, push]", cycles: 1,
-     semantics: "m <- Y - X; v <- verdict(m, bounds[b], invalid = FX | FY | OX | OY | (EX != EY) | poisoned); update stats[b] if b < 4 (a poisoned JUDGE counts in its own counter, not as INDETERMINATE); push per mode (all / nonpass / none), header (+ m if raw), all or nothing. v1 (P): `poisoned` is set by RUN, by DESYNC, and when a snapshot with a lost trigger before it (a gap) becomes the current one; cleared only by RESYNC. A trigger is lost only if its edge is in no snapshot: the queue was full (Q: depth 1, 2 or 4; REL pops). An armed edge reported one cycle after an accepted trigger is not lost: it is in that snapshot, flagged ORD, and TSTS reports it through A; while it is set every JUDGE answers INDETERMINATE, so no verdict can depend on state that a lost event made stale. Header bit 10 reports it"}
+     semantics: "m <- Y - X; v <- verdict(m, bounds[b], invalid = FX | FY | OX | OY | (EX != EY) | poisoned); update stats[b] for every bound b = 0..15 (v1: count-only for 4..15, min / max for 0..3; review 9 S6.2; a poisoned JUDGE counts in its own counter, not as INDETERMINATE); push per mode (all / nonpass / none; v1 (J) flag: no push, no stats, C <- (v == PASS), A <- (v == INDETERMINATE); the poison is NOT applied (an order test of two timestamps; the poison is about the program's state, and every JUDGE that reports still applies it), written at the END of the cycle after issue, so the first instruction that may branch on them is the second after the JUDGE, and the instruction right after it must not write C or A (if it does, the JUDGE's write wins)), header (+ m if raw), all or nothing. v1 (P): `poisoned` is set by RUN, by DESYNC, and when a snapshot with a lost trigger before it (a gap) becomes the current one; cleared only by RESYNC. A trigger is lost only if its edge is in no snapshot: the queue was full (Q: depth 1, 2 or 4; REL pops). An armed edge reported one cycle after an accepted trigger is not lost: it is in that snapshot, flagged ORD, and TSTS reports it through A; while it is set every JUDGE answers INDETERMINATE, so no verdict can depend on state that a lost event made stale. Header bit 10 reports it. v1 (F): a tainted X or Y (evaluated at issue: tag SHB, or tag OPEN and AGE[ch] <= SHORT[ch]) counts as FX / FY. v1 (M, review 7 F2): a reporting JUDGE (push all / nonpass / none) whose X or Y is not SEEN answers INDETERMINATE with FX / FY set (the judge-channel mux may have changed since the register was written). v1 (M, ISA-V1-DIFF 2.M; review 7 M3): if one of X / Y is OLD (stale, not missed, valid snapshot, SEEN and untainted) and the other YOUNG (fresh, F = 0: not missed, valid snapshot; SEEN; untainted), same epoch, neither ORD: m <- +8192 (X old) or -8192 (Y old) and the verdict is one-sided: +8192: min bound PASS / max bound VIOLATION if 8192 - u >= n_lo + width, else INDETERMINATE; -8192: min VIOLATION / max PASS if -8192 + u <= n_lo, else INDETERMINATE; FX / FY are 0 in its header and the raw slot carries +-8192. A flag JUDGE with an end NOT SEEN (pre-RUN): both not SEEN -> A; one not SEEN, the other SEEN, same epoch, neither ORD nor F (F including the taint; review 9 S6.9): exact if the not-SEEN end is fresh and |m| < 64, otherwise m <- +-64 one-sided (a stale not-SEEN end also needs the other end YOUNG) (ISA-V1-DIFF 2.M (O2); a register never latched since reset is stale with value 0, and an order claim about an edge that never happened treats it as infinitely early: review 9 S6.10). v1 (T, ISA-V1-DIFF 2.T): Y = NOW: answered only if X is an edge (not NOW) of this epoch, not ORD, not missed, valid (F = 0 at TSGET unless stale; not invalidated), SEEN, untainted and still its channel's latest edge at issue (X's OPEN tag), and Y's NOW tag is valid (F = 0, not invalidated by an epoch reuse: review 10 N1, the TNOW came after X's capture); X's register then still holds X, and edge_ts's LIVE stale bit of that register (as of the end of the previous cycle; review 9 F1: not the capture's) decides: fresh: m = NOW - X, exact and > 0 (m <= 0 is refused); stale: m = +8192 and the verdict is one-sided on the long side (max VIOLATION / min PASS if 16 (m - u) >= n_lo + width, else INDETERMINATE; never max PASS / min VIOLATION); otherwise INDETERMINATE with FX. X = NOW: INDETERMINATE with FX"}
   - {name: TMON,  opcode: 0x16, syntax: "tmon t[, x16]",  cycles: 1, semantics: "TO <- NOW + t * (x16 ? 16 : 1) (timeout relative to now, e.g. after an input-paced wait)"}
-  - {name: CMP,   opcode: 0x17, syntax: "cmp imm[, hi]",  cycles: 1, semantics: "v1 (A): C <- (SRI[7:0] (or SRI[15:8]) == imm)"}
+  - {name: CMP,   opcode: 0x17, syntax: "cmp imm[, hi][, o]", cycles: 1, semantics: "v1 (A): C <- (SRI[7:0] (or SRI[15:8]) == imm); o: compare SRO's byte instead"}
   # ---- v1 candidates: new opcodes ----
   - {name: CRCP,  opcode: 0x18, syntax: "crcp imm[, hi]", cycles: 1,
      semantics: "C2: POLY[7:0] (or POLY[15:8]) <- imm. POLY is the generator polynomial without its top term, left-aligned in 16 bits (CRC-15 0x4599 -> 0x8B32; parity -> 0x8000)"}
@@ -276,7 +322,7 @@ instructions:
   - {name: TRIGQ, opcode: 0x1F, syntax: "trigq tm, e, ch, lv", cycles: 1,
      semantics: "K: a second trigger term, level-qualified: any channel in the mask tm, edge e (rise, fall or any), but only if channel ch is at level lv in the cycle the edge is reported. TRIG clears this term. (I2C: `trig CH1, any` + `trigq CH0, any, 1, 1` = every SCL edge, and SDA edges only while SCL is high: START and STOP. Data edges never trigger.) An edge within a cycle of a change on the qualifying channel is only reported as ambiguous if that channel's edges are armed too, or the program tests `tsts ch, level`: arm the qualifying channel"}
   - {name: RESYNC, opcode: 0x1D, syntax: "resync",        cycles: 1,
-     semantics: "P: the firmware's statement that its state is fully determined by the event whose snapshot it holds, whatever came before (for I2C: a START or a STOP). poisoned <- 0 only if a snapshot is held (S), it is the snapshot the program last read with TSGET or TSTS (same epoch: not a newer one that arrived after a REL), otherwise no effect. An event lost AFTER this snapshot does not block it: the first snapshot taken after a loss carries a gap mark, and poisons again when it becomes the current one. The epoch is 2 bits: at queue depth 4, popping four snapshots without reading them brings back the last-read epoch, so a program must read the head (TSGET or TSTS) before RESYNC"}
+     semantics: "P: the firmware's statement that its state is fully determined by the event whose snapshot it holds, whatever came before (for I2C: a START or a STOP). poisoned <- 0 only if a snapshot is held (S), it is the snapshot the program last read with TSGET or TSTS (same epoch: not a newer one that arrived after a REL), otherwise no effect. An event lost AFTER this snapshot does not block it: the first snapshot taken after a loss carries a gap mark, and poisons again when it becomes the current one. (REL clears the read mark, and a capture that reuses a 2-bit epoch invalidates the tags of that epoch: review 9 F6 / F7), so a program reads the head (TSGET or TSTS) before RESYNC"}
   - {name: DESYNC, opcode: 0x1E, syntax: "desync",        cycles: 1,
      semantics: "P: poisoned <- 1. For a program that has itself lost track (an event it could not classify), and as the first instruction of a referee that starts in the middle of bus traffic"}
   - {name: TSTS,  opcode: 0x1C, syntax: "tsts ch, w",     cycles: 1,

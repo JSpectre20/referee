@@ -14,16 +14,17 @@ module engine_formal ();
   (* anyseq *) reg rst_n;
   (* anyseq *) reg [7:0] ui_in, uio_in;
   (* anyseq *) reg h_gwe, h_gcrc_we, h_we, h_crc_we, h_run, h_halt, h_in_push, h_out_pop, h_vf_pop;
-  (* anyseq *) reg h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear;
+  (* anyseq *) reg h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear, h_fault_clear;
   (* anyseq *) reg h_e;  // the engine a host strobe goes to: any, in any cycle
   (* anyseq *) reg [2:0] h_gaddr, h_stats_idx;
-  (* anyseq *) reg [6:0] h_addr, h_raddr;
+  (* anyseq *) reg [7:0] h_addr, h_raddr;
   (* anyseq *) reg [15:0] h_gwdata, h_gcrc, h_wdata, h_crc;
   (* anyseq *) reg [7:0] h_in_data;
-  (* anyseq *) reg [1:0] h_stats_slot;
+  (* anyseq *) reg [3:0] h_stats_slot;  // all 16 bounds (review 11, V3: was 2 bits)
   always @(*) if (f_init) assume (!rst_n);
 
-  wire [7:0] uio_out, uio_oe, uo_eng, out_data, lost, status;
+  wire [7:0] uio_out, uio_oe, uo_eng, out_data, lost;
+  wire [8:0] status;
   wire [15:0] h_grdata, h_rdata, vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [3:0] vf_count;
   wire in_full, out_empty, ni;
@@ -41,7 +42,7 @@ module engine_formal ();
       .h_vf_pop(h_vf_pop), .vf_data(vf_data), .vf_count(vf_count),
       .h_stats_latch(h_stats_latch), .h_stats_slot(h_stats_slot), .h_stats_idx(h_stats_idx),
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
-      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear),
+      .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
       .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
   );

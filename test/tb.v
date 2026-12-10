@@ -19,7 +19,15 @@
    - SPI on uio[4] (SCK), uio[5] (MOSI), uio[6] (CS) from the chip, and
      uio_in[7] (MISO) from the cocotb target model (`spi_miso`).
 */
-module tb ();
+module tb #(
+    // The variant under test (docs/fallback.md), passed to the chip in RTL simulation:
+    // test/Makefile sets them from the environment (REFEREE_WORDS, PLAYER_WORDS,
+    // STATS_MINMAX), and test.py checks they equal what the host tools assume. The
+    // defaults are src/project.v's. A gate-level netlist has its parameters built in.
+    parameter integer REFEREE_WORDS = 112,
+    parameter integer PLAYER_WORDS = 96,
+    parameter integer STATS_MINMAX = 1
+) ();
 
   // Dump the signals to a FST file. You can view it with gtkwave or surfer.
   initial begin
@@ -56,7 +64,13 @@ module tb ();
   wire host_tx = uo_out[4];
   wire eng_pin0 = uio_out[0];  // engine output pin 0 (uio[0])
 
+`ifdef GL_TEST
   tt_um_shreyansh_referee user_project (
+`else
+  tt_um_shreyansh_referee #(
+      .REFEREE_WORDS(REFEREE_WORDS), .PLAYER_WORDS(PLAYER_WORDS), .STATS_MINMAX(STATS_MINMAX)
+  ) user_project (
+`endif
       .ui_in  (ui_in),    // Dedicated inputs
       .uo_out (uo_out),   // Dedicated outputs
       .uio_in (uio_in),   // IOs: Input path

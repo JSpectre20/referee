@@ -12,6 +12,7 @@ the command-line tool, so the two can't drift apart.
     python3 tools/referee_host.py --port /dev/ttyUSB0 status
     python3 tools/referee_host.py --port /dev/ttyUSB0 drain
     python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
+    python3 tools/referee_host.py --port /dev/ttyUSB0 stats-clear 0       # RUN does not clear stats
     python3 tools/referee_host.py --port /dev/ttyUSB0 halt
     python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 status       # the Player
 
@@ -57,8 +58,14 @@ CLOCK_HZ = _clock_hz()
 BAUD = 115200
 POWER_UP_DIV = round(CLOCK_HZ / BAUD)  # the chip's power-up bit period (src/project.v CLKS_PER_BIT)
 FAST_DIV = 20  # clock / 20: 3 Mbaud at 60 MHz
-ENGINE_WORDS = refasm.IMAGE_WORDS  # 97, for both engines
 REFEREE, PLAYER = refasm.REFEREE, refasm.PLAYER  # engine numbers e
+ENGINE_CRC = 0xFF  # 'r' engine address of the CRC its last RUN check computed (0x80 until format 5)
+GLOBAL_CRC = 0x80  # 'r' global address 0x80 + e: the global CRC engine e's last check computed
+
+
+def engine_words(e):
+    """Engine e's image words (format 5: P + 39; 151 / 135 at the default sizes)."""
+    return refasm.image_words(e)
 GLOBAL_WORDS = refasm.GLOBAL_WORDS  # 8
 VERDICT = {0: "INDETERMINATE", 1: "PASS", 2: "VIOLATION", 3: "?"}
 
@@ -85,12 +92,17 @@ def pkt_write_global(addr, word):
 
 
 def pkt_write_engine(addr, word, e=0):
-    return _p(0x57, (e << 7) | addr, word >> 8, word)
+    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the 8-bit address
+    (image format 5: docs/isa-timing.md 0b, diff 24)."""
+    if e not in (REFEREE, PLAYER):
+        raise HostError(f"no engine {e}")
+    return _p(0x77 if e else 0x57, addr, word >> 8, word)
 
 
 def pkt_read(sel, addr, part):
-    """sel 0 global / 1 + e engine e; addr 0x80 = the CRC that engine's last RUN check
-    computed (global: 0x80 + e, as computed by engine e); part 0 low / 1 high byte."""
+    """sel 0 global / 1 + e engine e; engine addr ENGINE_CRC (0xFF) = the CRC that engine's
+    last RUN check computed (global: GLOBAL_CRC + e, as computed by engine e); part 0 low /
+    1 high byte."""
     return _p(0x72, sel, addr, part)
 
 
@@ -135,8 +147,10 @@ def pkt_baud(div):
     return _p(0x42, div >> 8, div)
 
 
-def pkt_status(port=False, e=0):
-    return _p(0x51, e, 1 if port else 0)
+def pkt_status(port=False, e=0, fault=False):
+    """'Q' e sel: sel 0 engine e's status (read-and-clear of its sticky bits), 1 the port status,
+    2 engine e's fault status {PC_FAULT, 0000000} (read-and-clear of PC_FAULT; ISA-V1-DIFF 7, diff 3)."""
+    return _p(0x51, e, 2 if fault else 1 if port else 0)
 
 
 def decode_status(data):
@@ -150,7 +164,7 @@ def decode_verdict(hdr):
     msat = hdr & 7
     return {
         "verdict": VERDICT[hdr >> 14], "FX": hdr >> 13 & 1, "FY": hdr >> 12 & 1, "TAG": hdr >> 11 & 1,
-        "L": hdr >> 10 & 1, "NI": hdr >> 9 & 1, "raw": hdr >> 8 & 1, "b": hdr >> 4 & 0xF,
+        "P": hdr >> 10 & 1, "NI": hdr >> 9 & 1, "raw": hdr >> 8 & 1, "b": hdr >> 4 & 0xF,
         "ORD": hdr >> 3 & 1, "m3": msat - 8 if msat & 4 else msat,
     }
 
@@ -218,8 +232,8 @@ def _check_sizes(glob, imgs):
     if glob is not None and len(glob) != GLOBAL_WORDS:
         raise HostError(f"global image is {len(glob)} words, expected {GLOBAL_WORDS}")
     for e, img in imgs.items():
-        if len(img) != ENGINE_WORDS:
-            raise HostError(f"engine {e} image is {len(img)} words, expected {ENGINE_WORDS}")
+        if len(img) != engine_words(e):
+            raise HostError(f"engine {e} image is {len(img)} words, expected {engine_words(e)}")
 
 
 def load_system_packets(glob, imgs):
@@ -406,6 +420,8 @@ def main(argv=None):
     sub.add_parser("drain")
     st = sub.add_parser("stats")
     st.add_argument("slot", type=int)
+    sc = sub.add_parser("stats-clear", help="clear one stats slot (RUN and load do not)")
+    sc.add_argument("slot", type=int)
     ld = sub.add_parser("load", help="assemble firmware, load it with a pin config, optionally run")
     ld.add_argument("source")
     ld.add_argument("--pin", default="", help="owned output pins, e.g. 0:pp,1:od")
@@ -459,8 +475,12 @@ def main(argv=None):
             print(" ".join(f"{b:02x}" for b in ref.spi_frame(args.data)))
         elif args.cmd == "stats":
             ref.must(pkt_stats_latch(args.slot))
-            names = ["pass", "viol", "indet", "min", "max"]
-            print({n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)})
+            names = ["pass", "viol", "indet", "min", "max", "poisoned"]  # min / max 0 for slots 4..15
+            print({"slot": args.slot,
+                   **{n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)}})
+        elif args.cmd == "stats-clear":
+            ref.must(pkt_stats_clear(args.slot))  # the Referee's stats, as `stats`
+            print(f"stats slot {args.slot} cleared")
         elif args.cmd == "load2":
             img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
             img1, n1 = assemble(Path(args.player_source).read_text(), engine=PLAYER)
@@ -486,6 +506,7 @@ def main(argv=None):
                 ok, _, _ = ref.transact(pkt_run(True, e))
                 if not ok:
                     raise HostError(f"RUN refused: {decode_status(ref.must(pkt_status(e=e)))}")
+            notes = notes + [f"image crc16 {refasm.crc16(img):04x}"]
             print("\n".join(notes) + ("\nloaded, running" if args.run else "\nloaded"))
     except (HostError, refasm.AsmError) as e:
         sys.exit(str(e))

@@ -13,6 +13,14 @@ ifneq ($(GATES),yes)
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+# A hardening variant (docs/fallback.md): REFEREE_WORDS / PLAYER_WORDS / STATS_MINMAX from
+# the environment become the chip's parameters (tb.v passes them on); the host tools read
+# the same variables, and test.py checks the two agree. One build directory per variant.
+VARIANT_PARAMS = $(foreach p,REFEREE_WORDS PLAYER_WORDS STATS_MINMAX,$(if $($(p)),$(p)))
+ifneq ($(VARIANT_PARAMS),)
+COMPILE_ARGS    += $(foreach p,$(VARIANT_PARAMS),-Ptb.$(p)=$($(p)))
+SIM_BUILD				= sim_build/rtl$(foreach p,$(VARIANT_PARAMS),_$($(p)))
+endif
 
 else
 

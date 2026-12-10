@@ -177,27 +177,45 @@ module verdict_formal #(
   // ---------------------------------------------------------------------------
   wire signed [TS_W-1:0] m_pulse = now - rise_ts[0+:TS_W];
 
-  // The engine's snapshot, triggered on pin 1's rise (src/snapshot.v, the RTL
-  // the engine uses). REL is free: a snapshot may be held for any time, and
-  // triggers that arrive meanwhile are lost.
-  (* anyseq *) reg rel;
-  wire S, s_valid, lost_now;
-  wire [1:0] epoch, f_cap_stage, f_tm_r, f_tm_f;
+  // The engine's snapshot queue, triggered on pin 1's rise (src/snapshot.v,
+  // the RTL the engine uses). REL is free: snapshots may be held for any time,
+  // and captures that find the queue full are lost. The lemma is checked on
+  // every entry in the cycle after its capture (r + 3), in the slot it went
+  // to (the head, or q1); the queue moves entries unchanged (snapshot.v's
+  // queue constancy, formal/engine.sby `snap`), so it holds for each entry
+  // whenever the program reads it.
+  (* anyseq *) reg rel, rd, resync, desync;
+  wire S, s_valid, lost_now, poison, inv_v, f_cap_ok, f_to_q1;
+  wire [1:0] epoch, f_cap_stage, f_tm_r, f_tm_f, inv_e, f_n;
+  wire [2*TS_W-1:0] q_rts, q_fts;
+  wire [1:0] q_rstale, q_fstale, q_missed, q_last, q_ord_r, q_ord_f;
+  wire [2*2*TS_W+13*2-1:0] f_q1;
+  snapshot #(
+      .N(2), .TS_W(TS_W)
+  ) snap (
+      .clk(clk), .rst_n(rst_n), .clear(1'b0), .arm(1'b1), .trig_mr(2'b10), .trig_mf(2'b00),
+      .arm_mr(2'b10), .arm_mf(2'b00), .rel(rel),
+      .rd(rd), .resync(resync), .desync(desync),
+      .et_rise(rise), .et_fall(fall), .et_rise_ts(rise_ts), .et_fall_ts(fall_ts),
+      .et_rise_stale(rise_stale), .et_fall_stale(fall_stale), .et_missed(missed), .et_last_fall(2'b00), .et_level3(f_s3),
+      .et_rise_seen(2'b00), .et_fall_seen(2'b00),
+      .et_rshb(2'b00), .et_fshb(2'b00), .ash(2'b00),  // F (slice 7): no taint in this harness
+      .now({TS_W{1'b0}}), .twin_r(12'd0), .twin_f(12'd0),  // W (slice 8): no windows in this harness
+      .S(S), .valid(s_valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
+      .sn_rts(q_rts), .sn_fts(q_fts), .sn_rstale(q_rstale), .sn_fstale(q_fstale),
+      .sn_missed(q_missed), .sn_last(q_last), .sn_ord_r(q_ord_r), .sn_ord_f(q_ord_f),
+      .sn_level(), .sn_tm_r(), .sn_tm_f(), .sn_am_r(), .sn_am_f(), .sn_rseen(), .sn_fseen(), .sn_r(), .sn_rshb(), .sn_fshb(), .sn_open(), .sn_w(),
+      .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f), .f_n(f_n), .f_cap_ok(f_cap_ok),
+      .f_to_q1(f_to_q1), .f_q1(f_q1)
+  );
+  reg cap_q, q1_q;  // a capture took a slot in the previous chip cycle; it was q1
+  always @(posedge clk) {cap_q, q1_q} <= {rst_n && f_cap_ok, f_to_q1};
+  // the entry captured last cycle (sn_*: the names the lemma below has always used)
   wire [2*TS_W-1:0] sn_rts, sn_fts;
   wire [1:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
-  snapshot #(
-      .N(2), .CH_W(1), .TS_W(TS_W)
-  ) snap (
-      .clk(clk), .rst_n(rst_n), .clear(1'b0), .arm(1'b1), .trig_ch(1'b1), .trig_e(1'b0), .rel(rel),
-      .et_rise(rise), .et_fall(fall), .et_rise_ts(rise_ts), .et_fall_ts(fall_ts),
-      .et_rise_stale(rise_stale), .et_fall_stale(fall_stale), .et_missed(missed), .et_last_fall(2'b00),
-      .S(S), .valid(s_valid), .epoch(epoch), .lost_now(lost_now),
-      .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
-      .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
-      .f_cap_stage(f_cap_stage), .f_tm_r(f_tm_r), .f_tm_f(f_tm_f)
-  );
-  reg S_q;  // S in the previous chip cycle
-  always @(posedge clk) S_q <= rst_n && S;
+  wire [13:0] sn_e2;  // (the E2 and M fields: not used here)
+  assign {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f, sn_e2} =
+      q1_q ? f_q1 : {q_rts, q_fts, q_rstale, q_fstale, q_missed, q_last, q_ord_r, q_ord_f, 14'd0};
   wire [TS_W-1:0] sx = sn_rts[0+:TS_W], sy = sn_rts[TS_W+:TS_W];
   wire signed [TS_W-1:0] m_cross = sy - sx;  // judge: m = Y - X
 
@@ -212,19 +230,19 @@ module verdict_formal #(
   wire inv_x = sn_rstale[0] | sn_rstale[1] | sn_missed[0] | sn_missed[1] | sn_ord_r[0] | sn_ord_r[1];
 
   verdict #(
-      .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W), .U_FX(U_CYC * K), .SHARP(SHARP)
-  ) v_pulse (
-      .m(m_pulse), .n_lo(n_pulse), .inexact(1'b0), .is_max(max_pulse), .invalid(inv_p), .pass(pass_p), .violation(viol_p)
+      .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W + 1), .WD_W(1), .U_FX(U_CYC * K), .SHARP(SHARP)
+  ) v_pulse (  // (n_lo signed since ISA v1 D: the harness's bounds are >= 0; width 0: exact)
+      .m(m_pulse), .n_lo({1'b0, n_pulse}), .width(1'b0), .is_max(max_pulse), .invalid(inv_p), .onesided(1'b0), .pass(pass_p), .violation(viol_p)
   );
   verdict #(
-      .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W), .U_FX(U_CYC * K), .SHARP(SHARP)
+      .M_W(TS_W), .FRAC_W(K_W), .N_W(N_W + 1), .WD_W(1), .U_FX(U_CYC * K), .SHARP(SHARP)
   ) v_cross (
-      .m(m_cross), .n_lo(n_cross), .inexact(1'b0), .is_max(max_cross), .invalid(inv_x), .pass(pass_x), .violation(viol_x)
+      .m(m_cross), .n_lo({1'b0, n_cross}), .width(1'b0), .is_max(max_cross), .invalid(inv_x), .onesided(1'b0), .pass(pass_x), .violation(viol_x)
   );
 
   wire judge_p = rst_n && fall[0] && !pend_r0;
-  // judged in the cycle the snapshot becomes visible (r + 3): no harness condition
-  wire judge_x = rst_n && S && !S_q;
+  // judged in the cycle the entry becomes visible (r + 3): no harness condition
+  wire judge_x = rst_n && cap_q;
   wire [TW-1:0] np = {{(TW - N_W) {1'b0}}, n_pulse};
   wire [TW-1:0] nx = {{(TW - N_W) {1'b0}}, n_cross};
 
@@ -343,7 +361,7 @@ module verdict_formal #(
       // (so at most one pin-0 rise can have followed it)
       if (f_cap_stage == 2'd1) assert (since_r1 <= DMAX + 2 * K);
       if (f_cap_stage == 2'd2) assert (since_r1 <= DMAX + 3 * K);
-      if (S && !S_q) assert (since_r1 <= DMAX + 4 * K);
+      if (cap_q) assert (since_r1 <= DMAX + 4 * K);
       if (since_r0 == SAT) assert (since_r0p == SAT);
       if (tp1[1] && age[1] != 8'hff) assert (since_r1 == age[1]);
       // pin 1's latched rise vs its true rise (as for pin 0 below)
@@ -386,7 +404,8 @@ module verdict_formal #(
       cover (sn_ord_r[0] && since_r0 >= since_r1);  // X just before the trigger, flagged ORD
       cover (!sn_ord_r[0] && pre0 && !sn_rstale[0] && since_r0 < since_r1);  // pin 0 rose after the trigger, too late for the snapshot
     end
-    cover (lost_now);  // a trigger lost while a snapshot is held
+    cover (lost_now);  // a capture lost: the queue is full
+    if (judge_x) cover (q1_q && pass_x);  // a verdict on the second entry
   end
 
 endmodule

@@ -3,15 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * engine: one engine of ISA v0.3 (isa.yaml; contract in docs/isa-timing.md),
- * in one of two configurations chosen by parameters (docs/isa-timing.md 0b,
- * diffs 17-20):
+ * with the ISA v1 image format 5 (spike/ISA-V1-DIFF.md section 5; docs/isa-timing.md
+ * 0b, diff 24), in one of two configurations chosen by parameters
+ * (docs/isa-timing.md 0b, diffs 17-20):
  *
- *   REFEREE = 1, PROG_WORDS = 64  engine 0, the "Referee". Exactly the engine
- *       of the one-engine chip: program, 16-entry bounds table, claimed-pin
- *       mask, registers and flags, the snapshot of edge_ts with its trigger,
+ *   REFEREE = 1, PROG_WORDS = 112 (or 128)  engine 0, the "Referee": program,
+ *       16-entry bounds table, claimed-pin mask, the 6 image configuration
+ *       words (TWIN / SHORT, ISA v1 2.W / 2.F: stored and checked, not yet
+ *       used), registers and flags, the snapshot of edge_ts with its trigger,
  *       JUDGE with the proved verdict rule and the stats, the IN / OUT /
  *       VERDICT FIFOs, LOST, and the RUN check.
- *   REFEREE = 0, PROG_WORDS = 96  engine 1, the "Player": it only emulates.
+ *   REFEREE = 0, PROG_WORDS = 96 (or 80)  engine 1, the "Player": it only emulates.
  *       No referee hardware at all: no snapshot or trigger, no verdict block,
  *       no bounds table, no stats, no VERDICT FIFO, no LOST. It still sees the
  *       four judge channels as inputs 12..15 (their synchronized levels, which
@@ -30,10 +32,20 @@
  * no fanout and synthesis removes them. Checked in the synthesized netlist.
  *
  * Program size and addresses. The ISA's address field `a` stays 6 bits
- * (0..63). The Player's pc is 7 bits and counts 0..95, wrapping to 0 after 95:
- * words 64..95 run by falling through from word 63, and JMP / BR / LOOP reach
- * only 0..63. ISA v1 widens `a` to 7 bits; then every Player program written
- * today keeps its meaning and nothing in the pc or the fetch path changes.
+ * (0..63) until ISA v1's C1. A pc of 7 bits counts 0..PROG_WORDS-1, wrapping
+ * to 0 after the last word: words 64.. run by falling through from word 63,
+ * and JMP / BR / LOOP reach only 0..63. ISA v1 widens `a` to 7 bits; then
+ * every program written today keeps its meaning and nothing in the pc or the
+ * fetch path changes.
+ *
+ * Image format 5 (both engines, P = PROG_WORDS): words 0..P-1 program,
+ * P..P+31 bounds (2 words each), P+32 the claimed-pin mask, P+33..P+36 TWIN
+ * of channels 0..3, P+37..P+38 SHORT: P + 39 words, so the image address is
+ * 8 bits (151 words at 112, 167 at 128). The Player stores only its program
+ * and the mask: its bound and configuration words read as 0, so its image
+ * passes the RUN check only with 0 there (the assembler writes 0). The
+ * configuration words keep 12 bits ({fall[11:6], rise[5:0]} /
+ * {SHORT[2k+1][11:6], SHORT[2k][5:0]}); bits 15:12 read as 0.
  *
  * Cycle semantics (identical to tools/refmodel.py, which the lockstep tests use):
  *   - An instruction issues when running, unless a WAITD is still holding the
@@ -45,9 +57,9 @@
  *     no snapshot is pending) is captured in cycle r+2 from the edge_ts
  *     registers, which then hold the state latched at the end of r+1. ORD
  *     marks edges latched in r-1..r+1, except the trigger edge itself.
- *   - RUN: the check reads 8 global + 97 engine words (105 cycles; the
- *     Player's image is 96 program words + the claimed-pin mask, also 97); on
- *     success the first instruction issues 106 cycles after the RUN strobe. The
+ *   - RUN: the check reads 8 global + P + 39 engine words (8 + P + 39 cycles:
+ *     159 for the 112-word Referee, 143 for the 96-word Player); on success the
+ *     first instruction issues 8 + P + 40 cycles after the RUN strobe. The
  *     pass / fail decision is made one cycle ahead and registered (start_r), so
  *     the RUN start that clears ~700 registers comes from a flip-flop.
  *   - JUDGE (Referee) takes two pipeline cycles but issues in one, back to
@@ -63,9 +75,12 @@
 module engine #(
     // 1: engine 0, the Referee (all referee hardware); 0: engine 1, the Player
     parameter integer REFEREE = 1,
-    // program words: a multiple of 16, 64..96 (the Referee has 64). The image
-    // must stay at most 97 words (see IMG_WORDS below)
-    parameter integer PROG_WORDS = 64
+    // program words: a multiple of 16, 64..128 (Referee 112 or 128, Player 96
+    // or 80). The image is PROG_WORDS + 39 words (format 5, 8-bit address)
+    parameter integer PROG_WORDS = 112,
+    // 1: stats keep min / max of m (bounds 0..3); 0: counts only (min / max
+    // read 0). Referee only (the Player has no stats)
+    parameter integer STATS_MINMAX = 1
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -82,6 +97,9 @@ module engine #(
     input  wire [ 3:0] et_fall_stale,
     input  wire [ 3:0] et_missed,
     input  wire [ 3:0] et_last_fall,
+    input  wire [ 3:0] et_level3,     // the judge channels' levels as latched (edge_ts s3: TSTS level)
+    input  wire [ 3:0] et_rise_seen,  // ISA v1 M: SEEN since the Referee's RUN check passed
+    input  wire [ 3:0] et_fall_seen,
     output wire        et_clear_missed,  // pulse when a RUN starts (Referee only; 0 in the Player)
     output wire        run_start,        // pulse when a RUN starts (either engine)
 
@@ -90,6 +108,9 @@ module engine #(
     input  wire [ 7:0] od_mode,   // uio pins in open-drain mode
     input  wire        ni,        // all judge channels on ui_in
     output wire [ 2:0] gw_addr,   // global image word read during the RUN check
+    input  wire        g_cfg_ok,  // ISA v1 G (slice 10): the pulse pin, if enabled, is configured for it
+    output wire        g_np,      // ISA v1 G: a reporting JUDGE's cycle 2 with a non-PASS verdict ...
+    output wire        g_viol,    // ... with a VIOLATION (Referee only; 0 in the Player)
     input  wire [15:0] gw_data,
     input  wire [15:0] g_crc_exp,
 
@@ -97,9 +118,9 @@ module engine #(
 
     // host side
     input  wire        h_we,
-    input  wire [ 6:0] h_addr,
+    input  wire [ 7:0] h_addr,
     input  wire [15:0] h_wdata,
-    input  wire [ 6:0] h_raddr,
+    input  wire [ 7:0] h_raddr,
     output wire [15:0] h_rdata,
     input  wire        h_crc_we,
     input  wire [15:0] h_crc,
@@ -115,19 +136,20 @@ module engine #(
     output wire [15:0] vf_data,
     output wire [ 3:0] vf_count,
     input  wire        h_stats_latch,
-    input  wire [ 1:0] h_stats_slot,
+    input  wire [ 3:0] h_stats_slot,  // ISA v1 stats (slice 10): any of the 16 bounds
     input  wire [ 2:0] h_stats_idx,
     output wire [15:0] stats_rdata,
     input  wire        h_stats_clear,
     input  wire        h_lost_clear,
     output wire [ 7:0] lost,
     input  wire        h_status_clear,
+    input  wire        h_fault_clear,    // host 'Q' e 2: read-and-clear of PC_FAULT
     output wire        halted,
     output wire        running,
     output wire        checking,
     output reg  [15:0] crc_got_g,
     output reg  [15:0] crc_got_e,
-    output wire [ 7:0] status
+    output wire [ 8:0] status
 `ifdef FORMAL
     // for the pad properties in engine_sys.v (formal/engine.sby)
     ,
@@ -162,6 +184,12 @@ module engine #(
   localparam [4:0] OP_JUDGE  = 5'h15;
   localparam [4:0] OP_TMON   = 5'h16;
   localparam [4:0] OP_CMP    = 5'h17;
+  localparam [4:0] OP_CRCP   = 5'h18;
+  localparam [4:0] OP_BSC    = 5'h19;
+  localparam [4:0] OP_TRIGQ  = 5'h1f;
+  localparam [4:0] OP_RESYNC = 5'h1d;
+  localparam [4:0] OP_DESYNC = 5'h1e;
+  localparam [4:0] OP_TSTS   = 5'h1c;
   localparam integer F_P_HI = 3, F_P_LO = 0;
   localparam integer F_Q_HI = 3, F_Q_LO = 0;
   localparam integer F_V_HI = 4, F_V_LO = 4;
@@ -172,64 +200,129 @@ module engine #(
   localparam integer F_N_HI = 10, F_N_LO = 0;
   localparam integer F_T_HI = 9, F_T_LO = 0;
   localparam integer F_X16_HI = 10, F_X16_LO = 10;
-  localparam integer F_A_HI = 5, F_A_LO = 0;
-  localparam integer F_C_HI = 8, F_C_LO = 6;
+  localparam integer F_A_HI = 6, F_A_LO = 0;
+  localparam integer F_C_HI = 10, F_C_LO = 7;
   localparam integer F_IMM_HI = 7, F_IMM_LO = 0;
   localparam integer F_R_HI = 5, F_R_LO = 5;
   localparam integer F_CH_HI = 1, F_CH_LO = 0;
   localparam integer F_E_HI = 3, F_E_LO = 2;
   localparam integer F_B_HI = 3, F_B_LO = 0;
-  localparam [2:0] C_T = 3'd0;
-  localparam [2:0] C_NT = 3'd1;
-  localparam [2:0] C_C = 3'd2;
-  localparam [2:0] C_NC = 3'd3;
-  localparam [2:0] C_E = 3'd4;
-  localparam [2:0] C_NE = 3'd5;
-  localparam [2:0] C_S = 3'd6;
-  localparam [2:0] C_NS = 3'd7;
+  localparam integer F_SM_HI = 6, F_SM_LO = 5;
+  localparam integer F_TAP_HI = 1, F_TAP_LO = 0;
+  localparam integer F_INIT_HI = 3, F_INIT_LO = 2;
+  localparam integer F_ST_HI = 5, F_ST_LO = 4;
+  localparam integer F_INV_HI = 6, F_INV_LO = 6;
+  localparam integer F_TM_HI = 7, F_TM_LO = 4;
+  localparam integer F_LV_HI = 8, F_LV_LO = 8;
+  localparam integer F_O_HI = 9, F_O_LO = 9;
+  localparam integer F_WN_HI = 9, F_WN_LO = 4;
+  localparam integer F_W_HI = 3, F_W_LO = 2;
+  localparam [3:0] C_T = 4'd0;
+  localparam [3:0] C_NT = 4'd1;
+  localparam [3:0] C_C = 4'd2;
+  localparam [3:0] C_NC = 4'd3;
+  localparam [3:0] C_E = 4'd4;
+  localparam [3:0] C_NE = 4'd5;
+  localparam [3:0] C_S = 4'd6;
+  localparam [3:0] C_NS = 4'd7;
+  localparam [3:0] C_Z = 4'd8;
+  localparam [3:0] C_NZ = 4'd9;
+  localparam [3:0] C_U = 4'd10;
+  localparam [3:0] C_NU = 4'd11;
+  localparam [3:0] C_A = 4'd12;
+  localparam [3:0] C_NA = 4'd13;
+  localparam [3:0] C_W = 4'd14;
+  localparam [3:0] C_NW = 4'd15;
   localparam [1:0] E_RISE = 2'd0;
   localparam [1:0] E_FALL = 2'd1;
   localparam [1:0] E_LAST = 2'd2;
+  localparam [1:0] E_ANY = 2'd3;
   localparam [0:0] R_X = 1'd0;
   localparam [0:0] R_Y = 1'd1;
   localparam [1:0] PUSH_ALL = 2'd0;
   localparam [1:0] PUSH_NONPASS = 2'd1;
   localparam [1:0] PUSH_NONE = 2'd2;
+  localparam [1:0] PUSH_FLAG = 2'd3;
+  localparam [1:0] SM_CRC = 2'd1;
+  localparam [1:0] SM_STUFF = 2'd2;
+  localparam [1:0] TAP_OFF = 2'd0;
+  localparam [1:0] TAP_SHO = 2'd1;
+  localparam [1:0] TAP_SHI = 2'd2;
+  localparam [1:0] INIT_KEEP = 2'd0;
+  localparam [1:0] INIT_ZEROS = 2'd1;
+  localparam [1:0] INIT_ONES = 2'd2;
+  localparam [1:0] ST_NOSTUFF = 2'd0;
+  localparam [1:0] ST_CAN = 2'd1;
+  localparam [1:0] ST_USB = 2'd2;
+  localparam [1:0] W_LEVEL = 2'd0;
+  localparam [1:0] W_TRISE = 2'd1;
+  localparam [1:0] W_TFALL = 2'd2;
   /* verilator lint_on UNUSEDPARAM */
   // END GENERATED
 
   localparam [1:0] ST_HALTED = 2'd0, ST_CHECK = 2'd1, ST_RUN = 2'd2;
-  // pc width: 6 bits for 64 words, 7 for the Player's 96
+  // pc width: 6 bits for 64 words, 7 for 80..128
   localparam integer PC_W = $clog2(PROG_WORDS);
   // the program is read in banks of 16 words, each addressed by its own pc copy
   localparam integer NBANK = PROG_WORDS / 16;
-  // Image: program, then (Referee only) 16 bounds x 2 words, then the claimed-pin
-  // mask. 64 + 32 + 1 = 97 for the Referee and 96 + 1 = 97 for the Player, so
-  // both RUN checks take 8 + 97 = 105 cycles and C_START is 106 for both. The
-  // host's 'W' packet carries a 7-bit image address (e is A[7]), so an image
-  // can't grow past 128 words; the Player has no bounds partly for that reason
-  // (docs/isa-timing.md 0b, diff 19).
-  localparam integer IMG_WORDS = PROG_WORDS + (REFEREE != 0 ? 32 : 0) + 1;
-  // the same sizes as 7-bit constants for the address compares (all < 128)
-  localparam [6:0] PW = PROG_WORDS[6:0];  // first word after the program
-  localparam [6:0] BND_END = PW + 7'd32;  // first word after the bounds (Referee)
-  localparam [6:0] CLAIMS_ADDR = IMG_WORDS[6:0] - 7'd1;  // 96 for both engines
-  localparam [6:0] CHECK_LAST = IMG_WORDS[6:0] + 7'd7;  // 104: 8 global + 97 engine words
-  // pc + 1, wrapping to 0 after the last word. For 64 words that is the plain
-  // 6-bit increment (exactly the one-engine Referee); for 96 the wrap is a compare
+  // Image format 5 (ISA v1 section 5; docs/isa-timing.md 0b, diff 24): program,
+  // 16 bounds x 2 words, the claimed-pin mask, 6 configuration words, for BOTH
+  // engines (the Player stores only the program and the mask). P + 39 words:
+  // up to 167, so the image address is 8 bits ('W' / 'w' carry it in A).
+  localparam integer IMG_WORDS = PROG_WORDS + 39;
+  // the layout as 8-bit constants for the address compares (all < 256)
+  localparam [7:0] PW = PROG_WORDS[7:0];  // first word after the program
+  localparam [7:0] BND_END = PW + 8'd32;  // first word after the bounds
+  localparam [7:0] CLAIMS_ADDR = PW + 8'd32;  // the claimed-pin mask
+  localparam [7:0] CFG_ADDR = PW + 8'd33;  // TWIN 0..3, then SHORT 0..1
+  localparam [7:0] IMG_END = IMG_WORDS[7:0];  // first word after the image (P + 39)
+  localparam [7:0] CHECK_LAST = IMG_END + 8'd7;  // 8 global + P + 39 engine words
+  // pc + 1, wrapping to 0 after the last word. For 64 / 128 words that is the
+  // plain increment; for 80, 96, 112 the wrap is a compare
   localparam integer POW2 = (PROG_WORDS == (1 << PC_W)) ? 1 : 0;
 
   // ---------------------------------------------------------------------------
   // Image (flip-flops; contents undefined until loaded: the CRC check guards RUN)
   // ---------------------------------------------------------------------------
   reg [15:0] prog [0:PROG_WORDS-1];
+  // Every program word at a constant index, for the two read ports (fetch and
+  // readback). The ports select from these wires with explicit muxes (mux16)
+  // and never index `prog` with a register. Why: for a read `prog[reg]`, Yosys's
+  // memory_dff absorbs the address register into the read port and rebuilds it
+  // as ONE register for all banks, so the per-bank address copies below (kept)
+  // ended up driving nothing. That was so in every hardened netlist up to run
+  // 46853949136: one copy drove the ~400 loads of all banks, the others drove
+  // zero. test/tools/test_fanout.py checks the synthesized netlist.
+  wire [16*PROG_WORDS-1:0] prog_w;
+  genvar kw;
+  generate
+    for (kw = 0; kw < PROG_WORDS; kw = kw + 1) begin : g_word
+      assign prog_w[16*kw+:16] = prog[kw];
+    end
+  endgenerate
+  // word s of a 16-word bank
+  function [15:0] mux16(input [255:0] v, input [3:0] s);
+    reg [127:0] a;
+    reg [63:0] b;
+    reg [31:0] c;
+    begin
+      a = s[3] ? v[255:128] : v[127:0];
+      b = s[2] ? a[127:64] : a[63:0];
+      c = s[1] ? b[63:32] : b[31:0];
+      mux16 = s[0] ? c[31:16] : c[15:0];
+    end
+  endfunction
   // Bounds table: Referee only. In the Player it is never written (REFEREE gates
   // the write) and nothing reads it, so synthesis removes it.
   reg [15:0] bnd  [0:31];
   reg [15:0] claims;
+  // The 6 configuration words (TWIN 0..3, SHORT 0..1; ISA v1 2.W / 2.F), 12
+  // bits each: Referee only, as the bounds. Slice 1 of RTL v1 stores them and
+  // the RUN check covers them; nothing reads them yet.
+  reg [11:0] cfg  [0:5];
 
   reg [ 1:0] st;
-  reg [ 6:0] chk_idx;
+  reg [ 7:0] chk_idx;
   reg [15:0] crc_exp_e;
 
   assign halted   = (st == ST_HALTED);
@@ -263,12 +356,12 @@ module engine #(
   //     ra already holds it when the host port reads h_rdata: no reply change.
   // Formal (12b): the copies always equal ra, and during the check ra is always
   // chk_idx - 8, the word the check means to read (docs/isa-timing.md 0b, diff 22).
-  reg [6:0] ra;
-  wire [6:0] ra_d = (h_run && halted) ? 7'd120   // 0 - 8 (mod 128)
-                  : checking ? (chk_idx - 7'd7)  // (chk_idx + 1) - 8
+  reg [7:0] ra;
+  wire [7:0] ra_d = (h_run && halted) ? 8'd248   // 0 - 8 (mod 256)
+                  : checking ? (chk_idx - 8'd7)  // (chk_idx + 1) - 8
                   : h_raddr;
-  always @(posedge clk) ra <= !rst_n ? 7'd0 : ra_d;
-  wire [6:0] img_addr = ra;
+  always @(posedge clk) ra <= !rst_n ? 8'd0 : ra_d;
+  wire [7:0] img_addr = ra;
   wire [16*NBANK-1:0] rq;   // bank k's word at rq[16k +: 16], each bank read by its own copy
   wire [4*NBANK-1:0] ra_copies;
   genvar kr;
@@ -277,33 +370,64 @@ module engine #(
       // one (* keep *) process per copy, as the pc copies (opt_merge would fold them)
       (* keep *) reg [3:0] ra_q;
       (* keep *) always @(posedge clk) ra_q <= !rst_n ? 4'd0 : ra_d[3:0];
-      localparam [7:0] RBASE = 16 * kr;
-      wire [7:0] raddr8 = RBASE | {4'd0, ra_q};
-      wire [PC_W-1:0] raddr = raddr8[PC_W-1:0];
-      wire _unused_ra = &{1'b0, raddr8[7:PC_W]};
-      assign rq[16*kr+:16] = prog[raddr];
+      assign rq[16*kr+:16] = mux16(prog_w[256*kr+:256], ra_q);
       assign ra_copies[4*kr+:4] = ra_q;
     end
   endgenerate
-  // (bank 6 / 7 of the Player's 7-bit address do not exist: ra >= 96 is the
-  // claimed-pin mask, picked below before rb_word is used)
+  // (banks beyond the program, e.g. bank 7 of a 112-word engine, do not exist:
+  // ra >= PW reads the words after the program, picked below before rb_word
+  // is used)
   wire [15:0] rb_word = rq[16*ra[PC_W-1:4]+:16];  // readback / RUN-check port
+  // offsets into the bounds and the configuration words (PW is a multiple of 16
+  // but not always of 32, so the bound index needs the subtraction)
+  wire [7:0] rb_boff = img_addr - PW;
+  wire [7:0] rb_coff = img_addr - CFG_ADDR;
   reg  [15:0] img_word;
   always @(*) begin
     if (img_addr < PW) img_word = rb_word;
-    else if (REFEREE != 0 && img_addr < BND_END) img_word = bnd[img_addr[4:0]];
-    else img_word = claims;
+    else if (img_addr < BND_END) img_word = (REFEREE != 0) ? bnd[rb_boff[4:0]] : 16'd0;
+    else if (img_addr == CLAIMS_ADDR) img_word = claims;
+    else if (img_addr < IMG_END) img_word = (REFEREE != 0) ? {4'd0, cfg_word(rb_coff[2:0])} : 16'd0;
+    else img_word = 16'd0;
   end
   assign h_rdata = img_word;
   assign gw_addr = chk_idx[2:0];
 
+  // configuration word k (0..5; 6 and 7 do not exist and read 0)
+  function [11:0] cfg_word(input [2:0] k);
+    case (k)
+      3'd0: cfg_word = cfg[0];
+      3'd1: cfg_word = cfg[1];
+      3'd2: cfg_word = cfg[2];
+      3'd3: cfg_word = cfg[3];
+      3'd4: cfg_word = cfg[4];
+      3'd5: cfg_word = cfg[5];
+      default: cfg_word = 12'd0;
+    endcase
+  endfunction
+
+  wire [7:0] wr_boff = h_addr - PW;
+  wire [7:0] wr_coff = h_addr - CFG_ADDR;
   always @(posedge clk) begin
     if (h_we && halted) begin
       if (h_addr < PW) prog[h_addr[PC_W-1:0]] <= h_wdata;
-      else if (REFEREE != 0 && h_addr < BND_END) bnd[h_addr[4:0]] <= h_wdata;
+      else if (REFEREE != 0 && h_addr < BND_END) bnd[wr_boff[4:0]] <= h_wdata;
       else if (h_addr == CLAIMS_ADDR) claims <= h_wdata;
     end
   end
+  // The configuration words (TWIN, SHORT; Referee only) reset to 0, as the
+  // model's image does: since slices 7-8 the taint (AGE / short bits) and the
+  // windows use them in EVERY cycle, also before the first image write (an
+  // edge while the pins idle after reset), and an unwritten word would make
+  // the short bits unknown in simulation (random on silicon, which the spec
+  // tolerates: such an edge is never used for a reported answer). Written as
+  // before (while halted, by the host); reset is the last step (rule R2).
+  wire cfg_we = h_we && halted && (REFEREE != 0) && (h_addr >= BND_END) && (h_addr != CLAIMS_ADDR) && (h_addr < IMG_END);
+  integer kc;
+  always @(posedge clk)
+    for (kc = 0; kc < 6; kc = kc + 1)
+      cfg[kc] <= {12{rst_n}} & ((cfg_we && ({5'd0, wr_coff[2:0]} == kc[7:0] || (kc == 5 && wr_coff[2:0] > 3'd5))) ?
+                                h_wdata[11:0] : cfg[kc]);
 
   // CRC-16/CCITT-FALSE, one 16-bit word per cycle (high byte first).
   function [15:0] crc16_word(input [15:0] crc_in, input [15:0] w);
@@ -319,69 +443,141 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------------
-  // The pc, plus one copy per 16-word bank that only addresses the program
-  // read port (4 copies in the Referee, 6 in the Player). Fetching reads 64
-  // words x 16 bits, so a single pc bit drove ~100 mux inputs through a chain
-  // of 9 small buffers: 4.8 ns at the slow corner, the first third of the
-  // critical path. Each copy addresses one bank (16 words) and `pc` picks the
-  // bank. All copies load the same next pc (pc_d) in every cycle; (* keep *)
-  // stops synthesis from merging the identical flip-flops back into one (one
-  // kept process per copy, in g_bank below), and formal asserts the copies
-  // always equal pc.
+  // The pc, plus copies of its bits that only address the program read port.
+  // Fetching reads 64 to 128 words x 16 bits, so a single pc bit drove ~100 mux
+  // inputs through a chain of 9 small buffers: 4.8 ns at the slow corner, the
+  // first third of the critical path. So each 16-word bank has its own copies
+  // of pc[3:0], and the upper bits pick the bank.
+  //
+  // The 112-word Referee (7 banks) still missed 60 MHz by 0.14 ns (hardening
+  // run 46853949136, 2 December 2026). In its worst path one copy per bank
+  // still took 4.4 ns (5 buffers in a row), and then one fetched bit, which
+  // also drives the whole datapath, took another 5.4 ns before the next-pc
+  // logic even started. Hence:
+  //   - two copies of pc[3:0] per bank, one per half of the instruction word
+  //     (g_bank below), each with half the load;
+  //   - pc_sel, a copy of the upper bits that picks the bank for the next-pc
+  //     logic only (instr_n below), so the pc loop does not wait for nets that
+  //     drive the datapath.
+  // All copies load the same next pc (pc_d) in every cycle; (* keep *) stops
+  // synthesis from merging the identical flip-flops back into one (one kept
+  // process per copy), and formal asserts the copies always equal pc.
   reg [PC_W-1:0] pc;
-  wire [PC_W*NBANK-1:0] pc_copies;  // every bank's copy, for formal and lint
+  wire [8*NBANK-1:0] pc_copies;  // every bank's two copies of pc[3:0], for formal and lint
   reg [15:0] X, Y, SR, DL, TO;
   reg [7:0] RC;
   reg T, C, E;
+  reg A;  // ISA v1 flag A: the last flag JUDGE (J) or TSTS (E2) could not tell
   reg wd_stall;
   reg FX, OX, FY, OY;
   reg [1:0] EX, EY;
-  reg trig_en, trig_e;
-  reg [1:0] trig_ch;
-  reg lost_since;
+  // ISA v1 M tags of X / Y, loaded by TSGET (own block below): KX OLD-OK (stale,
+  // not missed, valid snapshot), GX YOUNG (F = 0 and younger than M_SPAN = Q / 2
+  // at the capture), NX SEEN (copied from the snapshot), VX the tags came from a
+  // valid snapshot (the model's "M tags present": reset, RUN and a TSGET with no
+  // valid snapshot clear it; the SEEN rule applies only when both are set).
+  reg KX, GX, NX, VX, KY, GY, NY, VY;
+  // ISA v1 F (slice 7): the short-level taint of X / Y: the tag's channel, its
+  // short bit (the snapshot's copy, closed since) and OPEN (the level after
+  // the edge is still going on: it is still its channel's latest edge).
+  // Tainted at JUDGE issue = TS or (TO and AGE[TC] <= SHORT[TC]).
+  reg [1:0] TCX, TCY;
+  reg TSX, TOX, TSY, TOY;
+  // ISA v1 T (slice 9): the NOW tag (the register was written by `tnow`: TSGET
+  // e = 3, r <- NOW) and the tag's edge kind (1: fall), so that a JUDGE with
+  // Y = NOW can read the LIVE stale bit of X's register (review 9 F1).
+  reg NWX, NWY, TKX, TKY;
+  reg [3:0] trig_m;  // TRIG's channel mask (ISA v1 E1); 0 = no trigger
+  reg [1:0] trig_k;  // TRIG's edge kind: 0 rise, 1 fall, 3 any (2 arms nothing)
   reg [7:0] lost_r;
   reg out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail;
+  reg pc_fault;  // a taken JMP / BR / LOOP named a word at or above P (post-tag diff 3)
 
   // snapshot (src/snapshot.v; instantiated below)
-  wire S, valid;
-  wire [1:0] epoch;
+  wire S, valid, poison, inv_v;
+  wire [1:0] epoch, inv_e;
   wire [63:0] sn_rts, sn_fts;
   wire [3:0] sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f;
+  wire [3:0] sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f;  // ISA v1 E2 (TSTS)
+  wire [3:0] sn_rseen, sn_fseen;  // ISA v1 M: SEEN, copied with the entry
+  wire [15:0] sn_r;  // ISA v1 M: the head's trigger report cycle
+  wire [3:0] sn_rshb, sn_fshb, sn_open;  // ISA v1 F: the head's short bits and OPEN mask
+  wire       sn_w;  // ISA v1 W (slice 8): flag W of the head, a register in src/snapshot.v
+  // TWIN[ch] (image words P + 33 .. P + 36, {fall[11:6], rise[5:0]}, stored since slice 1)
+  wire [23:0] twin_r = {cfg[3][5:0], cfg[2][5:0], cfg[1][5:0], cfg[0][5:0]};
+  wire [23:0] twin_f = {cfg[3][11:6], cfg[2][11:6], cfg[1][11:6], cfg[0][11:6]};
 
-  // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0)
-  assign status = {checking, running, S, crc_fail, pin_fault, in_underrun, (REFEREE != 0) && vf_ovf, out_ovf};
+  // ISA v1 F (RTL v1 slice 7; ISA-V1-DIFF 2.F "Hardware"): the short-level
+  // taint's per-channel state. SHORT[ch] is image configuration (P + 37 / 38,
+  // stored since slice 1: {SHORT[2k+1], SHORT[2k]}, 6 bits each). AGE[ch]
+  // counts the cycles since ch's last reported edge (0 at reset, 1 in the
+  // cycle after a report, saturating at 63; SHORT <= 62, so a saturated AGE is
+  // never short): in a report cycle it is the length of the level that edge
+  // ends. ash[ch] = AGE[ch] <= SHORT[ch]. The short bit of register (ch, e):
+  // set from ash when an edge of kind e is latched (the level before it), OR'ed
+  // with ash when ch's next edge (the other kind) is latched (the level after
+  // it). Referee only: in the Player everything here is 0 and is removed.
+  // All of it starts from registers (AGE, the configuration words) and the
+  // edge pulses: nothing depends on the instruction.
+  wire [ 3:0] ev_ch = et_rise | et_fall;  // channels reporting an edge this cycle
+  wire [23:0] short_cfg = {cfg[5], cfg[4]};  // SHORT[ch] = short_cfg[6*ch +: 6]
+  reg  [23:0] AGE;
+  reg  [ 3:0] SHBR, SHBF;  // the short bits of the rise / fall registers
+  wire [23:0] age_d;
+  wire [ 3:0] ash, shbr_d, shbf_d;
+  genvar kt;
+  generate
+    for (kt = 0; kt < 4; kt = kt + 1) begin : g_age
+      wire [5:0] a = AGE[6*kt+:6];
+      assign ash[kt] = (REFEREE != 0) && (a <= short_cfg[6*kt+:6]);
+      assign age_d[6*kt+:6] = ev_ch[kt] ? 6'd1 : (&a) ? a : a + 6'd1;
+      assign shbr_d[kt] = et_rise[kt] ? ash[kt] : (SHBR[kt] | (et_fall[kt] & ash[kt]));
+      assign shbf_d[kt] = et_fall[kt] ? ash[kt] : (SHBF[kt] | (et_rise[kt] & ash[kt]));
+    end
+  endgenerate
+  always @(posedge clk) {AGE, SHBR, SHBF} <= {32{rst_n && (REFEREE != 0)}} & {age_d, shbr_d, shbf_d};
+
+  // The Player has no VERDICT FIFO, so VERDICT_OVF reads 0 there (and S is 0).
+  // Bit 8, PC_FAULT, reaches the host through 'Q' e 2 (the 'Q' e 0 byte is full).
+  assign status = {pc_fault, checking, running, S, crc_fail, pin_fault, in_underrun, (REFEREE != 0) && vf_ovf, out_ovf};
   assign lost = (REFEREE != 0) ? lost_r : 8'd0;
 
   // ---------------------------------------------------------------------------
   // Program read port (fetch) and decode
   // ---------------------------------------------------------------------------
-  // It always reads prog[pc]: nothing but the pc and its copies is in front
+  // It always reads word pc of the program: nothing but the pc and its copies is in front
   // of the mux (no `running`, no host address). Bank k (words 16k..16k+15)
-  // is addressed by its own pc copy, then pc[PC_W-1:4] picks the bank. While
+  // is addressed by its own pc copies, then pc[PC_W-1:4] picks the bank. While
   // the engine is not running the fetched word is ignored (every use below is
   // gated by `issue`, which implies running), so it does not matter what the
   // pc points at. (In the Player, pc[6:4] = 6 or 7 would select no bank; the pc
   // never gets there: formal asserts pc < PROG_WORDS.)
-  reg  [PC_W-1:0] pc_d;  // next pc, loaded by pc and every copy (computed below)
+  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and every copy (computed below)
   wire [16*NBANK-1:0] pq;  // bank k's word at pq[16k +: 16]
   genvar k;
   generate
     for (k = 0; k < NBANK; k = k + 1) begin : g_bank
       // One (* keep *) process per copy: Yosys's opt_merge would otherwise fold
       // flip-flops with identical inputs into one (a keep on the reg alone only
-      // keeps the wire name, which then becomes `assign pc_q = pc`). Checked in
-      // the synthesized netlist: (NBANK + 1) x PC_W flip-flops.
-      (* keep *) reg [PC_W-1:0] pc_q;
-      (* keep *) always @(posedge clk) pc_q <= !rst_n ? {PC_W{1'b0}} : pc_d;
-      localparam [7:0] BASE = 16 * k;  // first word of this bank
-      wire [7:0] addr8 = BASE | {4'd0, pc_q[3:0]};  // {k, the copy's low 4 bits}
-      wire [PC_W-1:0] addr = addr8[PC_W-1:0];
-      wire _unused_a = &{1'b0, addr8[7:PC_W]};  // above the pc width
-      assign pq[16*k+:16] = prog[addr];
-      assign pc_copies[PC_W*k+:PC_W] = pc_q;
+      // keeps the wire name, which then becomes `assign pc_l = pc`). Checked in
+      // the synthesized netlist (docs/rtl-v1-plan.md, "Timing fix").
+      (* keep *) reg [3:0] pc_l;  // addresses the low byte of this bank's words
+      (* keep *) reg [3:0] pc_h;  // addresses the high byte
+      (* keep *) always @(posedge clk) pc_l <= pc_d[3:0];
+      (* keep *) always @(posedge clk) pc_h <= pc_d[3:0];
+      wire [15:0] word_l = mux16(prog_w[256*k+:256], pc_l);
+      wire [15:0] word_h = mux16(prog_w[256*k+:256], pc_h);
+      assign pq[16*k+:16] = {word_h[15:8], word_l[7:0]};
+      wire _unused_w = &{1'b0, word_l[15:8], word_h[7:0]};  // the halves the other copy reads
+      assign pc_copies[8*k+:8] = {pc_h, pc_l};
     end
   endgenerate
   wire [15:0] instr = pq[16*pc[PC_W-1:4]+:16];
+  // The same word again, for the next-pc logic only (op_n, f_a_n, ... at pc_d
+  // below): its own bank select and its own copy of the fields.
+  (* keep *) reg [PC_W-5:0] pc_sel;
+  (* keep *) always @(posedge clk) pc_sel <= pc_d[PC_W-1:4];
+  wire [15:0] instr_n = pq[16*pc_sel+:16];
   wire [ 4:0] op = instr[15:11];
   wire [ 3:0] f_p = instr[F_P_HI:F_P_LO];
   wire [ 3:0] f_q = instr[F_Q_HI:F_Q_LO];
@@ -393,34 +589,106 @@ module engine #(
   wire [10:0] f_n = instr[F_N_HI:F_N_LO];
   wire [ 9:0] f_t = instr[F_T_HI:F_T_LO];
   wire        f_x16 = instr[F_X16_HI];
-  wire [ 5:0] f_a = instr[F_A_HI:F_A_LO];
-  wire [ 2:0] f_c = instr[F_C_HI:F_C_LO];
+  wire [ 3:0] f_c = instr_n[F_C_HI:F_C_LO];  // (BR only: next-pc logic)
+  wire [ 3:0] f_tm = instr[F_TM_HI:F_TM_LO];
   wire [ 7:0] f_imm = instr[F_IMM_HI:F_IMM_LO];
   wire        f_r = instr[F_R_HI];
   wire [ 1:0] f_ch = instr[F_CH_HI:F_CH_LO];
   wire [ 1:0] f_e = instr[F_E_HI:F_E_LO];
   wire [ 3:0] f_b = instr[F_B_HI:F_B_LO];
+  wire        f_lv = instr[F_LV_HI];
+  wire [ 1:0] f_w = instr[F_W_HI:F_W_LO];
 
   wire        issue = running && !(wd_stall && $signed(now - DL) < 0);
   wire        in_bit = in_sync[f_q];
   wire        timed_out = $signed(now - TO) >= 0;
   wire [PC_W-1:0] pc_last = PW[PC_W-1:0] - 1'b1;  // (PW[5:0] - 1 = 63 for 64 words)
   wire [PC_W-1:0] pc_inc = (POW2 != 0 || pc != pc_last) ? pc + 1'b1 : {PC_W{1'b0}};
-  // jump / branch / loop target: the 6-bit field, zero-extended. Until ISA v1
-  // widens `a`, the Player's words 64..95 can't be a target (only fall-through)
-  wire [7:0] f_a8 = {2'b00, f_a};  // (8 bits: wide enough for any PC_W)
-  wire [PC_W-1:0] tgt = f_a8[PC_W-1:0];
+  // jump / branch / loop target: the 7-bit field (ISA v1 C1). A TAKEN jump to
+  // a target at or above the engine's size (an engine of 80, 96 or 112 words,
+  // or a 64-word test engine) halts the engine as HALT does, with the pc on
+  // the jump, and sets the sticky PC_FAULT (ISA-V1-DIFF 7, post-tag diff 3,
+  // owner 2 Dec: a bad image fails loudly; the assembler refuses such a
+  // target). So pc < PROG_WORDS always holds.
+  // (From instr_n: only the next pc and the fault use the target.)
+  wire [7:0] f_a8 = {1'b0, instr_n[F_A_HI:F_A_LO]};  // (8 bits: wide enough for any PC_W)
+  wire        tgt_bad = !(f_a8 < PW);
+  wire [PC_W-1:0] tgt = tgt_bad ? pc : f_a8[PC_W-1:0];
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
   wire        sho_bit = f_msb ? SR[15] : SR[0];
   wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  wire        br_flag = (f_c[2:1] == 2'd0) ? T : (f_c[2:1] == 2'd1) ? C : (f_c[2:1] == 2'd2) ? E : S;
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z and U read
+  // 0 (Z until slice 11; U is the dropped bit stuffing's), so !Z, !U are always
+  // taken. W (slice 8) is the head snapshot's flag W: a flip-flop in
+  // src/snapshot.v, so the branch mux only gains an input from a register (the
+  // fetch -> branch -> next pc loop is the chip's tightest path)
+  wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
+                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
+  // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
+  wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
+                           ((op == OP_LOOP) && (RC != 8'd0));
+  wire        pc_fault_now = issue && jump_taken && tgt_bad;
+  // the next-pc logic's own opcode and `waitp` / `waits` event (same values as
+  // op and wait_event: instr_n == instr)
+  wire [ 4:0] op_n = instr_n[15:11];
+  wire        wait_event_n = (op_n == OP_WAITP) ? (in_sync[instr_n[F_Q_HI:F_Q_LO]] == instr_n[F_V_HI]) : S;
 
   // TSGET source
   wire        ts_edge = (f_e == E_LAST) ? sn_last[f_ch] : f_e[0];
   wire [15:0] ts_val = ts_edge ? sn_fts[f_ch*16+:16] : sn_rts[f_ch*16+:16];
   wire        ts_f = (ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch]) | sn_missed[f_ch] | ~valid;
   wire        ts_o = ts_edge ? sn_ord_f[f_ch] : sn_ord_r[f_ch];
+  // ISA v1 M tags (2.M): OLD-OK = stale, not missed, valid snapshot; YOUNG =
+  // fresh, F = 0 and (r + 1 - value) mod 2^16 < M_SPAN = 8,192 (r = the
+  // snapshot's trigger report cycle); SEEN copied; VALID = a valid snapshot.
+  wire        ts_stale = ts_edge ? sn_fstale[f_ch] : sn_rstale[f_ch];
+  wire        ts_k = ts_stale && !sn_missed[f_ch] && valid;
+  // YOUNG is computed for all 8 timestamps of the head (rise and fall of each
+  // channel) in parallel, straight from the snapshot registers; the instruction
+  // only selects one bit. Why: the 16-bit subtract used to sit after fetch +
+  // decode + the timestamp mux and was the slowest path on the chip (pc ->
+  // fetch -> decode -> subtract -> GX, run 47622201684, +1.59 ns). Same value:
+  // yg_*[ch] is (r + 1 - ts) < M_SPAN for that timestamp.
+  wire [15:0] sn_r1 = sn_r + 16'd1;
+  wire [ 3:0] yg_r, yg_f;
+  genvar ky;
+  generate
+    for (ky = 0; ky < 4; ky = ky + 1) begin : g_young
+      wire [15:0] age_r = sn_r1 - sn_rts[ky*16+:16];
+      wire [15:0] age_f = sn_r1 - sn_fts[ky*16+:16];
+      assign yg_r[ky] = (age_r[15:13] == 3'd0);
+      assign yg_f[ky] = (age_f[15:13] == 3'd0);
+      wire _unused_age = &{1'b0, age_r[12:0], age_f[12:0]};
+    end
+  endgenerate
+  wire        ts_g = !ts_f && (ts_edge ? yg_f[f_ch] : yg_r[f_ch]);
+  wire        ts_n = ts_edge ? sn_fseen[f_ch] : sn_rseen[f_ch];
+  // ISA v1 F: the taint bits TSGET loads, for all 8 registers in parallel (the
+  // instruction only selects, as for YOUNG): the head's short bit and whether
+  // the level after the edge is still open (OPEN[ch] and the edge is ch's
+  // latest), both with this cycle's edges applied (an edge of ch now closes
+  // it, as it closes the snapshot's own copy). No valid snapshot: 0 and 0
+  // (the model's tag without an edge: never tainted; F is 1 anyway).
+  wire [ 3:0] op_r = sn_open & ~sn_last, op_f = sn_open & sn_last;
+  wire [ 3:0] tsb_r = sn_rshb | (op_r & ev_ch & ash), tsb_f = sn_fshb | (op_f & ev_ch & ash);
+  wire [ 3:0] top_r = op_r & ~ev_ch, top_f = op_f & ~ev_ch;
+  wire        ts_sb = valid && (ts_edge ? tsb_f[f_ch] : tsb_r[f_ch]);
+  wire        ts_op = valid && (ts_edge ? top_f[f_ch] : top_r[f_ch]);
+
+  // TSTS (ISA v1 E2): test the head snapshot (the released head after a REL
+  // that emptied the queue). level: C <- ch's level after every edge it holds,
+  // A <- an edge of ch is ORD, ch is missed, or ch is a trigger edge among
+  // several; trise / tfall (w = 3 reads as tfall): C <- that edge of ch is a
+  // trigger edge, A <- several trigger edges, or an armed edge is ORD. No valid
+  // snapshot (always in the Player): C <- 0, A <- 1.
+  wire [7:0] ts_tm = {sn_tm_r, sn_tm_f};
+  wire       tsts_multi = (ts_tm & (ts_tm - 8'd1)) != 8'd0;  // more than one trigger edge
+  wire       tsts_c = valid && ((f_w == W_LEVEL) ? sn_level[f_ch] : (f_w == W_TRISE) ? sn_tm_r[f_ch] : sn_tm_f[f_ch]);
+  wire       tsts_a = !valid || ((f_w == W_LEVEL) ?
+      (sn_ord_r[f_ch] || sn_ord_f[f_ch] || sn_missed[f_ch] || (tsts_multi && (sn_tm_r[f_ch] || sn_tm_f[f_ch]))) :
+      (tsts_multi || ((sn_ord_r & sn_am_r) | (sn_ord_f & sn_am_f)) != 4'd0));
+  wire       tsts_now = issue && (op == OP_TSTS);
 
   // the instruction a wait ends on (WAITP: the pin reached its level; WAITS: a snapshot)
   wire        wait_event = (op == OP_WAITP) ? (in_bit == f_v) : S;
@@ -429,8 +697,13 @@ module engine #(
   // words of bound b. Cycle 2 (the next cycle, whatever issues in it) computes
   // the verdict from these registers and does every effect of the JUDGE at
   // once: the push and its FIFO-full check, VERDICT_OVF, the stats update and
-  // the clear of lost_since (whose value goes into the header's L bit). A JUDGE
+  // nothing else (header bit 10 is the poison as of the issue cycle). A JUDGE
   // in every cycle works: cycle 2 of one overlaps cycle 1 of the next.
+  // ISA v1 J, `judge b, flag` (push mode 3): no push, no stats; cycle 2
+  // writes C <- PASS and A <- CAN'T TELL at its end (after the instruction
+  // that issues in cycle 2: the JUDGE's write wins), and the poison is not
+  // applied (an order test of two timestamps). ISA v1 D: bound word 2 is
+  // {n_lo[3:0], 0, is_max, width[9:0]}, n_lo signed.
   // Why: the issue cycle already holds fetch + decode + the 16:1 bounds mux;
   // the verdict compare, FIFO write and stats increment after it made the
   // slowest path on the chip (fetch -> stats / FIFO, -6.8 ns at 60 MHz).
@@ -438,34 +711,90 @@ module engine #(
   wire [15:0] b_lo = bnd[{f_b, 1'b1}];
   reg         j_v;  // cycle 2 of a JUDGE is this cycle
   reg  [15:0] j_m, j_bhi;
-  reg  [ 5:0] j_blo;  // b_lo[15:10]: n_lo's 4 fraction bits, inexact, is_max
+  reg  [14:0] j_blo;  // {b_lo[15:12], b_lo[10:0]}: n_lo's 4 fraction bits, is_max, width
   reg  [ 3:0] j_b;
   reg  [ 1:0] j_push;
-  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni;
+  reg         j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison;
+  reg         j_one;  // ISA v1 M: m is a one-sided bound (+-M_SPAN, +-PRE_SPAN): m_rule
+
+  // ISA v1 M, at JUDGE issue (from the tags; `j_*` latch it). One end old, the
+  // other young (model_v1._m_side): same capture, neither ORD, both tags from a
+  // valid snapshot; old = OLD-OK and SEEN (m = +-M_SPAN = 8,192), or, for a
+  // flag JUDGE only, OLD-OK and not SEEN (pre-RUN: +-PRE_SPAN = 64); young =
+  // YOUNG and SEEN. FX / FY are 0 for such a verdict, which is one-sided.
+  // Otherwise the SEEN rule (review 7 F2), when both tags came from a valid
+  // snapshot: a reporting JUDGE flags every end not SEEN; a flag JUDGE with
+  // exactly one end not SEEN, both fresh (F = 0), neither ORD and one capture
+  // keeps m exact if |m| < 64 and else answers m_rule(+-64) (2.M (O2));
+  // otherwise it flags the not-SEEN ends too.
+  // ISA v1 F (slice 7): a tainted tag is flagged (FX / FY, CAN'T TELL), an old
+  // end seen since RUN must be untainted (the pre-RUN order path does not use
+  // the taint), and so must a young end (model_v1._judge / _m_side).
+  wire        tnt_x = TSX || (TOX && ash[TCX]), tnt_y = TSY || (TOY && ash[TCY]);
+  wire        FXt = FX || tnt_x, FYt = FY || tnt_y;
+  wire        jm_flag = (f_push == PUSH_FLAG);
+  wire        jm_pre = VX && VY && !OX && !OY && (EX == EY);
+  wire        jm_old_x = KX && (NX ? !tnt_x : jm_flag), jm_old_y = KY && (NY ? !tnt_y : jm_flag);
+  wire        jm_pos = jm_pre && jm_old_x && GY && NY && !tnt_y;  // X old, Y young: Y - X >= span
+  wire        jm_neg = jm_pre && !jm_pos && jm_old_y && GX && NX && !tnt_x;  // the mirror
+  wire        jm_side = jm_pos || jm_neg;
+  wire [15:0] jm_d = Y - X;
+  wire        jm_big = ($signed(jm_d) >= 16'sd64) || ($signed(jm_d) <= -16'sd64);  // |m| >= PRE_SPAN
+  wire        jm_rule = !jm_side && VX && VY;  // the SEEN rule applies
+  wire        jm_j1 = jm_flag && (NX ^ NY) && !FXt && !FYt && !OX && !OY && (EX == EY);  // J, one end pre-RUN
+  wire        jm_pre64 = jm_rule && jm_j1 && jm_big;
+  wire        jm_fx = !jm_side && (FXt || (jm_rule && !jm_j1 && !NX));
+  wire        jm_fy = !jm_side && (FYt || (jm_rule && !jm_j1 && !NY));
+  wire [15:0] jm_span_x = NX ? 16'd8192 : 16'd64, jm_span_y = NY ? 16'd8192 : 16'd64;
+  wire [15:0] jm_m = jm_pos ? jm_span_x : jm_neg ? (16'd0 - jm_span_y) :
+                     jm_pre64 ? (jm_d[15] ? 16'hFFC0 : 16'd64) : jm_d;
+  // ISA v1 T (slice 9), at JUDGE issue: a tag that is NOW takes the NOW path
+  // instead of M and the SEEN rule (model_v1._now_side). It answers only with
+  // Y = NOW (X = NOW: flagged) and X an edge from a valid snapshot, not missed
+  // (fresh, or OLD-OK), not ORD, of Y's epoch, SEEN, untainted, STILL its
+  // channel's latest edge (TOX: no edge of TCX latched since it, up to the end
+  // of the previous cycle) and Y's NOW tag valid (FY = 0: not invalidated by an
+  // epoch reuse; review 10 N1). Then X's register still holds X, and its LIVE
+  // stale bit decides: stale: m = +M_SPAN; fresh: m = Y - X, refused if <= 0.
+  // The answer is one-sided (the long side only: the level is still going on).
+  // Refused: FX = 1, FY = 0, m = Y - X. All of it from registers.
+  wire        jn_any = NWX || NWY;
+  wire        jn_lst = TKX ? et_fall_stale[TCX] : et_rise_stale[TCX];  // X's register's live stale bit
+  wire        jn_base = !NWX && NWY && VX && (!FX || KX) && !OX && (EX == EY) && NX && !tnt_x && !FY && TOX;
+  wire        jn_ok = jn_base && (jn_lst || (!jm_d[15] && jm_d != 16'd0));
+  wire [15:0] jn_m = (jn_ok && jn_lst) ? 16'd8192 : jm_d;
+  // what JUDGE cycle 1 latches: the NOW path, or M / the SEEN rule
+  wire [15:0] jx_m = jn_any ? jn_m : jm_m;
+  wire        jx_fx = jn_any ? !jn_ok : jm_fx, jx_fy = jn_any ? 1'b0 : jm_fy;
+  wire        jx_one = jn_any ? jn_ok : (jm_side || jm_pre64);
 
   // JUDGE, cycle 2
   wire [15:0] m = j_m;
+  wire        j_flag = (j_push == PUSH_FLAG);
+  // invalid: a flagged, order-ambiguous or mismatched tag, or (not for a flag
+  // JUDGE) the poison
+  wire        j_invalid = j_inv_tags || (j_poison && !j_flag);
   wire        v_pass, v_viol;
   generate
     if (REFEREE != 0) begin : g_verdict
       verdict #(
-          .M_W(16), .FRAC_W(4), .N_W(20), .U_FX(2 << 4), .SHARP(1)
+          .M_W(16), .FRAC_W(4), .N_W(20), .WD_W(10), .U_FX(2 << 4), .SHARP(1)
       ) u_verdict (
-          .m(m), .n_lo({j_bhi, j_blo[5:2]}), .inexact(j_blo[1]), .is_max(j_blo[0]),
-          .invalid(j_invalid), .pass(v_pass), .violation(v_viol)
+          .m(m), .n_lo({j_bhi, j_blo[14:11]}), .width(j_blo[9:0]), .is_max(j_blo[10]),
+          .invalid(j_invalid), .onesided(j_one), .pass(v_pass), .violation(v_viol)
       );
     end else begin : g_no_verdict
       // Player: no verdict block. JUDGE never starts a cycle 2 here (is_judge
       // is 0), so nothing reads these.
       assign v_pass = 1'b0;
       assign v_viol = 1'b0;
-      wire _unused_j = &{1'b0, j_bhi, j_blo};
+      wire _unused_j = &{1'b0, j_bhi, j_blo, j_one};
     end
   endgenerate
   wire [ 1:0] vcode = v_pass ? 2'd1 : v_viol ? 2'd2 : 2'd0;
   wire [ 2:0] msat = ($signed(m) < -16'sd4) ? 3'b100 : ($signed(m) > 16'sd3) ? 3'b011 : m[2:0];
   wire        do_push = j_v && ((j_push == PUSH_ALL) || ((j_push == PUSH_NONPASS) && !v_pass));
-  wire [15:0] vhdr = {vcode, j_fx, j_fy, j_tagbad, lost_since, j_ni, j_raw, j_b, j_ord, msat};
+  wire [15:0] vhdr = {vcode, j_fx, j_fy, j_tagbad, j_poison, j_ni, j_raw, j_b, j_ord, msat};
 
   // ---------------------------------------------------------------------------
   // FIFOs
@@ -505,38 +834,77 @@ module engine #(
   wire host_v = h_vf_pop && (fv_n != 4'd0);
 
   // ---------------------------------------------------------------------------
-  // Stats (slots 0..3)
+  // Stats (ISA v1 section 5, RTL v1 slice 10): count-only counters for all 16
+  // bounds (PASS, VIOLATION, CAN'T TELL, poisoned; 16 bits, saturating; a
+  // poisoned verdict counts as poisoned only, ISA v1 P), min / max of m for
+  // bounds 0..3 only. Every reporting JUDGE counts (any push mode); a flag
+  // JUDGE (J) does not. The host latches one bound into the 6-word shadow
+  // (pass, viol, indet, min, max, poisoned; bounds 4..15 read min / max 0).
   // ---------------------------------------------------------------------------
-  reg [15:0] st_pass[0:3], st_viol[0:3], st_indet[0:3], st_min[0:3], st_max[0:3];
+  reg [15:0] st_pass[0:15], st_viol[0:15], st_indet[0:15], st_pois[0:15], st_min[0:3], st_max[0:3];
   reg [3:0] st_seen;
-  reg [15:0] shadow[0:4];
-  // Player: no stats (output 0; the counters then have no fanout and go away)
-  assign stats_rdata = (REFEREE != 0 && h_stats_idx <= 3'd4) ? shadow[h_stats_idx] : 16'd0;
-  wire stats_upd = j_v && (j_b[3:2] == 2'b00);  // JUDGE cycle 2, bound slots 0..3
+  reg [15:0] shadow[0:5];
+  // Player: no stats (output 0; the counters then have no fanout and go away).
+  // STATS_MINMAX = 0: min / max are never latched into the shadow (they read 0),
+  // so st_min / st_max / st_seen have no fanout and go away too.
+  assign stats_rdata = (REFEREE != 0 && h_stats_idx <= 3'd5) ? shadow[h_stats_idx] : 16'd0;
+  wire stats_upd = j_v && !j_flag;  // JUDGE cycle 2 of a reporting JUDGE (J: not a flag JUDGE), any bound
+  wire stats_mm = stats_upd && (j_b[3:2] == 2'b00);  // min / max: bounds 0..3
+  // ISA v1 G: what the non-PASS pulse needs from cycle 2 (engine_sys has the pin)
+  assign g_np = (REFEREE != 0) && stats_upd && !v_pass;
+  assign g_viol = (REFEREE != 0) && stats_upd && v_viol;
 
   // ---------------------------------------------------------------------------
   // Snapshot trigger
   // ---------------------------------------------------------------------------
   wire lost_now;
   wire rel_now = issue && (op == OP_REL);
+  wire tsget_now = issue && (op == OP_TSGET);
+  wire tnow_now = tsget_now && (f_e == E_ANY);  // ISA v1 T: `tnow r` (r <- NOW; not a read of the snapshot)
+  wire rd_now = (tsget_now && !tnow_now) || (issue && (op == OP_TSTS));  // a read of the head (RESYNC's read mark)
+  wire resync_now = issue && (op == OP_RESYNC);
+  wire desync_now = issue && (op == OP_DESYNC);
+  // the armed edges: rise on the channels of trig_m if the kind is rise or any,
+  // fall if fall or any (kind 2, `last`, arms nothing: the assembler refuses it)
+  wire [3:0] trig_mr = trig_m & {4{trig_k == E_RISE || trig_k == E_ANY}};
+  wire [3:0] trig_mf = trig_m & {4{trig_k == E_FALL || trig_k == E_ANY}};
+  // ISA v1 K, the second term (TRIGQ): armed as TRIG's, but it triggers only
+  // while channel tq_ch's synchronized level (edge_ts's s2, as WAITP sees it)
+  // is tq_lv in the edge's report cycle. TRIG clears it (tq_m = 0: no term).
+  reg  [3:0] tq_m;
+  reg  [1:0] tq_k, tq_ch;
+  reg        tq_lv;
+  wire [3:0] tq_mr = tq_m & {4{tq_k == E_RISE || tq_k == E_ANY}};
+  wire [3:0] tq_mf = tq_m & {4{tq_k == E_FALL || tq_k == E_ANY}};
+  wire       tq_ok = (in_sync[{2'b11, tq_ch}] == tq_lv);
+  wire [3:0] hit_mr = trig_mr | (tq_mr & {4{tq_ok}});  // edges that trigger now
+  wire [3:0] hit_mf = trig_mf | (tq_mf & {4{tq_ok}});
+  // next state, then reset and RUN as the last step (as the pc). The Player has
+  // no trigger: TRIGQ does nothing there.
+  wire       tq_set = (REFEREE != 0) && issue && (op == OP_TRIGQ);
+  wire       tq_clr = issue && (op == OP_TRIG);
+  wire [8:0] tq_d = tq_set ? {f_tm, f_e, f_ch, f_lv} : {tq_clr ? 4'd0 : tq_m, tq_k, tq_ch, tq_lv};
+  always @(posedge clk) {tq_m, tq_k, tq_ch, tq_lv} <= {9{rst_n && !start}} & tq_d;
 
   // RUN check decision, made one cycle ahead and registered.
-  // The check reads one word per cycle, chk_idx 0..104 (cycles c+1..c+105 after
-  // the RUN strobe in c). The last word (chk_idx 104) is the claimed-pin mask,
-  // a plain register, and the image, the config and both expected CRCs are
+  // The check reads one word per cycle, chk_idx 0..CHECK_LAST (cycles
+  // c+1..c+8+P+39 after the RUN strobe in c). The last word (chk_idx
+  // CHECK_LAST) is the last configuration word (SHORT 1; 0 in the Player), a
+  // plain register, and the image, the config and both expected CRCs are
   // constant during the check (property 6b). So in the cycle before the last
-  // (chk_idx 103) the final engine CRC is already known: crc_e_next followed by
-  // the claims word. The verdict goes into start_r, and in the last cycle the
-  // RUN start (which clears ~700 registers) comes straight from that
-  // flip-flop, instead of from the read mux, a CRC update and a 16-bit compare.
-  // The timing is unchanged: the first instruction still issues at c+106.
+  // the final engine CRC is already known: crc_e_next followed by that word.
+  // The verdict goes into start_r, and in the last cycle the RUN start (which
+  // clears ~700 registers) comes straight from that flip-flop, instead of from
+  // the read mux, a CRC update and a 16-bit compare. The first instruction
+  // issues at c+8+P+40.
+  wire [15:0] last_word = (REFEREE != 0) ? {4'd0, cfg[5]} : 16'd0;  // image word P+38
   wire [15:0] crc_e_next = crc16_word(crc_got_e, img_word);
   wire [15:0] crc_g_next = crc16_word(crc_got_g, gw_data);
-  wire [15:0] crc_e_final = crc16_word(crc_e_next, claims);  // valid at chk_idx 103
+  wire [15:0] crc_e_final = crc16_word(crc_e_next, last_word);  // valid at chk_idx CHECK_LAST - 1
   wire check_last = checking && (chk_idx == CHECK_LAST);
-  wire claims_ok = ((claims[14:0] & ~owned) == 15'd0) && !claims[15];
+  wire claims_ok = ((claims[14:0] & ~owned) == 15'd0) && !claims[15] && g_cfg_ok;  // (ISA v1 G: and the pulse pin)
   // a host halt in the cycle before the last ends the check, so no start
-  wire check_ok_ahead = checking && !h_halt && (chk_idx == CHECK_LAST - 7'd1) &&
+  wire check_ok_ahead = checking && !h_halt && (chk_idx == CHECK_LAST - 8'd1) &&
       (crc_got_g == g_crc_exp) && (crc_e_final == crc_exp_e) && claims_ok;
   reg start_r;  // the last check cycle is now, and the check passed
   wire start = start_r;
@@ -550,8 +918,8 @@ module engine #(
   // The two computed CRCs, crc_got_g (global image) and crc_got_e (this
   // engine's image). They start from the CRC seed 0xFFFF at reset and when a
   // RUN is accepted, then take one word per check cycle (global words in
-  // chk_idx 0..7, engine words in 8..104), and otherwise hold (the host reads
-  // them back at 'r' addr 0x80).
+  // chk_idx 0..7, engine words in 8..CHECK_LAST), and otherwise hold (the host
+  // reads them back at 'r' addr 0xFF; global: 0x80 + e).
   //
   // Written as ONE next-state expression per register: the update term
   // (crc_*_upd: the next CRC or the held value) is computed separately, and
@@ -572,8 +940,8 @@ module engine #(
   // written as the old code; the old `start` assignment of crc_e_next is
   // covered by crc_e_step, since start is the last check cycle: 7b).
   wire crc_init = !rst_n || (h_run && halted);  // reset, or a RUN accepted: seed
-  wire crc_g_step = checking && (chk_idx < 7'd8);  // a global word this cycle
-  wire crc_e_step = checking && (chk_idx >= 7'd8);  // an engine word this cycle
+  wire crc_g_step = checking && (chk_idx < 8'd8);  // a global word this cycle
+  wire crc_e_step = checking && (chk_idx >= 8'd8);  // an engine word this cycle
   // (* keep *): synthesis (abc) treats a kept net as a cut point, so each
   // flop's D is a function of crc_*_upd and crc_init only: upd appears once in
   // D's cone, and an X-propagating simulation then gives D = 1 during reset
@@ -585,64 +953,124 @@ module engine #(
     crc_got_e <= crc_e_upd | {16{crc_init}};
   end
 
-  // next pc, loaded by pc and every copy (pc_d is declared with the fetch port)
+  // Next pc, loaded by pc and every copy (pc_d is declared with the fetch port).
+  // Two steps: pc_nxt, where the fetched instruction goes if it issues in this
+  // cycle, then pc_d, which takes it, holds the pc, or forces 0 (reset, or the
+  // start of a RUN). pc_nxt is a kept net, a cut point for synthesis (as
+  // crc_*_upd above), for the same reason: in hardening run 47125009922 (3
+  // December 2026) the Player's pc[6:5] and pc_sel[2:1] stayed X through reset
+  // in the gate-level test, because reset was folded into next-pc logic that
+  // reads the pc itself (0 in silicon after a few reset cycles, proved on the
+  // netlist, but X in an X-propagating simulation). With the cut, a pc bit's D
+  // is a function of four signals: its pc_nxt bit, its own value, issue and
+  // pc_clr.
+  reg [PC_W-1:0] pc_nxt_c;
   always @(*) begin
-    pc_d = pc;
-    if (issue) begin
-      pc_d = pc_inc;
-      case (op)
-        OP_HALT: pc_d = pc;
-        OP_WAITP, OP_WAITS: if (!wait_event && !timed_out) pc_d = pc;  // keep waiting
-        OP_JMP: pc_d = tgt;
-        OP_BR: if (br_flag ^ f_c[0]) pc_d = tgt;
-        OP_LOOP: if (RC != 8'd0) pc_d = tgt;
-        default: ;
-      endcase
-    end
-    if (start) pc_d = {PC_W{1'b0}};
+    pc_nxt_c = pc_inc;
+    case (op_n)
+      OP_HALT: pc_nxt_c = pc;
+      OP_WAITP, OP_WAITS: if (!wait_event_n && !timed_out) pc_nxt_c = pc;  // keep waiting
+      OP_JMP: pc_nxt_c = tgt;
+      OP_BR: if (br_flag ^ f_c[0]) pc_nxt_c = tgt;
+      OP_LOOP: if (RC != 8'd0) pc_nxt_c = tgt;
+      default: ;
+    endcase
   end
+  (* keep *) wire [PC_W-1:0] pc_nxt = pc_nxt_c;
+  (* keep *) wire pc_clr = !rst_n || start;
+  always @(*) pc_d = pc_clr ? {PC_W{1'b0}} : issue ? pc_nxt : pc;
 
-  // the pc itself (its copies are in g_bank above)
-  (* keep *) always @(posedge clk) pc <= !rst_n ? {PC_W{1'b0}} : pc_d;
+  // Flag A (ISA v1 J, E2): written by a flag JUDGE at the end of its cycle 2
+  // (its write wins over a TSTS issued in that cycle) and by TSTS. One
+  // next-state expression, then reset and RUN (as the pc).
+  wire j_flag_wr = j_v && j_flag;  // a flag JUDGE's cycle 2: C and A are written
+  wire A_d = j_flag_wr ? (!v_pass && !v_viol) : tsts_now ? tsts_a : A;
+  always @(posedge clk) A <= rst_n && !start && A_d;
+
+  // The M tags of X and Y (ISA v1 M): TSGET loads them; a capture that takes
+  // the tag's epoch (review 9 F7) clears OLD-OK and YOUNG with F (a TSGET of
+  // that register in the same cycle wins, as for F). One next-state
+  // expression each, then reset and RUN as the last step (as the pc).
+  wire       tg_x = tsget_now && !f_r, tg_y = tsget_now && f_r;
+  wire       inv_x = inv_v && (EX == inv_e), inv_y = inv_v && (EY == inv_e);
+  // (ISA v1 T: `tnow` loads OLD-OK 0, YOUNG 1, SEEN 1, VALID 1: the model's NOW tags)
+  wire [3:0] ts_m = tnow_now ? 4'b0111 : {ts_k, ts_g, ts_n, valid};
+  wire [3:0] mx_d = tg_x ? ts_m : {KX && !inv_x, GX && !inv_x, NX, VX};
+  wire [3:0] my_d = tg_y ? ts_m : {KY && !inv_y, GY && !inv_y, NY, VY};
+  // (The Player never has a valid snapshot: its M tags stay 0, so they are tied off.)
+  always @(posedge clk) {KX, GX, NX, VX, KY, GY, NY, VY} <= {8{rst_n && !start && (REFEREE != 0)}} & {mx_d, my_d};
+  // ISA v1 F: the taint tags. TSGET loads them; while OPEN, an edge of the tag's
+  // channel closes the level (short bit |= ash; OPEN <- 0), in the load cycle too
+  // (ts_sb / ts_op include it). Reset and RUN as the last step.
+  wire [1:0] tcx_d = tg_x ? f_ch : TCX, tcy_d = tg_y ? f_ch : TCY;
+  wire       tsx_d = tg_x ? (ts_sb && !tnow_now) : (TSX || (TOX && ev_ch[TCX] && ash[TCX]));
+  wire       tox_d = tg_x ? (ts_op && !tnow_now) : (TOX && !ev_ch[TCX]);
+  wire       tsy_d = tg_y ? (ts_sb && !tnow_now) : (TSY || (TOY && ev_ch[TCY] && ash[TCY]));
+  wire       toy_d = tg_y ? (ts_op && !tnow_now) : (TOY && !ev_ch[TCY]);
+  // ISA v1 T: the NOW tags and the tags' edge kinds (Referee only)
+  wire       nwx_d = tg_x ? tnow_now : NWX, nwy_d = tg_y ? tnow_now : NWY;
+  wire       tkx_d = tg_x ? ts_edge : TKX, tky_d = tg_y ? ts_edge : TKY;
+  always @(posedge clk) {NWX, NWY, TKX, TKY} <= {4{rst_n && !start && (REFEREE != 0)}} & {nwx_d, nwy_d, tkx_d, tky_d};
+  always @(posedge clk) {TCX, TSX, TOX, TCY, TSY, TOY} <= {8{rst_n && !start && (REFEREE != 0)}} &
+                                                          {tcx_d, tsx_d, tox_d, tcy_d, tsy_d, toy_d};
+
+  // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
+  (* keep *) always @(posedge clk) pc <= pc_d;
 
 `ifdef FORMAL
-  wire [1:0] f_snap_stage;
+  wire [1:0] f_snap_stage, f_snap_n;
 `endif
   generate
     if (REFEREE != 0) begin : g_snap
       snapshot #(
-          .N(4), .CH_W(2), .TS_W(16)
+          .N(4), .TS_W(16)
       ) u_snap (
           .clk(clk), .rst_n(rst_n), .clear(start),
-          .arm(running && trig_en), .trig_ch(trig_ch), .trig_e(trig_e), .rel(rel_now),
+          .arm(running), .trig_mr(hit_mr), .trig_mf(hit_mf), .arm_mr(trig_mr | tq_mr), .arm_mf(trig_mf | tq_mf),
+          .rel(rel_now),
+          .rd(rd_now), .resync(resync_now), .desync(desync_now),
           .et_rise(et_rise), .et_fall(et_fall), .et_rise_ts(et_rise_ts), .et_fall_ts(et_fall_ts),
           .et_rise_stale(et_rise_stale), .et_fall_stale(et_fall_stale), .et_missed(et_missed),
-          .et_last_fall(et_last_fall),
-          .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now),
+          .et_last_fall(et_last_fall), .et_level3(et_level3), .et_rise_seen(et_rise_seen), .et_fall_seen(et_fall_seen),
+          .et_rshb(SHBR), .et_fshb(SHBF), .ash(ash), .now(now), .twin_r(twin_r), .twin_f(twin_f),
+          .S(S), .valid(valid), .epoch(epoch), .lost_now(lost_now), .poison(poison), .inv_v(inv_v), .inv_e(inv_e),
           .sn_rts(sn_rts), .sn_fts(sn_fts), .sn_rstale(sn_rstale), .sn_fstale(sn_fstale),
-          .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f)
+          .sn_missed(sn_missed), .sn_last(sn_last), .sn_ord_r(sn_ord_r), .sn_ord_f(sn_ord_f),
+          .sn_level(sn_level), .sn_tm_r(sn_tm_r), .sn_tm_f(sn_tm_f), .sn_am_r(sn_am_r), .sn_am_f(sn_am_f),
+          .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r),
+          .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open), .sn_w(sn_w)
 `ifdef FORMAL
-          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f()
+          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
 `endif
       );
     end else begin : g_no_snap
       // Player: no snapshot, no trigger. It behaves as a Referee whose trigger
       // never fires: S = 0 forever (WAITS can only time out, `js` is never
       // taken), and TSGET reads "no valid snapshot": value 0, F = 1, O = 0,
-      // epoch 0 (docs/isa-timing.md 0b, diff 17).
+      // epoch 0 (docs/isa-timing.md 0b, diff 17). Always poisoned (RESYNC
+      // needs S); nothing reads it, JUDGE does nothing here.
       assign S = 1'b0;
       assign valid = 1'b0;
       assign epoch = 2'd0;
       assign lost_now = 1'b0;
+      assign poison = 1'b1;
+      assign inv_v = 1'b0;
+      assign inv_e = 2'd0;
       assign sn_rts = 64'd0;
       assign sn_fts = 64'd0;
       assign {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} = 24'd0;
+      assign {sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f} = 20'd0;
+      assign {sn_rseen, sn_fseen, sn_r} = 24'd0;
+      assign {sn_rshb, sn_fshb, sn_open} = 12'd0;
+      assign sn_w = 1'b0;
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
+      assign f_snap_n = 2'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
-      wire _unused_et = &{1'b0, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
-                          et_missed, et_last_fall, trig_en, trig_e, trig_ch, rel_now};
+      wire _unused_et = &{1'b0, twin_r, twin_f, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
+                          et_missed, et_last_fall, et_level3, et_rise_seen, et_fall_seen, trig_mr, trig_mf, hit_mr, hit_mf, tq_mr, tq_mf,
+                          rel_now, rd_now, resync_now, desync_now};
     end
   endgenerate
 
@@ -661,7 +1089,7 @@ module engine #(
 `else
       st <= ST_HALTED;
 `endif
-      chk_idx <= 7'd0;
+      chk_idx <= 8'd0;
 `ifndef ENGINE_FORMAL_START_RUNNING
       crc_exp_e <= 16'd0;
 `endif
@@ -671,14 +1099,13 @@ module engine #(
       {X, Y, SR, DL, TO} <= 80'd0;
       RC <= 8'd0;
       {T, C, E, wd_stall} <= 4'd0;
-      {FX, OX, FY, OY} <= 4'd0;
+      {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2: no timestamp loaded yet (F = 1)
       EX <= 2'd0;
       EY <= 2'd0;
-      {trig_en, trig_e} <= 2'b00;
-      trig_ch <= 2'd0;
-      lost_since <= 1'b0;
+      trig_m <= 4'd0;
+      trig_k <= 2'd0;
       lost_r <= 8'd0;
-      {out_ovf, vf_ovf, in_underrun, pin_fault} <= 4'd0;
+      {out_ovf, vf_ovf, in_underrun, pin_fault, pc_fault} <= 5'd0;
       out_val <= {15{1'b1}};
       {fin_rp, fin_wp, fout_rp, fout_wp} <= 8'd0;
       fin_n <= 3'd0;
@@ -688,19 +1115,23 @@ module engine #(
       fv_n <= 4'd0;
       j_v <= 1'b0;
       {j_m, j_bhi} <= 32'd0;
-      j_blo <= 6'd0;
+      j_blo <= 15'd0;
       j_b <= 4'd0;
       j_push <= 2'd0;
-      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_invalid, j_ni} <= 7'd0;
+      {j_raw, j_fx, j_fy, j_tagbad, j_ord, j_inv_tags, j_ni, j_poison} <= 8'd0;
+      j_one <= 1'b0;
       st_seen <= 4'd0;
-      for (i = 0; i < 4; i = i + 1) begin
+      for (i = 0; i < 16; i = i + 1) begin
         st_pass[i] <= 16'd0;
         st_viol[i] <= 16'd0;
         st_indet[i] <= 16'd0;
+        st_pois[i] <= 16'd0;
+      end
+      for (i = 0; i < 4; i = i + 1) begin
         st_min[i] <= 16'd0;
         st_max[i] <= 16'd0;
       end
-      for (i = 0; i < 5; i = i + 1) shadow[i] <= 16'd0;
+      for (i = 0; i < 6; i = i + 1) shadow[i] <= 16'd0;
     end else begin
       // ---- host: expected CRC, run, halt ---------------------------------
       // the expected CRC is part of what the RUN check verifies: written only
@@ -708,11 +1139,11 @@ module engine #(
       if (h_crc_we && halted) crc_exp_e <= h_crc;
       if (h_run && halted) begin  // (the CRCs restart from 0xFFFF: crc_init below)
         st <= ST_CHECK;
-        chk_idx <= 7'd0;
+        chk_idx <= 8'd0;
       end
       start_r <= check_ok_ahead;
       if (checking) begin  // (the CRC updates: crc_g_step / crc_e_step below)
-        chk_idx <= chk_idx + 7'd1;
+        chk_idx <= chk_idx + 8'd1;
         if (check_last && !start_r) begin
           st <= ST_HALTED;
           crc_fail <= 1'b1;
@@ -758,7 +1189,7 @@ module engine #(
 `endif
             // neither: keep waiting (pc_d holds the pc)
           end
-          OP_LOOP: if (RC != 8'd0) RC <= RC - 8'd1;
+          OP_LOOP: if (RC != 8'd0 && !tgt_bad) RC <= RC - 8'd1;  // (a bad target: PC_FAULT below)
           OP_LDRC: RC <= f_imm;
           OP_LDSR: if (f_hi) SR[15:8] <= f_imm; else SR[7:0] <= f_imm;
           OP_CMP: C <= (sr_byte == f_imm);
@@ -773,63 +1204,85 @@ module engine #(
           OP_PUSH: if (!push_ok) out_ovf <= 1'b1;
           OP_TRIG:  // Player: no trigger, TRIG does nothing
           if (REFEREE != 0) begin
-            trig_en <= 1'b1;
-            trig_ch <= f_ch;
-            trig_e  <= f_e[0];
+            trig_m <= f_tm;  // ISA v1 E1: a channel mask and rise / fall / any
+            trig_k <= f_e;
           end
           OP_TSGET:  // (Player: ts_val = 0, ts_f = 1, ts_o = 0, epoch = 0; see g_no_snap)
-          if (f_r) begin
-            Y <= ts_val; FY <= ts_f; OY <= ts_o; EY <= epoch;
+          if (f_r) begin  // (ISA v1 T: `tnow` writes NOW: F = 0, O = 0, this epoch; both engines)
+            Y <= tnow_now ? now : ts_val; FY <= !tnow_now && ts_f; OY <= !tnow_now && ts_o; EY <= epoch;
           end else begin
-            X <= ts_val; FX <= ts_f; OX <= ts_o; EX <= epoch;
+            X <= tnow_now ? now : ts_val; FX <= !tnow_now && ts_f; OX <= !tnow_now && ts_o; EX <= epoch;
           end
-          default: ;  // NOP, JMP, BR (pc_d), REL (below), JUDGE (below), reserved opcodes
+          OP_TSTS: C <= tsts_c;  // (A: A_d above)
+          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), JUDGE (below), reserved opcodes
         endcase
       end
+      // ---- PC_FAULT: a taken jump to a missing word halts as HALT does ---------
+      if (pc_fault_now) begin
+        st <= ST_HALTED;
+        pc_fault <= 1'b1;
+        for (i = 0; i < 8; i = i + 1) if (od_mode[i]) out_val[i] <= 1'b1;
+      end
+      // ---- epoch reuse (review 9 F7, P-E1): a capture that takes epoch e
+      //      invalidates the X / Y tags of epoch e (a TSGET in the same cycle
+      //      loads the head's epoch, which is never e: it wins)
+      if (inv_v && EX == inv_e && !(tsget_now && !f_r)) FX <= 1'b1;
+      if (inv_v && EY == inv_e && !(tsget_now && f_r)) FY <= 1'b1;
 
       // ---- JUDGE cycle 1: latch its inputs ---------------------------------------
       j_v <= is_judge;
       if (is_judge) begin
-        j_m <= Y - X;
+        j_m <= jx_m;  // Y - X, or a one-sided span (ISA v1 M), or the NOW path's m (T)
         j_bhi <= b_hi;
-        j_blo <= b_lo[15:10];
+        j_blo <= {b_lo[15:12], b_lo[10:0]};
         j_b <= f_b;
         j_push <= f_push;
         j_raw <= f_raw;
-        j_fx <= FX;
-        j_fy <= FY;
+        j_fx <= jx_fx;
+        j_fy <= jx_fy;
         j_tagbad <= (EX != EY);
         j_ord <= OX | OY;
-        j_invalid <= FX | FY | OX | OY | (EX != EY);
+        j_inv_tags <= jx_fx | jx_fy | OX | OY | (EX != EY);  // (+ the poison, ISA v1 P, unless a flag JUDGE: j_invalid)
+        j_one <= jx_one;
         j_ni <= ni;
+        j_poison <= poison;
       end
 
-      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats, L clear (below) ------
+      // ---- JUDGE cycle 2: push (below), VERDICT_OVF, stats; a flag JUDGE writes C
+      //      (and A, above) after this cycle's instruction: its write wins
+      if (j_flag_wr) C <= v_pass;
       if (do_push && !vf_room) vf_ovf <= 1'b1;
       if (stats_upd) begin
-        if (v_pass) st_pass[j_b[1:0]] <= (&st_pass[j_b[1:0]]) ? st_pass[j_b[1:0]] : st_pass[j_b[1:0]] + 16'd1;
-        else if (v_viol) st_viol[j_b[1:0]] <= (&st_viol[j_b[1:0]]) ? st_viol[j_b[1:0]] : st_viol[j_b[1:0]] + 16'd1;
-        else st_indet[j_b[1:0]] <= (&st_indet[j_b[1:0]]) ? st_indet[j_b[1:0]] : st_indet[j_b[1:0]] + 16'd1;
-        if (!j_invalid) begin
-          if (!st_seen[j_b[1:0]] || $signed(m) < $signed(st_min[j_b[1:0]])) st_min[j_b[1:0]] <= m;
-          if (!st_seen[j_b[1:0]] || $signed(m) > $signed(st_max[j_b[1:0]])) st_max[j_b[1:0]] <= m;
-          st_seen[j_b[1:0]] <= 1'b1;
-        end
+        if (j_poison) st_pois[j_b] <= (&st_pois[j_b]) ? st_pois[j_b] : st_pois[j_b] + 16'd1;
+        else if (v_pass) st_pass[j_b] <= (&st_pass[j_b]) ? st_pass[j_b] : st_pass[j_b] + 16'd1;
+        else if (v_viol) st_viol[j_b] <= (&st_viol[j_b]) ? st_viol[j_b] : st_viol[j_b] + 16'd1;
+        else st_indet[j_b] <= (&st_indet[j_b]) ? st_indet[j_b] : st_indet[j_b] + 16'd1;
+      end
+      if (stats_mm && STATS_MINMAX != 0 && !j_invalid && !j_one) begin  // (ISA v1 M: a one-sided m is no measurement)
+        if (!st_seen[j_b[1:0]] || $signed(m) < $signed(st_min[j_b[1:0]])) st_min[j_b[1:0]] <= m;
+        if (!st_seen[j_b[1:0]] || $signed(m) > $signed(st_max[j_b[1:0]])) st_max[j_b[1:0]] <= m;
+        st_seen[j_b[1:0]] <= 1'b1;
       end
       if (h_stats_latch) begin
         shadow[0] <= st_pass[h_stats_slot];
         shadow[1] <= st_viol[h_stats_slot];
         shadow[2] <= st_indet[h_stats_slot];
-        shadow[3] <= st_min[h_stats_slot];
-        shadow[4] <= st_max[h_stats_slot];
+        shadow[5] <= st_pois[h_stats_slot];
+        if (STATS_MINMAX != 0) begin  // (bounds 4..15: min / max read 0)
+          shadow[3] <= (h_stats_slot[3:2] == 2'b00) ? st_min[h_stats_slot[1:0]] : 16'd0;
+          shadow[4] <= (h_stats_slot[3:2] == 2'b00) ? st_max[h_stats_slot[1:0]] : 16'd0;
+        end
       end
       if (h_stats_clear) begin
         st_pass[h_stats_slot] <= 16'd0;
         st_viol[h_stats_slot] <= 16'd0;
         st_indet[h_stats_slot] <= 16'd0;
-        st_min[h_stats_slot] <= 16'd0;
-        st_max[h_stats_slot] <= 16'd0;
-        st_seen[h_stats_slot] <= 1'b0;
+        st_pois[h_stats_slot] <= 16'd0;
+        if (h_stats_slot[3:2] == 2'b00) begin
+          st_min[h_stats_slot[1:0]] <= 16'd0;
+          st_max[h_stats_slot[1:0]] <= 16'd0;
+          st_seen[h_stats_slot[1:0]] <= 1'b0;
+        end
       end
 
       // ---- FIFOs ---------------------------------------------------------------
@@ -857,14 +1310,11 @@ module engine #(
 
       // ---- lost triggers (the snapshot itself is in src/snapshot.v) ---------------
       if (lost_now) lost_r <= (&lost_r) ? lost_r : lost_r + 8'd1;
-      // a JUDGE reports lost_since in its header's L bit and clears it in its
-      // cycle 2; a trigger lost in that same cycle sets it again (set wins)
-      if (lost_now) lost_since <= 1'b1;
-      else if (j_v) lost_since <= 1'b0;
 
       // ---- host clears win over same-cycle sets ----------------------------------
       if (h_status_clear) {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} <= 5'd0;
       if (h_lost_clear) lost_r <= 8'd0;
+      if (h_fault_clear) pc_fault <= 1'b0;
 
       // ---- host halt ------------------------------------------------------------
       if (h_halt && running) begin
@@ -881,20 +1331,29 @@ module engine #(
         DL <= now + 16'd1;
         TO <= now + 16'd1;
         {T, C, E, wd_stall} <= 4'd0;
-        {FX, OX, FY, OY} <= 4'd0;
+        {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2
         EX <= 2'd0;
         EY <= 2'd0;
-        {trig_en, trig_e} <= 2'b00;
-        trig_ch <= 2'd0;
-        lost_since <= 1'b0;
-        {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} <= 5'd0;
-        // the snapshot, epoch, valid and S are cleared inside u_snap (clear = start)
+        trig_m <= 4'd0;
+        trig_k <= 2'd0;
+        {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} <= 6'd0;
+        // the queue, epoch, valid, S and the poison are reset inside u_snap (clear = start)
       end
     end
   end
 
+`ifdef FORMAL
+  // ISA v1 T2 ghosts: an edge of the tag's channel was reported since the tag was loaded
+  // (in the load cycle itself included: TSGET's OPEN already excludes it)
+  reg f_xo, f_yo;
+  always @(posedge clk) begin
+    f_xo <= (!rst_n || start) || (tg_x ? ev_ch[f_ch] : (f_xo || ev_ch[TCX]));
+    f_yo <= (!rst_n || start) || (tg_y ? ev_ch[f_ch] : (f_yo || ev_ch[TCY]));
+  end
+`endif
   // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[9:0], f_e[1], pc_copies, ra_copies, f_a8[7:6]};
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
+                   rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
   // ===========================================================================
@@ -909,25 +1368,25 @@ module engine #(
 
   // The state a successful RUN leaves, in the cycle of the first issue
   // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SR, RC, flags,
-  // tags, trigger, sticky bits 0; DL = TO = NOW; no snapshot, epoch 0, no
-  // capture pending; both CRCs matched; every claimed pin owned in a driving
+  // trigger, sticky bits 0; tags F = 1 (review 9 F2); DL = TO = NOW; no
+  // snapshot, epoch 0, no capture pending, an empty queue, poisoned; both CRCs matched; every claimed pin owned in a driving
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
   wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
-      DL == now && TO == now && {T, C, E, wd_stall} == 4'd0 && {FX, OX, FY, OY} == 4'd0 &&
-      EX == 2'd0 && EY == 2'd0 && {trig_en, trig_e} == 2'b00 && trig_ch == 2'd0 && !lost_since &&
-      {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail} == 5'd0 &&
-      !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 &&
+      DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
+      EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && {tq_m, tq_k, tq_ch, tq_lv} == 9'd0 &&
+      {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
+      !S && !valid && epoch == 2'd0 && f_snap_stage == 2'd0 && f_snap_n == 2'd0 && poison &&
       sn_rts == 64'd0 && sn_fts == 64'd0 &&
       {sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f} == 24'd0 &&
       crc_got_g == g_crc_exp && crc_got_e == crc_exp_e && claims_ok &&
       !j_v && !start_r;  // no JUDGE in flight, no second start
 
   wire f_wait = (op == OP_WAITD) || (op == OP_WAITP) || (op == OP_WAITS);
-  wire f_halting_now = (issue && op == OP_HALT) || (h_halt && running);
+  wire f_halting_now = (issue && op == OP_HALT) || pc_fault_now || (h_halt && running);
   // the pc a non-waiting instruction hands over to
-  // (the jump target is the 6-bit field; straight-line code goes to pc + 1,
-  // and from the last word to 0: the Player runs 63 -> 64 -> ... -> 95 -> 0)
+  // (the jump target is the 7-bit field; straight-line code goes to pc + 1,
+  // and from the last word to 0; a taken jump at or above P faults, below)
   wire [PC_W-1:0] f_seq = (pc == PROG_WORDS - 1) ? {PC_W{1'b0}} : pc + 1'b1;
   wire [PC_W-1:0] f_next = (op == OP_JMP) ? tgt :
                            (op == OP_BR && (br_flag ^ f_c[0])) ? tgt :
@@ -937,9 +1396,11 @@ module engine #(
   assign f_halting = f_halting_now;
 
   localparam integer F_CPIN = (REFEREE != 0) ? 0 : 4;  // a pin this engine owns in the fast start
-  (* anyconst *) reg [6:0] f_widx;  // any image word
+  (* anyconst *) reg [7:0] f_widx;  // any image word
+  (* anyconst *) reg [2:0] f_cidx;  // any configuration word (0..5)
+  wire [7:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
   (* anyconst *) reg [3:0] f_pin;  // any output pin
-  (* anyconst *) reg [1:0] f_slot;  // any stats slot
+  (* anyconst *) reg [3:0] f_slot;  // any stats slot (16 since slice 10)
 
   // the push a JUDGE asked for, from its issue-cycle fields (2 cycles ago) and
   // its verdict (cycle 2, last cycle); used at the cycle after its cycle 2
@@ -964,11 +1425,22 @@ module engine #(
         f_crc_e <= 16'hFFFF;
       end
       if (checking) begin
-        if (chk_idx < 7'd8) f_crc_g <= crc16_word(f_crc_g, gw_data);
+        if (chk_idx < 8'd8) f_crc_g <= crc16_word(f_crc_g, gw_data);
         else f_crc_e <= crc16_word(f_crc_e, img_word);
       end
       if (start) f_crc_e <= crc16_word(f_crc_e, img_word);
     end
+  end
+
+  // P-E1 (review 9 F7): ghost capture index since the RUN (8 bits), the head's,
+  // and the index of the snapshot each tag was read from
+  reg  [7:0] f_cnt, f_ix, f_iy;
+  wire [7:0] f_hidx = f_cnt - {7'd0, f_snap_n == 2'd2};
+  always @(posedge clk) begin
+    if (!rst_n || start) f_cnt <= 8'd0;
+    else if (inv_v) f_cnt <= f_cnt + 8'd1;
+    if (tsget_now && !f_r) f_ix <= f_hidx;
+    if (tsget_now && f_r) f_iy <= f_hidx;
   end
 
   wire       f_want = (f_push_2 == PUSH_ALL) || ((f_push_2 == PUSH_NONPASS) && !f_pass_1);
@@ -978,12 +1450,22 @@ module engine #(
     if (f_ok) begin
       // -- 1. every non-waiting instruction issues in 1 cycle: the next one
       //       issues in the very next cycle, at the right pc
-      if ($past(issue) && !$past(f_wait) && $past(op) != OP_HALT && !$past(h_halt)) begin
+      if ($past(issue) && !$past(f_wait) && $past(op) != OP_HALT && !$past(h_halt) && !$past(pc_fault_now)) begin
         assert (issue);
         assert (pc == $past(f_next));
       end
       // the program only runs while running
       if (issue) assert (running);
+      // -- 1b. post-tag diff 3: a taken JMP / BR / LOOP whose target is at or
+      //        above P halts with the pc on the jump and sets PC_FAULT; nothing
+      //        else sets it; the host's 'Q' e 2 or a RUN clears it
+      if ($past(issue) && ($past(op) == OP_JMP || ($past(op) == OP_BR && $past(br_flag ^ f_c[0])) ||
+                           ($past(op) == OP_LOOP && $past(RC) != 8'd0)) && $past(f_a8) >= PW) begin
+        assert (!running && pc == $past(pc) && RC == $past(RC));
+        if (!$past(h_fault_clear)) assert (pc_fault);
+      end
+      if (pc_fault && !$past(pc_fault)) assert ($past(pc_fault_now));
+      if (!pc_fault && $past(pc_fault)) assert ($past(h_fault_clear) || $past(start));
 
       // -- 2. WAITD issued at t: DL <- DL + n and the next instruction issues
       //       at max(t + 1, DL): at t + 1 if DL is already due, else exactly
@@ -1018,9 +1500,11 @@ module engine #(
       // -- 6. image writes only while halted
       if (f_widx < PROG_WORDS && prog[f_widx[PC_W-1:0]] != $past(prog[f_widx[PC_W-1:0]]))
         assert ($past(h_we && halted && h_addr == f_widx));
-      if (REFEREE != 0 && f_widx >= 7'd64 && f_widx < 7'd96 && bnd[f_widx[4:0]] != $past(bnd[f_widx[4:0]]))
+      if (REFEREE != 0 && f_widx >= PW && f_widx < BND_END && bnd[f_boff[4:0]] != $past(bnd[f_boff[4:0]]))
         assert ($past(h_we && halted && h_addr == f_widx));
       if (claims != $past(claims)) assert ($past(h_we && halted && h_addr == CLAIMS_ADDR));
+      if (REFEREE != 0 && f_cidx < 3'd6 && cfg[f_cidx] != $past(cfg[f_cidx]))
+        assert ($past(h_we && halted && h_addr == CFG_ADDR + {5'd0, f_cidx}));
       if (crc_exp_e != $past(crc_exp_e)) assert ($past(h_crc_we && halted));
       // -- 6b. from RUN until the engine runs or the check fails (and while it
       //        runs), the image and the expected CRC are constant: the image
@@ -1028,6 +1512,7 @@ module engine #(
       if (!$past(halted)) begin
         if (f_widx < PROG_WORDS) assert (prog[f_widx[PC_W-1:0]] == $past(prog[f_widx[PC_W-1:0]]));
         if (REFEREE != 0) assert (bnd[f_widx[4:0]] == $past(bnd[f_widx[4:0]]));
+        if (REFEREE != 0 && f_cidx < 3'd6) assert (cfg[f_cidx] == $past(cfg[f_cidx]));
         assert (claims == $past(claims));
         assert (crc_exp_e == $past(crc_exp_e));
       end
@@ -1050,14 +1535,16 @@ module engine #(
 
       // -- 12. the pc copies that address the program read port (one per
       //        16-word bank) always equal pc (they exist only to split its
-      //        fanout), and the pc stays inside the program (the Player's 7-bit
-      //        pc never reaches 96..127, where no bank exists)
-      assert (pc_copies == {NBANK{pc}});
+      //        fanout), and the pc stays inside the program (a 7-bit pc of a
+      //        112- or 96-word engine never reaches the words that do not exist)
+      assert (pc_copies == {(2 * NBANK) {pc[3:0]}});
+      assert (pc_sel == pc[PC_W-1:4]);
+      assert (instr_n == instr);
       assert (pc < PROG_WORDS);
       // -- 12b. the readback address copies always equal ra, and during the RUN
       //         check ra is exactly the word the check means to read
       assert (ra_copies == {NBANK{ra[3:0]}});
-      if (checking) assert (ra == chk_idx - 7'd8);
+      if (checking) assert (ra == chk_idx - 8'd8);
       // -- 14. the CRC registers, written since 18 Nov as one next-state
       //        expression each (the gate-level X-pessimism fix above), are cycle
       //        for cycle the registers as they were written before: f_crc_g /
@@ -1069,10 +1556,164 @@ module engine #(
       //       issue cycle; nothing else starts a cycle 2
       assert (j_v == $past(is_judge));
       if ($past(is_judge)) begin
-        assert (j_m == $past(Y - X));
-        assert (j_invalid == $past(FX | FY | OX | OY | (EX != EY)));
+        // (ISA v1 M: unless the M rule makes m one-sided and sets FX / FY by
+        // the SEEN rule; that rule needs both tags from a valid snapshot)
+        if (!$past(jm_side || jm_pre64 || jn_any)) assert (j_m == $past(Y - X) && !j_one);
+        // (ISA v1 F: FX / FY include the taint, FXt / FYt; checked above from the spec's form)
+        if (!$past(VX && VY) && !$past(jn_any)) assert (j_fx == $past(FXt) && j_fy == $past(FYt));
+        // (ISA v1 T: a NOW tag takes the NOW path instead: jx_* = jn_* or jm_*)
+        assert (j_fx == $past(jx_fx) && j_fy == $past(jx_fy));
+        assert (j_inv_tags == $past(jx_fx | jx_fy | OX | OY | (EX != EY)));
+        assert (j_invalid == $past(jx_fx | jx_fy | OX | OY | (EX != EY) | (poison && f_push != PUSH_FLAG)));
+        assert (j_poison == $past(poison) && vhdr[10] == j_poison);
         assert (j_b == $past(f_b) && j_raw == $past(f_raw) && j_push == $past(f_push));
-        assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:10])});
+        assert ({j_bhi, j_blo} == {$past(b_hi), $past(b_lo[15:12]), $past(b_lo[10:0])});
+      end
+      // -- J. a flag JUDGE (push mode 3) writes C <- PASS and A <- CAN'T TELL at
+      //       the end of its cycle 2 (the cycle after issue), whatever issued in
+      //       that cycle (its write wins), and pushes nothing and counts nothing;
+      //       A changes only so (or by a RUN starting)
+      if ($past(j_v && j_flag) && !$past(start)) assert (C == $past(v_pass) && A == $past(!v_pass && !v_viol));
+      if (A != $past(A)) assert ($past(j_v && j_flag) || $past(tsts_now) || $past(start));
+      // -- E2. TSTS writes C and A from the head (unless a flag JUDGE's cycle 2
+      //        writes them in the same cycle: the JUDGE wins); it is a read of
+      //        the head for RESYNC's mark
+      if ($past(tsts_now) && !$past(j_v && j_flag) && !$past(start)) assert (C == $past(tsts_c) && A == $past(tsts_a));
+      if (tsts_now && !valid) assert (!tsts_c && tsts_a);
+      // -- K. TRIGQ arms its term, TRIG clears it, and it triggers only while
+      //       the qualifying channel is at its level
+      if ($past(tq_set) && !$past(start)) assert ({tq_m, tq_k, tq_ch, tq_lv} == $past({f_tm, f_e, f_ch, f_lv}));
+      if ($past(tq_clr) && !$past(tq_set)) assert (tq_m == 4'd0);
+      assert ((hit_mr & ~trig_mr) == (tq_ok ? (tq_mr & ~trig_mr) : 4'd0));
+      if (j_v && j_flag) assert (!do_push && !stats_upd);
+
+      // -- P-E1. a capture that takes epoch e invalidates the tags of epoch e,
+      //       so a usable tag (F = 0) is from one of the last 4 captures and its
+      //       epoch is that capture's: two usable tags with equal epochs were
+      //       read from the SAME capture (what EX == EY is trusted for)
+      if (REFEREE != 0) begin
+        assert (epoch == f_hidx[1:0]);
+        if (inv_v) assert (inv_e == f_cnt[1:0] + 2'd1);
+        if (!FX) assert (EX == f_ix[1:0] && f_cnt - f_ix < 8'd4);
+        if (!FY) assert (EY == f_iy[1:0] && f_cnt - f_iy < 8'd4);
+        if (!FX && !FY && EX == EY) assert (f_ix == f_iy);
+        // ISA v1 M: OLD-OK and YOUNG are invalidated with F, so an M tag also
+        // names one capture (the M rule's "same snapshot", 2.M (O1))
+        if (KX || GX) assert (EX == f_ix[1:0] && f_cnt - f_ix < 8'd4);
+        if (KY || GY) assert (EY == f_iy[1:0] && f_cnt - f_iy < 8'd4);
+        if ((!FX || KX) && (!FY || KY) && EX == EY) assert (f_ix == f_iy);
+      end
+
+      // -- ISA v1 M3: the M tags TSGET loads, written from the spec: OLD-OK =
+      //    stale, not missed, a valid snapshot; YOUNG = F = 0 and
+      //    (r + 1 - value) mod 2^16 < Q / 2 = 8,192, r = the snapshot's trigger
+      //    report cycle; SEEN as the snapshot holds it; VALID = a valid snapshot.
+      //    A capture of the tag's epoch clears OLD-OK and YOUNG (with F).
+      if ($past(tg_x && !tnow_now) && !$past(start))  // (`tnow`: T1 below)
+        assert (KX == $past(ts_stale && !sn_missed[f_ch] && valid) && NX == $past(ts_n) && VX == $past(valid) &&
+                GX == $past(!ts_f && ((sn_r + 16'd1 - ts_val) < 16'd8192)));
+      if ($past(tg_y && !tnow_now) && !$past(start))
+        assert (KY == $past(ts_stale && !sn_missed[f_ch] && valid) && NY == $past(ts_n) && VY == $past(valid) &&
+                GY == $past(!ts_f && ((sn_r + 16'd1 - ts_val) < 16'd8192)));
+      if ($past(inv_x && !tg_x)) assert (FX && !KX && !GX);
+      if ($past(inv_y && !tg_y)) assert (FY && !KY && !GY);
+      if (!VX) assert (!KX && !GX && (FX || REFEREE == 0));  // (the Player: `tnow` writes F = 0, VALID is tied 0)
+      if (!VY) assert (!KY && !GY && (FY || REFEREE == 0));
+      if (GX) assert (!FX);
+      if (GY) assert (!FY);
+      if (KX) assert (FX && VX);  // (OLD-OK is stale: F = 1)
+      if (KY) assert (FY && VY);
+      if (REFEREE == 0) assert ({KX, GX, NX, VX, KY, GY, NY, VY} == 8'd0);
+
+      // -- ISA v1 M5 (one cycle): a REPORTING JUDGE whose X or Y is not SEEN
+      //    (both tags from a valid snapshot) is INDETERMINATE with FX / FY
+      if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NX && !NWX && !NWY)) assert (j_fx && j_invalid && !v_pass && !v_viol);
+      if ($past(is_judge && f_push != PUSH_FLAG && VX && VY && !NY && !NWX && !NWY)) assert (j_fy && j_invalid && !v_pass && !v_viol);
+      // -- ISA v1 M (O1 / I): one end old (OLD-OK, SEEN), the other young
+      //    (YOUNG, SEEN), one capture, neither ORD, NEITHER TAINTED (F, slice
+      //    7): m = +-8,192, one-sided, FX = FY = 0 (a reporting JUDGE and a
+      //    flag JUDGE alike)
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KX && NX && GY && NY && !tnt_x && !tnt_y && !NWX && !NWY))
+        assert (j_one && j_m == 16'd8192 && !j_fx && !j_fy && !j_inv_tags);
+      if ($past(is_judge && VX && VY && !OX && !OY && EX == EY && KY && NY && GX && NX && !tnt_x && !tnt_y && !NWX && !NWY))
+        assert (j_one && j_m == 16'hE000 && !j_fx && !j_fy && !j_inv_tags);
+      //    ... and the converse (review 11, V1): a one-sided answer off the NOW path is
+      //    only ever one of those (or, for a flag JUDGE, the pre-RUN +-64 of M6 below),
+      //    stated from the tags, not from the jm_* wires: one capture, neither ORD,
+      //    both VALID; X old (OLD-OK; SEEN and untainted, or a flag JUDGE's pre-RUN
+      //    end) and Y young (YOUNG, SEEN, untainted), or the mirror; or a flag JUDGE
+      //    with exactly one end not SEEN, both fresh and untainted, |Y - X| >= 64.
+      if ($past(is_judge && !NWX && !NWY) && j_one) begin
+        assert ($past(VX && VY && !OX && !OY && EX == EY));
+        assert (($past(KX && (NX ? !tnt_x : f_push == PUSH_FLAG) && GY && NY && !tnt_y) &&
+                 j_m == ($past(NX) ? 16'd8192 : 16'd64)) ||
+                ($past(KY && (NY ? !tnt_y : f_push == PUSH_FLAG) && GX && NX && !tnt_x) &&
+                 j_m == ($past(NY) ? 16'hE000 : 16'hFFC0)) ||
+                ($past(f_push == PUSH_FLAG && (NX ^ NY) && !FX && !FY && !tnt_x && !tnt_y) &&
+                 ($signed($past(Y - X)) >= 16'sd64 || $signed($past(Y - X)) <= -16'sd64) &&
+                 j_m == (($signed($past(Y - X)) < 0) ? 16'hFFC0 : 16'd64)));
+      end
+      // -- ISA v1 F (slice 7, ISA-V1-DIFF 2.F): a tainted X or Y (its short bit,
+      //    or its level still open and not longer than SHORT) is flagged and
+      //    the JUDGE gives no PASS or VIOLATION: a reporting JUDGE always, a
+      //    flag JUDGE when that end is SEEN (a pre-RUN end may still order
+      //    as "at least 64 cycles": 2.M (O2) does not use the taint). The
+      //    taint itself, from the spec's hardware form: TS, or TO and
+      //    AGE[TC] <= SHORT[TC].
+      assert (tnt_x == (TSX || (TOX && AGE[6*TCX+:6] <= short_cfg[6*TCX+:6] && REFEREE != 0)));
+      assert (tnt_y == (TSY || (TOY && AGE[6*TCY+:6] <= short_cfg[6*TCY+:6] && REFEREE != 0)));
+      if ($past(is_judge && tnt_x && (f_push != PUSH_FLAG || NX))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
+      if ($past(is_judge && tnt_y && (f_push != PUSH_FLAG || NY) && !jn_any)) assert (j_fy && j_inv_tags && !v_pass && !v_viol);
+      //    AGE: 1 after an edge of the channel, else one more, saturating at 63
+      //    (0 only from reset); a short bit is set only by an edge of its
+      //    channel (the level before, or the level after the other kind's)
+      if ($past(rst_n) && rst_n && REFEREE != 0) begin
+        assert (AGE[5:0] == ($past(ev_ch[0]) ? 6'd1 : (&$past(AGE[5:0]) ? 6'd63 : $past(AGE[5:0]) + 6'd1)));
+        assert ((SHBR & ~$past(SHBR) & ~$past(ev_ch)) == 4'd0 && (SHBF & ~$past(SHBF) & ~$past(ev_ch)) == 4'd0);
+      end
+      if (REFEREE == 0) assert ({TSX, TOX, TSY, TOY, SHBR, SHBF} == 10'd0);
+      // -- ISA v1 T (slice 9, ISA-V1-DIFF 2.T). T1: `tnow r` in cycle k writes r = NOW(k),
+      //    F = 0, O = 0 (both engines), and in the Referee the tags: NOW, VALID, YOUNG, SEEN,
+      //    not OLD-OK, no taint.
+      if ($past(tnow_now && !start && !f_r)) begin
+        assert (X == $past(now) && !FX && !OX);
+        if (REFEREE != 0) assert (NWX && VX && GX && NX && !KX && !TSX && !TOX);
+      end
+      if ($past(tnow_now && !start && f_r)) begin
+        assert (Y == $past(now) && !FY && !OY);
+        if (REFEREE != 0) assert (NWY && VY && GY && NY && !KY && !TSY && !TOY);
+      end
+      //    The NOW path: an answer is one-sided with m > 0 (never m <= 0), FX = FY = 0;
+      //    otherwise it is flagged; X = NOW, X's level ended (not OPEN), or Y's NOW tag
+      //    invalid (N1) never answers; never a max PASS or a min VIOLATION.
+      if ($past(is_judge && jn_any)) begin
+        assert (j_fx ? (!j_one && !j_fy) : (j_one && !j_fy && !j_m[15] && j_m != 16'd0));
+        assert (!(v_pass && j_blo[10]) && !(v_viol && !j_blo[10]));
+      end
+      if ($past(is_judge && (NWX || (NWY && (!TOX || FY))))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
+      //    The converse, every condition of an answer (review 11, V2), from the tags:
+      //    Y = NOW (valid: FY = 0) and X an edge from a valid snapshot, not missed
+      //    (fresh, or OLD-OK), not ORD, of Y's epoch, SEEN, untainted, still OPEN.
+      if ($past(is_judge && (NWX || NWY)) && !j_fx)
+        assert ($past(!NWX && NWY && !FY && VX && (!FX || KX) && !OX && EX == EY && NX && !tnt_x && TOX));
+      //    T2 (one direction, what soundness needs): OPEN of a tag implies no edge of its
+      //    channel was reported since TSGET loaded it (f_xo / f_yo: ghosts)
+      if (TOX) assert (!f_xo);
+      if (TOY) assert (!f_yo);
+      if (REFEREE == 0) assert ({NWX, NWY} == 2'd0);
+      // -- ISA v1 G (slice 10): what the pulse needs comes only from a reporting JUDGE's cycle 2
+      assert (g_np == ((REFEREE != 0) && j_v && !j_flag && !v_pass) && g_viol == ((REFEREE != 0) && j_v && !j_flag && v_viol));
+      //    a tag not from a valid snapshot carries no taint (the model's tag without an edge)
+      if (!VX) assert (!TSX && !TOX);
+      if (!VY) assert (!TSY && !TOY);
+      // -- ISA v1 M6 (O2): a flag JUDGE, both ends not SEEN: CAN'T TELL (A);
+      //    one end not SEEN, both F = 0, neither ORD, one capture: exact if
+      //    |m| < 64, else +-64 one-sided
+      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && !NX && !NY)) assert (j_invalid && !v_pass && !v_viol);
+      if ($past(is_judge && f_push == PUSH_FLAG && VX && VY && (NX ^ NY) && !FX && !FY && !tnt_x && !tnt_y && !OX && !OY && EX == EY && !NWX && !NWY)) begin
+        assert (!j_inv_tags);
+        if ($signed($past(Y - X)) > -16'sd64 && $signed($past(Y - X)) < 16'sd64) assert (!j_one && j_m == $past(Y - X));
+        else assert (j_one && j_m == ($past(jm_d[15]) ? 16'hFFC0 : 16'd64));
       end
 
       // -- 11. JUDGE's cycle 2 does all of its effects together, consistently,
@@ -1093,21 +1734,24 @@ module engine #(
         if (f_want && $past(fv_n) + f_need > 4'd8 && !$past(h_status_clear)) assert (vf_ovf);
       end else assert (fv_n == $past(fv_n) - {3'd0, $past(host_v)});
       if (vf_ovf && !$past(vf_ovf)) assert ($past(j_v) && f_want && $past(fv_n) + f_need > 4'd8);
-      //   lost_since is cleared by a cycle 2 (unless a trigger is lost in it)
-      //   and set only by a lost trigger
-      if ($past(j_v) && !$past(lost_now)) assert (!lost_since);
-      if (lost_since && !$past(lost_since)) assert ($past(lost_now));
       //   a stats slot's counts change only in a cycle 2 for that slot, by
       //   the verdict that cycle computes, or by a host clear of the slot
+      //   (slice 10: any of the 16 bounds; a poisoned verdict counts as poisoned only)
       if (!$past(h_stats_clear && h_stats_slot == f_slot)) begin
-        if (st_pass[f_slot] != $past(st_pass[f_slot])) assert ($past(stats_upd && j_b[1:0] == f_slot && v_pass));
-        if (st_viol[f_slot] != $past(st_viol[f_slot])) assert ($past(stats_upd && j_b[1:0] == f_slot && v_viol));
+        if (st_pass[f_slot] != $past(st_pass[f_slot])) assert ($past(stats_upd && j_b == f_slot && !j_poison && v_pass));
+        if (st_viol[f_slot] != $past(st_viol[f_slot])) assert ($past(stats_upd && j_b == f_slot && !j_poison && v_viol));
         if (st_indet[f_slot] != $past(st_indet[f_slot]))
-          assert ($past(stats_upd && j_b[1:0] == f_slot && !v_pass && !v_viol));
+          assert ($past(stats_upd && j_b == f_slot && !j_poison && !v_pass && !v_viol));
+        if (st_pois[f_slot] != $past(st_pois[f_slot])) assert ($past(stats_upd && j_b == f_slot && j_poison));
+        //   and every reporting JUDGE of the slot counts once (unless saturated)
+        if ($past(stats_upd && j_b == f_slot && j_poison && !(&st_pois[f_slot]))) assert (st_pois[f_slot] == $past(st_pois[f_slot]) + 16'd1);
+        //   min / max (bounds 0..3 only) change only by a JUDGE of that same bound
+        if (f_slot[3:2] == 2'b00 && (st_min[f_slot[1:0]] != $past(st_min[f_slot[1:0]]) || st_max[f_slot[1:0]] != $past(st_max[f_slot[1:0]])))
+          assert ($past(stats_mm && j_b == f_slot));
       end
 
-      // -- 9. LOST counts exactly the triggers that arrive while a snapshot is
-      //       held or pending, saturating; only the host clears it
+      // -- 9. LOST counts exactly the captures that find the queue full
+      //       (src/snapshot.v), saturating; only the host clears it
       if ($past(h_lost_clear)) assert (lost_r == 8'd0);
       else if ($past(lost_now) && $past(lost_r) != 8'hff) assert (lost_r == $past(lost_r) + 8'd1);
       else assert (lost_r == $past(lost_r));
@@ -1122,7 +1766,9 @@ module engine #(
         assert (status[5] == 1'b0 && status[1] == 1'b0);
         if ($past(issue) && $past(op) == OP_WAITS && $past(timed_out)) assert (T && pc == $past(pc_inc));
         if ($past(issue) && $past(op) == OP_WAITS && !$past(timed_out)) assert (pc == $past(pc));
-        if ($past(issue) && $past(op) == OP_TSGET && !$past(start)) assert ($past(f_r) ? Y == 16'd0 : X == 16'd0);
+        if ($past(issue) && $past(op) == OP_TSGET && $past(f_e) != E_ANY && !$past(start)) assert ($past(f_r) ? Y == 16'd0 : X == 16'd0);  // (`tnow`: NOW, T1)
+        if ($past(tsts_now) && !$past(start)) assert (!C && A);  // TSTS: no valid snapshot
+        assert (tq_m == 4'd0);
         assert (!et_clear_missed);
       end
     end
@@ -1152,9 +1798,18 @@ module engine #(
       cover ($past(running && wd_stall && !issue) && issue);  // a WAITD that really waited
       cover ($past(issue) && $past(op) == OP_WAITP && $past(in_bit) == $past(f_v) && $past(timed_out));  // a tie
       if (REFEREE != 0) cover (lost == 8'd2);
-      // the Player runs past word 63 by falling through, and wraps after 95
-      if (REFEREE == 0) cover (issue && pc == 7'd64);
-      if (REFEREE == 0) cover ($past(issue) && $past(pc) == 7'd95 && pc == 7'd0);
+      cover (pc_fault);  // a taken jump to a missing word
+      if (REFEREE != 0) cover (j_v && !j_invalid);  // a JUDGE neither poisoned nor flagged
+      // (an M answer from an old SEEN end needs 16,384 quiet cycles: formal/m_formal.sv `m4c` and the
+      // lockstep reach it, a 40-cycle cover cannot)
+      if (REFEREE != 0) cover (j_v && j_one && j_flag && j_m == 16'd64);  // M6: a pre-RUN end, at least 64 before
+      if (REFEREE != 0) cover ($past(j_v && j_flag && !v_pass && !v_viol) && A);  // flag JUDGE: CAN'T TELL
+      if (REFEREE != 0) cover ($past(j_v && j_flag && v_pass && j_poison) && C);  // flag JUDGE: PASS while poisoned
+      // both engines run past word 63 by falling through; the Player wraps after its
+      // last word (the 112-word Referee's wrap needs about 50 steps, past the cover
+      // depth of 40: the engine lockstep covers it)
+      cover (issue && pc == 7'd64);
+      if (REFEREE == 0) cover ($past(issue) && $past(pc) == PROG_WORDS - 1 && pc == 7'd0);
       if (REFEREE != 0) cover ($past(judge_push) && judge_push);  // JUDGEs back to back, both pushed
       if (REFEREE != 0) cover ($past(judge_push) && do_push && !vf_room);  // ... the second one finds the FIFO full
       // halt releases a held-low pin (the formal fast start gives the Referee

@@ -7,7 +7,9 @@ an engine can wait on. It is the hardware the referee's verdicts rest on: a setu
 one subtraction (clock-rise timestamp minus data's last-edge timestamp), and no edge is lost
 while firmware is busy.
 
-It is a standalone module, not wired into `tt_um_shreyansh_referee` yet.
+It is the chip's timestamp unit: `src/engine_sys.v` instantiates it on the four judge channels
+(16-bit timestamps), and the Referee's snapshot (`src/snapshot.v`) captures its state. The
+contract below is for the module on its own, as its tests and proof check it.
 
 ## Contract
 
@@ -46,8 +48,10 @@ of edges, phases and metastable outcomes, including across counter wrap:
   an edge beating a clear, and a measurement across counter wrap are all reachable.
 - `mutant`: falling edges stamped one cycle late. The proof must fail, and it does.
 
-This is the first step of the verdict-soundness proof: PASS and VIOLATION verdicts will be
-proved sound on top of these timestamp bounds.
+This is the first step of the verdict-soundness proof: on top of these timestamp bounds,
+`formal/verdict.sby` proves PASS and VIOLATION sound for two kinds of interval (rise-to-rise through
+the snapshot, a high pulse), with a precondition of 4 cycles plus the capture window per level
+(`docs/verdict.md`).
 
 **Simulation** (`test/edge_ts`, cocotb). 800 edges on two pins at random picosecond times
 (never aligned to the clock) are each checked against their true time. Nothing goes

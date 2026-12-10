@@ -13,7 +13,7 @@
 
   "//": "PL_TARGET_DENSITY_PCT - You can increase this if Global Placement fails with error GPL-0302.",
   "//": "Users have reported that values up to 80 worked well for them.",
-  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_TARGET_DENSITY_PCT": 70,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 20ns == 50MHz.",
@@ -30,6 +30,18 @@
   "RUN_POST_GRT_DESIGN_REPAIR": 1,
   "PL_TIMING_DRIVEN": 1,
   "SYNTH_STRATEGY": "DELAY 4",
+
+  "//": "Referee: setup slack (ns) the timing repair aims for, after placement and after global routing.",
+  "//": "The defaults (0.05 and 0.025) stop at just met; our rule is at least +1 ns at the slow corner.",
+  "//": "Raised 8 Dec (1.5 / 1.2 -> 2.0 / 1.6): the repair stops once the target is passed, and run 48150471774",
+  "//": "ended at +1.41 ns with size-1 cells driving 0.12-0.25 pF on the fetch -> branch -> next pc loop.",
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 2.0,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 1.6,
+
+  "//": "Referee: never use the chip's output pad cells as logic. The PDK's pad library does not mark them",
+  "//": "dont_use and LibreLane offers it to synthesis, which used one as a buffer inside the core; global",
+  "//": "placement then stopped with RSZ-2001 (run 47121094212, LibreLane 3.1.0.dev8).",
+  "EXTRA_EXCLUDED_CELLS": ["sg13cmos5l_IOPadOut4mA", "sg13cmos5l_IOPadOut16mA", "sg13cmos5l_IOPadOut30mA"],
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,

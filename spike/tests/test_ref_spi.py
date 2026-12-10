@@ -25,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import asm_v1  # noqa: E402
 from model_v1 import Model, verdict_rule, QUARTER  # noqa: E402
+sys.path.insert(0, str(HERE))
+from test_ref_i2c import m_matches, want_verdict  # noqa: E402  (v1 (M): an old edge's one-sided answer)
 
 FW = HERE.parent / "firmware" / "spi_referee.s"
 CLOCK = 60e6
@@ -33,6 +35,8 @@ CS, SCK, MOSI = 0, 1, 2
 RULES = {0: "tSU", 1: "tCH", 2: "tCL", 3: "tCSS", 4: "tCSH", 5: "tCSD"}
 BOUND_NS = {0: 50, 1: 250, 2: 250, 3: 250, 4: 250, 5: 500}  # must match the .bound lines
 LATENCY = 32
+CSL = 6                        # v1 (T): rule 6, "CS low at most CSL_MAX", judged at a timeout (tnow)
+CSL_MAX = 50e-6 * CLOCK        # must match the firmware's .bound 6
 
 
 # ------------------------------------------------------------------ traffic generator
@@ -148,12 +152,12 @@ def oracle(cs, sck, mosi):
 
 # ------------------------------------------------------------------ run the model
 
-def run_referee(cs, sck, mosi, src=None, depth=1):
+def run_referee(cs, sck, mosi, src=None, depth=2):  # depth 2 is the design (owner, 18 Nov)
     a = asm_v1.Assembler(CLOCK)
     src = FW.read_text() if src is None else src
     words = a.assemble(re.sub(r"\bjudge (\d+)", r"judge \1, raw", src))
     img = a.image(words)
-    md = Model(words=64, depth=depth)
+    md = Model(words=asm_v1.PROGRAM_WORDS, depth=depth)  # the Referee engine: 128 words (v1.0)
     g = asm_v1.global_image({})
     for i, w in enumerate(g):
         md.write_global(i, w)
@@ -200,19 +204,21 @@ def check(a, expected, verdicts, latency=LATENCY):
     i = 0
     for vd in verdicts:
         b, m, v = vd["b"], vd["m"], vd["v"]
+        if b == CSL:
+            continue  # judged at a timeout, not at an edge pair: check_csl()
         row = table[b]
         if vd["poisoned"] or (vd["flagged"] and v == "INDET"):
             assert v == "INDET", f"a poisoned JUDGE answered {v}"
             row["poisoned" if vd["poisoned"] else "flagged"] += 1
             continue
-        while i < len(expected) and not (expected[i][0] == b and (expected[i][1] is None or expected[i][1] == m)
+        while i < len(expected) and not (expected[i][0] == b and m_matches(expected[i][1], m)
                                          and 0 < vd["out"] - expected[i][2] <= latency):
             i += 1
         assert i < len(expected), (f"verdict {v} (rule {RULES[b]}, m = {m}, out at cycle {vd['out']}) "
                                    "matches nothing the oracle found: a verdict about the wrong pair of edges")
         true = expected[i][1]
         i += 1
-        want = verdict_rule(m, *bounds[b], int(true is None or true >= QUARTER))
+        want = want_verdict(m, bounds[b], true)
         assert v == want, f"rule {RULES[b]}, interval {true} cycles: chip says {v}, the rule gives {want}"
         row["judged"] += 1
         row[{"PASS": "P", "VIOL": "V", "INDET": "I"}[v]] += 1
@@ -229,10 +235,62 @@ def report(title, words, md, table):
               f"{r['flagged']:8} {r['poisoned']:9}")
 
 
-def run_mix(seed, n, mode, spread, floor=6, depth=1, src=None, foreign=True):
+def cs_lows(cs):
+    out, start = [], None
+    for c in range(1, len(cs)):
+        if cs[c] != cs[c - 1]:
+            if cs[c] == 0:
+                start = c
+            elif start is not None:
+                out.append((start, c))
+                start = None
+    if start is not None:
+        out.append((start, None))
+    return out
+
+
+def check_csl(cs, verdicts, latency=LATENCY):
+    """v1 (T), rule 6 ("CS low at most CSL_MAX"), one-sided at a timeout: never PASS; a VIOLATION lies
+    in a CS low period whose true length exceeds CSL_MAX, m = its distance from the CS fall; one per
+    low period (once per CS frame, review 9 S6.11); every period longer than CSL_MAX + 100 cycles is
+    reported, while CS is still low.
+    -> (VIOLATIONs, CAN'T TELLs)."""
+    lows = cs_lows(cs)
+    end = len(cs) + 200
+    nv = ni = 0
+    got = {}
+    for vd in verdicts:
+        if vd["b"] != CSL:
+            continue
+        assert vd["v"] != "PASS", "rule 6 is one-sided: never PASS"
+        if vd["v"] == "INDET":
+            ni += 1
+            continue
+        assert not vd["poisoned"]
+        if vd["m"] == 8192:  # M (2.M): the fall went stale while CS stayed low: "at least 136 us"
+            hit = [(f, r) for f, r in lows if f < vd["out"] and (r is None or r > vd["out"] - latency)]
+            assert all((vd["out"] - f) >= 8192 for f, r in hit)
+        else:
+            hit = [(f, r) for f, r in lows if f < vd["out"] and abs((vd["out"] - f) - vd["m"]) <= latency]
+        assert len(hit) == 1, f"a CS-low VIOLATION (m = {vd['m']}) inside no CS low period: wrong pair"
+        f, r = hit[0]
+        true = (r if r is not None else end) - f
+        assert true > CSL_MAX, f"CS-low VIOLATION on a CS low period of {true} cycles (limit {CSL_MAX:.0f})"
+        assert f not in got, "one report per CS low period (S6.11)"
+        got[f] = vd["out"]
+        nv += 1
+    for f, r in lows:
+        if ((r if r is not None else len(cs)) - f) > CSL_MAX + 100:
+            assert f in got, f"a CS low period of {(r or len(cs)) - f} cycles from cycle {f} was not reported"
+            assert r is None or got[f] < r, "reported only after the CS rise"
+    return nv, ni
+
+
+def run_mix(seed, n, mode, spread, floor=6, depth=2, src=None, foreign=True):
     rng = random.Random(seed)
     cs, sck, mosi = spi_wave(rng, n, mode, spread, floor, foreign)
     a, md, words, verdicts = run_referee(cs, sck, mosi, src, depth)
+    assert check_csl(cs, verdicts) == (0, 0)  # every frame here is far below CSL_MAX
     expected = oracle(cs, sck, mosi)
     return md, words, check(a, expected, verdicts, LATENCY * (2 * depth - 1)), expected
 
@@ -245,7 +303,7 @@ def test_legal_spi_traffic_every_event_judged_no_violation(mode, capsys):
     with capsys.disabled():
         report(f"spi_referee.s, mode {mode}, legal traffic with foreign SCK activity while CS is high",
                words, md, table)
-    assert words <= 64
+    assert words <= 112  # the smaller v1 Referee (112 or 128 words)
     assert md.lost == 0
     no_earlier = sum(1 for b, m, _ in expected if m is None)  # the first tCSD: CS never rose before
     assert no_earlier == 1
@@ -256,7 +314,7 @@ def test_legal_spi_traffic_every_event_judged_no_violation(mode, capsys):
 
 
 @pytest.mark.parametrize("mode", [0, 3])
-@pytest.mark.parametrize("depth", [1, 2])
+@pytest.mark.parametrize("depth", [1, 2, 4])
 def test_spi_traffic_with_violations_never_a_wrong_pair(mode, depth, capsys):
     viol = 0
     for seed, spread, floor in ((210, 0.3, 6), (211, 0.6, 4), (212, 0.9, 2)):
@@ -280,7 +338,7 @@ def test_speed_limit_sck_half_period_sweep(capsys):
     cycles tCH / tCL are violations, which is fine here): the fastest SCK the firmware referee
     follows without losing an event, at queue depth 1 and 2. Every verdict is still checked."""
     rows = {}
-    for depth in (1, 2):
+    for depth in (1, 2, 4):
         for h in range(8, 17):
             cs, sck, mosi = spi_wave_fixed(random.Random(300 + h), 12, h)
             a, md, words, verdicts = run_referee(cs, sck, mosi, depth=depth)
@@ -289,10 +347,10 @@ def test_speed_limit_sck_half_period_sweep(capsys):
     with capsys.disabled():
         print("\nSPI referee speed limit (SCK half period H cycles at 60 MHz, other intervals legal): LOST events")
         print("  H      " + " ".join(f"{h:5}" for h in range(8, 17)))
-        for depth in (1, 2):
+        for depth in (1, 2, 4):
             print(f"  depth {depth}" + " ".join(f"{rows[(depth, h)]:5}" for h in range(8, 17)))
     # the limit stated in spi_referee.s: half periods of 14 cycles or more lose nothing
-    assert all(rows[(d, h)] == 0 for d in (1, 2) for h in (14, 15, 16)), "the stated speed limit"
+    assert all(rows[(d, h)] == 0 for d in (1, 2, 4) for h in (14, 15, 16)), "the stated speed limit"
     assert rows[(1, 13)] > 0, "the sweep must reach the limit (or the stated limit is too cautious)"
 
 
@@ -346,7 +404,7 @@ def test_speed_limit_cs_to_first_sck_edge_sweep(capsys):
     (SCK half period 20 cycles, every verdict still checked)."""
     rows = {}
     for mode in (0, 3):
-        for depth in (1, 2):
+        for depth in (1, 2, 4):
             for tcss in range(10, 19):
                 cs, sck, mosi = spi_wave_fixed(random.Random(400 + tcss), 10, 20, tcss, mode)
                 a, md, words, verdicts = run_referee(cs, sck, mosi, depth=depth)
@@ -356,14 +414,14 @@ def test_speed_limit_cs_to_first_sck_edge_sweep(capsys):
         print("\nSPI referee, CS fall -> first SCK edge (tCSS, cycles at 60 MHz): LOST events (10 frames)")
         print("  tCSS             " + " ".join(f"{t:4}" for t in range(10, 19)))
         for mode in (0, 3):
-            for depth in (1, 2):
+            for depth in (1, 2, 4):
                 print(f"  mode {mode}, depth {depth}  " + " ".join(f"{rows[(mode, depth, t)]:4}" for t in range(10, 19)))
     # the limits stated in spi_referee.s
     # (before `rel` moved ahead of `judge 5` in cs_fall, depth 1 lost every frame's first edge at a
     # legal tCSS of 15 cycles: found by the second review, 17 Nov)
     assert all(rows[(m, 1, t)] == 0 for m in (0, 3) for t in range(14, 19))
     assert all(rows[(m, 1, 13)] > 0 for m in (0, 3)), "the sweep must reach the limit"
-    assert all(rows[(m, 2, t)] == 0 for m in (0, 3) for t in range(10, 19))
+    assert all(rows[(m, d, t)] == 0 for m in (0, 3) for d in (2, 4) for t in range(10, 19))
 
 
 def _frame_with_first_sck_edge_one_cycle_after_cs(mode=0):
@@ -400,11 +458,11 @@ def test_negative_control_without_flag_a():
 
 
 def test_spi_referee_fuzz_many_seeds():
-    """Soundness only, on 60 random mixes (mode, spread 0-0.98, floor 2-6, depth 1 / 2)."""
+    """Soundness only, on 60 random mixes (mode, spread 0-0.98, floor 2-6, depth 1 / 2 / 4)."""
     rng = random.Random(7)
     for _ in range(60):
         run_mix(rng.randrange(1 << 30), 12, rng.choice((0, 3)), rng.uniform(0, 0.98),
-                rng.randrange(2, 7), rng.choice((1, 2)))
+                rng.randrange(2, 7), rng.choice((1, 2, 4)))
 
 
 def test_negative_control_without_the_first_edge_state():
@@ -421,3 +479,112 @@ def test_negative_control_without_the_level_qualified_trigger():
         "trigq CH1, any, 0, 0", "nop                 ")
     with pytest.raises(AssertionError, match="wrong pair|the rule gives"):
         run_mix(221, 30, 0, 0.0, src=src)
+
+
+# ------------------------------------------------------------------ sparse traffic (M)
+
+def spi_sparse_wave(rng, n_frames, mode, spread, gaps_ms=(1.0, 10.0), floor=6):
+    """Frames 1-10 ms apart (CS high, SCK idle, MOSI constant between them): CS's rise and MOSI's
+    last edge go stale before the next frame's tCSD and first tSU."""
+    cs, sck, mosi = [1], [0 if mode == 0 else 1], [0]
+    for k in range(n_frames):
+        c, s, m = spi_wave(rng, 1, mode, spread, floor, foreign=False)
+        if k:
+            gap = round(rng.uniform(*gaps_ms) * 1e-3 * CLOCK)
+            cs += [cs[-1]] * gap
+            sck += [sck[-1]] * gap
+            mosi += [mosi[-1]] * gap
+        m = [mosi[-1]] * 200 + m[200:]  # MOSI keeps its level until the frame drives it
+        cs += c[1:]
+        sck += s[1:]
+        mosi += m[1:]
+    return cs, sck, mosi
+
+
+@pytest.mark.parametrize("mode", [0, 3])
+@pytest.mark.parametrize("depth", [1, 2])
+def test_sparse_spi_traffic_sound_and_legal_fully_judged(mode, depth, capsys):
+    for spread in (0.0, 0.9):
+        cs, sck, mosi = spi_sparse_wave(random.Random(300 + mode), 5, mode, spread)
+        a, md, words, verdicts = run_referee(cs, sck, mosi, None, depth)
+        expected = oracle(cs, sck, mosi)
+        table = check(a, expected, verdicts, LATENCY * (2 * depth - 1))
+        with capsys.disabled():
+            report(f"spi_referee.s, mode {mode}, depth {depth}: sparse (frames 1-10 ms apart), spread {spread}", words, md, table)
+        if spread == 0.0:
+            assert md.lost == 0
+            for b, r in table.items():
+                assert r["V"] == 0 and r["poisoned"] == 0
+                # every event answered, except those with no earlier edge at all (the first tCSD: CS never
+                # rose before; a first tSU if MOSI never changed since reset)
+                none = sum(1 for e in expected if e[0] == b and e[1] is None)
+                assert r["judged"] == r["events"] - none and none <= 1, f"{RULES[b]}: an event got no answer"
+
+
+# ------------------------------------------------------------------ v1 (T): CS held low too long, at a timeout
+
+def long_frames(rng, mode, lows_us):
+    """Legal frames, then one frame per entry of lows_us: CS low for that many us (None: CS stuck low
+    to the end of the wave) with 8 SCK cycles at legal timing spread over it (a long pause in the
+    middle), then CS rises; legal frames between."""
+    cs, sck, mosi = spi_wave(rng, 2, mode, 0.0, foreign=False)
+    idle = sck[0]
+    for us in lows_us:
+        n = round((us if us is not None else 1500) * 1e-6 * CLOCK)
+        c0 = len(cs)
+        cs += [0] * n
+        sck += [idle] * n
+        mosi += [mosi[-1]] * n
+        # 8 SCK pulses of 30 + 30 cycles, 4 right after tCSS, 4 near the end (a long pause between)
+        for k in list(range(4)) + list(range(8, 12)):
+            a = c0 + 30 + k * 60 if k < 4 else c0 + n - 40 - (12 - k) * 60
+            for c in range(a, a + 30):
+                sck[c] = 1 - idle
+        if us is None:
+            return cs, sck, mosi
+        c, s_, m = spi_wave(rng, 1, mode, 0.0, foreign=False)
+        cs += c[1:]
+        sck += s_[1:]
+        mosi += [mosi[-1]] * (len(m) - 1)
+    return cs, sck, mosi
+
+
+@pytest.mark.parametrize("mode", [0, 3])
+@pytest.mark.parametrize("depth", [1, 2, 4])
+def test_tnow_cs_held_low_too_long_is_reported_without_waiting_for_the_cs_rise(mode, depth, capsys):
+    """v1 (T), Part B gate program 1: CS held low longer than 50 us (a frame with a long SCK pause, an
+    80 us and a 200 us one, and CS stuck low to the end) is reported as rule 6 VIOLATION about 50 us
+    after the CS fall, while CS is still low; frames of 20 and 45 us get no rule-6 verdict; every other
+    rule stays sound (check())."""
+    cs, sck, mosi = long_frames(random.Random(40 + mode + depth), mode, [20, 45, 80, 200, None])
+    a, md, words, verdicts = run_referee(cs, sck, mosi, None, depth)
+    nv, ni = check_csl(cs, verdicts)
+    table = check(a, oracle(cs, sck, mosi), verdicts, LATENCY * (2 * depth - 1))
+    with capsys.disabled():
+        print(f"\nspi_referee.s CS held low (tnow), mode {mode}, depth {depth}: {words} words; "
+              f"rule 6 VIOLATION {nv}, CAN'T TELL {ni}")
+    assert nv == 3 and ni == 0
+    assert all(r["V"] == 0 for r in table.values())
+
+
+def test_tnow_spi_negative_control_without_the_level_test_and_the_liveness_check():
+    """As for the UART: without the program's CS-level test a timeout after CS rose judges an ended
+    frame; the hardware's liveness check makes it CAN'T TELL; with that check off too it is a
+    VIOLATION on a legal 45 us frame, and check_csl() must say so."""
+    src = FW.read_text()
+    bad = src.replace("        jc   idle", "        nop")
+    assert bad != src
+    cs, sck, mosi = long_frames(random.Random(7), 0, [45])
+    cs += [1] * 4000
+    sck += [sck[-1]] * 4000
+    mosi += [mosi[-1]] * 4000
+    a, md, words, verdicts = run_referee(cs, sck, mosi, bad)
+    nv, ni = check_csl(cs, verdicts)
+    assert nv == 0 and ni >= 1
+    old, Model.NOW_LIVE = Model.NOW_LIVE, False
+    try:
+        a, md, words, verdicts = run_referee(cs, sck, mosi, bad)
+        with pytest.raises(AssertionError, match="CS-low VIOLATION on a CS low period"):
+            check_csl(cs, verdicts)
+    finally:
+        Model.NOW_LIVE = old
