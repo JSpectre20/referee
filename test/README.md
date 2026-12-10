@@ -2,8 +2,8 @@
 
 | What | Where | How to run (from `test/`) |
 | --- | --- | --- |
-| 19 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3): host commands, every protocol program, two engines, pin ownership, and two tests with an independent oracle that checks every verdict against the interval the test generated | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
-| The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle | `engine/` | `pytest engine` |
+| 21 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3, 20 with slice 10): host commands, every protocol program, two engines, pin ownership, two tests with an independent oracle that checks every verdict against the interval the test generated, and the I2C Fast-mode referee through the pins (`referee_i2c_fast_mode_through_the_pins`: its counters must equal the reference model's verdicts on the same waveform, each checked first by the spike's oracle) | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
+| The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle; also the ISA v1 referees (`spike/firmware`: I2C Fast-mode, SPI, UART) on the spike's traffic, with every verdict the RTL gives checked by the spike's independent oracle (`lockstep_referee_*`) | `engine/` | `pytest engine` |
 | Tools: ISA generator, assembler, host tool, the ILA checker, and two netlist checks (`test_fanout.py`: each fetch-address copy drives its own bank; `test_pc_reset.py`: reset reaches every pc flip-flop on synthesized gates) | `tools/` | `pytest tools` |
 | Unit tests of the edge-timestamp unit, the UART and the earlier sequencer | `edge_ts/`, `uart/`, `seq/` | `pytest edge_ts uart seq` |
 
@@ -98,11 +98,16 @@ timing-only test, and one that reads RTL parameters a netlist no longer has.
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours (in run 47125009922 the power-up-0 job did not finish; in run 47568288745 the power-up-0
 and random seed 1 jobs did not finish). "Did not finish" means stopped by that limit, not failed.
-Since 6 December each power-up start runs in two jobs: half a is a fixed list of tests and half b
-is every other test, computed by `test/gl_halves.py`, so a new test always runs and the split
-cannot leave one out. Tests marked `skip=GL` are left out of both halves (naming a test makes cocotb run it even
-when it is marked skip). The X start keeps Tiny Tapeout's own `gl_test` action (one job; 3.4 hours
-so far).
+From 6 to 9 December each power-up start ran in two halves. Run 48285742617 (slices 1-10) took
+about 7 hours of gate-level tests on a normal runner, and three of its eight half-jobs ran on runners
+about 2.5 times slower and were stopped at 6 hours (all three passed on a re-run). Since 10 December
+each power-up start runs in four parts of about 110 minutes on a normal runner (`test/gl_parts.py`):
+parts a-c are fixed lists and part d is every other test, so a new test always runs and the split
+cannot leave one out. Tests marked `skip=GL` are left out (naming a test makes cocotb run it even
+when it is marked skip), except `referee_i2c_fast_mode_through_the_pins`: it is `skip=GL` so that
+it stays out of the X start, and `gl_parts.py` names it, so it runs in the four power-up starts.
+The X start keeps Tiny Tapeout's own `gl_test` action, one job with every test (306 minutes in run
+48285742617, close to the limit).
 
 ### Waiver policy for gate-level X-pessimism
 

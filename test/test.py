@@ -578,7 +578,10 @@ async def referee_oracle(dut):
         assert st["indet"] == sum(hd["verdict"] == "INDETERMINATE" for hd, _ in mine), (b, st)
         ms = [m for hd, m in mine if not (hd["FX"] or hd["FY"] or hd["ORD"] or hd["TAG"])]
         to16 = lambda x: x & 0xFFFF  # noqa: E731
-        assert st["min"] == to16(min(ms)) and st["max"] == to16(max(ms)), (b, st, min(ms), max(ms))
+        if host.refasm.stats_minmax():  # (variant C has no min / max counters: they read 0)
+            assert st["min"] == to16(min(ms)) and st["max"] == to16(max(ms)), (b, st, min(ms), max(ms))
+        else:
+            assert st["min"] == 0 and st["max"] == 0, (b, st)
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at this pace"
 
 
@@ -1018,5 +1021,87 @@ loop:   tmon 1023, x16
     assert must_pass <= s1["pass"] <= sum(x >= N for x in true), (s1, must_pass)
     assert must_viol <= s1["viol"] <= sum(x < N for x in true), (s1, must_viol)
     to_s = lambda v: v - 0x10000 if v & 0x8000 else v  # noqa: E731
-    assert abs(to_s(s1["min"]) * P_NS - min(true)) < U * P_NS and abs(to_s(s1["max"]) * P_NS - max(true)) < U * P_NS, s1
+    if host.refasm.stats_minmax():  # (variant C has no min / max counters)
+        assert abs(to_s(s1["min"]) * P_NS - min(true)) < U * P_NS and abs(to_s(s1["max"]) * P_NS - max(true)) < U * P_NS, s1
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at 400 kHz"
+
+
+# skip=GL: not in Tiny Tapeout's X-start gl_test job (every test in one job, near GitHub's 6-hour
+# limit); test/gl_parts.py names it, so it runs at gate level in the four power-up starts.
+@cocotb.test(skip=GL)
+async def referee_i2c_fast_mode_through_the_pins(dut):
+    """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s as written: eight of the nine
+    rules, STATELESS, every SCL edge plus START and STOP as events) on the chip, through its pins.
+
+    The host loads the program over the UART and runs it; the test drives SDA (ui_in[4]) and SCL
+    (ui_in[5]) with the spike's I2C traffic (spike/tests/test_ref_i2c.py): legal transfers, then
+    transfers with intervals down to half their minimum, then transfers with 1-5 cycle glitches,
+    every edge in the middle of a clock cycle. Afterwards the host reads the counters of the nine
+    rule slots (PASS, VIOLATION, CAN'T TELL, min, max, poisoned) and LOST.
+
+    The expected counts come from the reference model run on the same waveform (the spike's runner
+    makes every JUDGE raw, which changes what is pushed, not the counters or the timing), and the test first
+    checks every one of the model's verdicts with the spike's independent oracle (the rules and true
+    intervals read from the waveform alone): a PASS or VIOLATION must name a pair of edges the oracle
+    found and give the answer its true interval gives. The chip's counters must then equal those
+    verdicts' counts exactly; this checks the chip's verdicts per rule slot, not one by one. (The engine lockstep compares every
+    verdict of the same program cycle by cycle; this test adds the real pins, the input
+    synchronizers, the pin mux, the image load over the host UART and the host's counter reads.)"""
+    for p in (str(ROOT / "spike" / "tests"), str(ROOT / "spike")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import asm_v1  # noqa: E402
+    import test_ref_i2c as ri  # noqa: E402
+
+    words = host.refasm.program_words(0)
+    rng = random.Random(4242)
+    n = (2, 2, 2) if GL else (4, 6, 4)
+    sda, scl = ri.i2c_wave(rng, n[0], 0.0)
+    for spread, k, glitches in ((0.5, n[1], 0), (0.3, n[2], 3 * n[2])):
+        s, c = ri.i2c_wave(rng, k, spread)
+        if glitches:
+            s, c = ri.glitchy(s, c, rng, glitches)
+        sda, scl = sda + s, scl + c
+
+    # the expected verdicts: the model on this waveform, every verdict checked against the oracle
+    a_m, md, _, verdicts = ri.run_referee(sda, scl, ri.PK, depth=2, words=words)
+    exp = ri.oracle_for(ri.PK, sda, scl)
+    ri.check(a_m, exp, verdicts, ri.VARIANTS[ri.PK], latency=ri.LATENCY * 3, due=ri.judge_due(scl, exp))
+    rules = sorted(ri.VARIANTS[ri.PK])
+    kinds = {v: sum(x["v"] == v for x in verdicts) for v in ("PASS", "VIOL", "INDET")}
+    assert kinds["PASS"] > 20 and kinds["VIOL"] > 5, kinds
+
+    # the chip: the program as written (no raw m: the counters are the check)
+    a = asm_v1.Assembler(CLOCK_HZ, words)
+    img = a.image(a.assemble((ROOT / "spike" / "firmware" / ri.PK).read_text()))
+    h = await start(dut)
+    dut.ui_in_pins.value = (1 << 4) | (1 << 5)  # the bus idles high
+    await h.load(host.refasm.global_image(), img)
+    assert await h.run(), "RUN of i2c_fm_referee.s refused"
+    await ClockCycles(dut.clk, 300)
+    await FallingEdge(dut.clk)  # every edge mid-cycle: the chip samples it at the next rising edge
+    prev = None
+    for lv in zip(sda, scl):
+        if lv != prev:
+            dut.ui_in_pins.value = (lv[0] << 4) | (lv[1] << 5)
+            prev = lv
+        await FallingEdge(dut.clk)
+    await ClockCycles(dut.clk, 200)
+
+    st = await engine_status(h, 0)
+    assert st["running"] and st["ni"], st  # NI: it judges input-only pins (ui_in), so it cannot disturb the bus
+    slots = rules if not GL else [0, 1, 3, 4]  # (at gate level: the slots with the most verdicts)
+    minmax = host.refasm.stats_minmax()  # variant C has no min / max counters: they read 0
+    for b in slots:
+        got = await h.stats(b)
+        want = dict(zip(["pass", "viol", "indet", "min", "max", "poisoned"],
+                        [md.stats[b][0], md.stats[b][1], md.stats[b][2],
+                         ((md.stats[b][3] or 0) & 0xFFFF) if minmax else 0,
+                         ((md.stats[b][4] or 0) & 0xFFFF) if minmax else 0, md.stats[b][5]]))
+        mine = [x for x in verdicts if x["b"] == b]
+        assert [want["pass"], want["viol"], want["indet"]] == [sum(x["v"] == v for x in mine) for v in ("PASS", "VIOL", "INDET")]
+        assert got == want, f"rule {ri.RULES[b]} (slot {b}): chip {got}, the model's checked verdicts {want}"
+    lost = await h.must(host.pkt_lost())
+    assert lost == min(md.lost, 255), f"LOST: chip {lost}, model {md.lost}"
+    dut._log.info("i2c_fm_referee through the pins: %d cycles of traffic, %d verdicts %s, LOST %d; "
+                  "chip counters == the checked verdicts on slots %s", len(sda), len(verdicts), kinds, lost, slots)

@@ -64,22 +64,23 @@ jobs:
   # action's own (TinyTapeout/tt-gds-action gl_test@ttihp27a: the netlist from
   # tt_submission, the PDK from its pdk.json, Icarus 13), with GL_POWERUP and
   # GL_SEED added to the make call; the action takes no make arguments.
-  # Each start runs in two jobs (half a / b of the chip tests, test/gl_halves.py): one
-  # job with every test took 3.4 to over 6 hours, and GitHub stops a job at 6 hours.
-  # Half b is every test not in half a, so no test can be left out by the split.
+  # Each start runs in four jobs (parts a-d of the chip tests, test/gl_parts.py): all
+  # tests take about 7 hours on a normal runner, some runners are ~2.5x slower, and
+  # GitHub stops a job at 6 hours; a part is ~110 minutes. Part d is every test not in
+  # a-c, so no test can be left out by the split.
   gl_test_powerup:
     needs: gds
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        half: [a, b]
+        part: [a, b, c, d]
         start:
           - { powerup: "0", seed: "" }
           - { powerup: "1", seed: "" }
           - { powerup: "rand", seed: "1" }
           - { powerup: "rand", seed: "2026" }
-    name: gl_test (flops power up ${{ matrix.start.powerup }}${{ matrix.start.seed && format(', seed {0}', matrix.start.seed) || '' }}, half ${{ matrix.half }})
+    name: gl_test (flops power up ${{ matrix.start.powerup }}${{ matrix.start.seed && format(', seed {0}', matrix.start.seed) || '' }}, part ${{ matrix.part }})
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
@@ -132,8 +133,9 @@ jobs:
           cd test
           rm -f tb.vcd tb.fst results.xml
           make clean
-          export COCOTB_TESTCASE=$(python3 gl_halves.py ${{ matrix.half }})
-          echo "half ${{ matrix.half }}: $COCOTB_TESTCASE"
+          T=$(python3 gl_parts.py ${{ matrix.part }}) || exit 1  # (an `export X=$(...)` would hide its failure)
+          export COCOTB_TESTCASE=$T
+          echo "part ${{ matrix.part }}: $COCOTB_TESTCASE"
           GATES=yes make GL_POWERUP=${{ matrix.start.powerup }} ${{ matrix.start.seed && format('GL_SEED={0}', matrix.start.seed) || '' }}
           # the seed (rand) is in the log; make succeeds even if tests fail: check results.xml
           python -m cocotb_tools.check_results results.xml
@@ -142,7 +144,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: gatelevel_test_results_powerup_${{ matrix.start.powerup }}${{ matrix.start.seed }}_${{ matrix.half }}
+          name: gatelevel_test_results_powerup_${{ matrix.start.powerup }}${{ matrix.start.seed }}_${{ matrix.part }}
           path: |
             test/tb.fst
             test/results.xml
