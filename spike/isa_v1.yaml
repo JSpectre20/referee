@@ -105,7 +105,7 @@ pins:
 
 edge_ts_snapshot:        # one edge_ts; one snapshot + trigger per engine
   tracks_last_edge: "per channel, which of rise/fall was latched last (for TSGET e = last)"
-  seen: "v1 (M): per timestamp register one bit SEEN = an edge of that kind was latched since the RUN check passed (cleared in the cycle the engine starts executing, start_core, 8 + P + 33 cycles after the RUN command: an edge latched during the check is not SEEN, one latched in that cycle is; review 7 S3); every latch sets it; copied by the snapshot with the stale bits"
+  seen: "v1 (M): per timestamp register one bit SEEN = an edge of that kind was latched since the RUN check passed (cleared in the cycle the engine starts executing, start_core, 8 + P + 39 cycles after the RUN command: an edge latched during the check is not SEEN, one latched in that cycle is; review 7 S3); every latch sets it; copied by the snapshot with the stale bits"
   missed: "v1 (review 9 S6.5): per channel, set when two transitions are in the channel's synchronizer at once (s1 != s2 and s2 != s3 while armed: a level of about one sample), sticky; cleared when the Referee starts executing (start_core): a pre-RUN one-sample level is forgotten, which matters only for the exact pre-RUN order path (its F)"
   seen_owner: "v1 (review 9 S6.6): edge_ts is shared by both engines, but SEEN belongs to the REFEREE: only the Referee's start_core clears it (a Player RUN does not). Global word 6 (and every global word) is written only while EVERY engine is halted, and an engine in its RUN check is not halted: the write is refused (NAK)"
   mux_change: "v1 (review 7 F2): global word 6 (the judge-channel mux) can be written only while every engine is halted; after a change a register may hold the OLD source's edge (never SEEN since the next RUN). Hence the SEEN rule of JUDGE"
@@ -178,13 +178,13 @@ images:
     words: 8
     layout:
       0:   "magic 0x5246 ('RF') "
-      1:   "format version (4) | engine count"
+      1:   "format version (5) | engine count"
       2-5: "output pins 0..14 (+1 reserved): 4 bits each = {owner[1:0] (0 none, 1 engine 0, 2 engine 1), mode[1:0]}"
       6:   "judge channel mux: 4 bits per channel (0 = ui_in default, 1..8 = uio_in[0..7])"
       7:   "v1 (G): non-PASS pulse {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]}"
     crc: "CRC-16/CCITT-FALSE over words 0..7"
     written: "only while ALL engines are halted"
-  per_engine:   # v1: image format 4 (ISA-V1-DIFF 5), P = the engine's program size
+  per_engine:   # v1: image format 5 (ISA-V1-DIFF 5), P = the engine's program size
     sizes: "Referee 112 or 128 words (v1.0 default 128; chosen by the synthesis estimate), Player 96"
     words: "P + 39 (167 at P = 128, 151 at 112, 135 at 96): the host's engine-image address is 8 bits (format 5 since review 9: + 6 configuration words)"
     layout:

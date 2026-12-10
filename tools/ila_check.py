@@ -577,8 +577,8 @@ def check(cfg, csv_path, log_path, strict=False, brief=False, emit=print):
         problems.append("VERDICT_OVF was set: the verdict FIFO dropped verdicts, the stream is incomplete")
     if any(v.get("verdict") not in ("PASS", "VIOLATION", "INDETERMINATE") for v in stream):
         problems.append("a verdict with an invalid code (3) in the stream")
-    if any(int(v.get("L", 0)) for v in stream):
-        warnings.append("a verdict has L = 1 (a trigger was lost): see the counts")
+    if any(int(v.get("P", 0)) for v in stream):
+        warnings.append("a verdict has P = 1 (poisoned: an event was lost, or DESYNC): see the counts")
     if st:
         sat = [k for k in ("pass", "viol", "indet") if int(st[k]) >= 0xFFFF]
         if sat:

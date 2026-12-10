@@ -51,7 +51,7 @@ def test_set_equ():
         text = (Path(__file__).resolve().parents[2] / "firmware" / "engine" / f).read_text()
         for cpol in (0, 1):
             glob, img, _ = host.build(text, host.pin_config("4:pp,5:pp,6:pp"), equ={"CPOL": cpol})
-            assert img[-1] == (1 << 4 | 1 << 5 | 1 << 6), "claims SCK, MOSI, CS"
+            assert img[host.refasm.claims_addr(0)] == (1 << 4 | 1 << 5 | 1 << 6), "claims SCK, MOSI, CS"
 
 
 class FakeChip(host.Referee):
@@ -159,12 +159,20 @@ def test_cli_parses():
 
 
 def test_two_engine_packets():
-    """Engine numbers in the packets (src/host_port.v): W carries e in A[7]; r / C take
-    sel 1 + e; loading the global config halts both engines first; an engine-only load
-    halts only that engine and leaves the config alone."""
-    assert host.pkt_write_engine(5, 0x1234, e=1) == bytes([0x57, 0x85, 0x12, 0x34])
+    """Engine numbers in the packets (src/host_port.v): 'W' writes the Referee's image and
+    'w' the Player's, with the 8-bit image address in A (format 5); r / C take sel 1 + e;
+    the engine CRC is read at 0xFF; loading the global config halts both engines first; an
+    engine-only load halts only that engine and leaves the config alone."""
+    assert host.pkt_write_engine(5, 0x1234, e=1) == bytes([0x77, 0x05, 0x12, 0x34])
+    assert host.pkt_write_engine(150, 0xABCD, e=0) == bytes([0x57, 150, 0xAB, 0xCD])
+    assert host.pkt_read(1, host.ENGINE_CRC, 1) == bytes([0x72, 1, 0xFF, 1])
+    with pytest.raises(host.HostError):
+        host.pkt_write_engine(0, 0, e=2)
     assert host.pkt_run(True, host.PLAYER) == bytes([0x52, 1, 1, 0])
-    img = [0] * 97
+    assert host.engine_words(0) == host.refasm.program_words(0) + 39
+    with pytest.raises(host.HostError):
+        host.load_packets(host.refasm.global_image(), [0] * host.engine_words(0), e=1)
+    img = [0] * host.engine_words(1)
     pk = host.load_packets(host.refasm.global_image(), img, e=1)
     assert pk[:2] == [host.pkt_run(False, 0), host.pkt_run(False, 1)], "the config needs both halted"
     assert pk[-1] == host.pkt_crc(2, host.refasm.crc16(img)), "sel 2 = engine 1"

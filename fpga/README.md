@@ -1,6 +1,16 @@
 # Referee on a Zynq-7020 board (ZedBoard, PYNQ-Z2)
 
-The current Referee chip (`src/`, unchanged, the RTL that hardens for Tiny Tapeout) runs at
+*Status (6 December 2026): nothing here has run on a board yet ("What is not verified" below). The
+wrapper instantiates the top module from `src/` with its default parameters, so it builds whatever
+`src/` holds: written on 17 November for the one-engine chip, it now builds the two-engine chip
+(on the RTL v1 branch: Referee 112 words, Player 96). On that branch `fpga/sim/run.sh` lints clean,
+the board-level simulation passes its checks, and the ILA checker confirms all 268 verdicts against
+the simulated capture; the script's final step still fails, because the image CRC written into its
+run record was not updated for image format 5 (a stale constant in the script, not a chip
+result). The resource numbers below were estimated for the one-engine chip and will be larger.
+The first board run is planned before or during the held-out round (25 December - 5 January).*
+
+The Referee chip (`src/`, unchanged, the RTL that hardens for Tiny Tapeout) runs at
 **60 MHz** in the programmable logic of a Zynq-7020 and judges a **real I2C bus** driven by the
 Zynq's own I2C controllers (Xilinx's Cadence I2C IP, a third-party implementation) on physical
 Pmod pins, where a scope, a logic analyzer or an external EEPROM can be attached. The PC talks
@@ -284,7 +294,8 @@ each confirmed by the ILA to about +-6.7 ns.
 and the debug hub, plus the capture logic in `fpga_top`: 174 flip-flops (2 x 31 synchroniser
 flops, 72 probe registers, the 40-bit counter) and some 30 LUTs plus 10 CARRY4 (counted by
 hand; not synthesised). The chip itself is about 2,300
-LUTs: the whole design stays under 10% of the LUTs.
+LUTs (the one-engine chip; the two-engine chip is larger): the whole design stays under 10% of the
+LUTs.
 
 ### If the ILA does not close
 
@@ -342,7 +353,7 @@ fpga/sim/run.sh          # lint + simulation + ILA check, about 10 minutes;  fpg
   verdicts against the simulated capture (PASSED, alignment unique: the 8 VIOLATIONs land on
   the 8 rises with a 40 ns setup), and, as a negative control, the same capture against a
   30 ns bound, where those VIOLATIONs are wrong, must FAIL.
-- **Yosys** `synth_xilinx -family xc7`: about 2,300 LUTs as logic plus 45 LUTRAM cells
+- **Yosys** `synth_xilinx -family xc7` (the one-engine chip, November): about 2,300 LUTs as logic plus 45 LUTRAM cells
   (~180 LUTs), ~1,630 flip-flops, 161 CARRY4, no block RAM, no DSP: under 5% of the 7020's
   53,200 LUTs. The longest path in the chip is about 18 LUT levels when Yosys maps adders to LUTs
   (Vivado uses carry chains and will have fewer).

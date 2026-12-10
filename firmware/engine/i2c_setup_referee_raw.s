@@ -6,12 +6,13 @@
 ; Channels: 0 = SDA (ui_in[4]), 1 = SCL (ui_in[5]); non-intrusive.
 .bound 0, min, 100ns         ; Fast-mode tSU;DAT
 
-        trig 1, rise         ; snapshot on every SCL rise
+        trig CH1, rise       ; snapshot on every SCL rise
 loop:   tmon 1023, x16       ; 273 us without an SCL rise = bus idle
         waits
         jt   bus_idle
         tsget X, 0, last     ; SDA's latest edge before this SCL rise
         tsget Y, 1, rise     ; this SCL rise
+        resync               ; ISA v1 P: this verdict depends on this snapshot alone
         judge 0, raw, nonpass ; only VIOLATION / INDETERMINATE, each with its exact m
         rel
         jmp  loop

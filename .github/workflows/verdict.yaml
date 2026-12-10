@@ -29,7 +29,7 @@ concurrency:  # a newer run of the same workflow on the same ref cancels the old
 jobs:
   formal:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 300  # m8 alone takes ~40 min since slice 6; GitHub's job limit is 360
     steps:
       - uses: actions/checkout@v6
 
@@ -40,12 +40,13 @@ jobs:
       - name: Soundness proofs, snapshot lemma, combinational theorem, covers, negative controls (must fail)
         run: |
           cd formal
-          sby -f verdict.sby
+          sby -j 4 -f verdict.sby
           # sby exits 0 for u1 only because of `expect fail`;
           # check each task's status explicitly so a silent change is caught.
-          for t in bmc4 prove4 prove8 cover4 sharp4 sharp8 comb comb_cover; do
+          # m4 / m8 / m4c: candidate M (slice 6); m_young / m_mux / m_jexact are its negative controls
+          for t in bmc4 prove4 prove8 cover4 sharp4 sharp8 comb comb_cover m4 m8 m4c; do
             grep -q '^PASS' verdict_$t/status || { echo "verdict_$t: $(cat verdict_$t/status)"; exit 1; }
           done
-          for t in u1 glitch comb_onesided comb_u1; do
+          for t in u1 glitch comb_onesided comb_u1 m_young m_mux m_jexact; do
             grep -q '^FAIL' verdict_$t/status || { echo "verdict_$t should FAIL: $(cat verdict_$t/status)"; exit 1; }
           done

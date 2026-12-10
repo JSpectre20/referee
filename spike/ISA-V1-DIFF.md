@@ -8,9 +8,10 @@ implemented; each is marked with its date. 27 Nov: the seventh independent revie
 7"), and `tnow` prototyped against the owner's change gate (2.T). 27 Nov evening: the ninth review's
 findings fixed (marked "review 9"): the NOW path's wrap (F1), unloaded registers (F2), TWIN and SHORT
 as IMAGE CONFIGURATION instead of instructions (F3 / F5), E3's runt band (F4), REL's released head
-(F6), the 2-bit epoch reuse (F7), S6.1-S6.11; the formal properties in one table (2.V).** Everything here was built and tested on the reference model only (`spike/model_v1.py`,
-`spike/asm_v1.py`, `spike/isa_v1.yaml`); nothing is in the RTL yet (RTL v1 follows the tag, soundness
-set first). `diff tools/refmodel.py spike/model_v1.py` is the exact behaviour of every item. After
+(F6), the 2-bit epoch reuse (F7), S6.1-S6.11; the formal properties in one table (2.V).** Everything here was built and tested on the reference model (`spike/model_v1.py`,
+`spike/asm_v1.py`, `spike/isa_v1.yaml`). RTL v1 is built from it slice by slice
+(`docs/rtl-v1-plan.md`); as of 6 Dec 2026 slices 1-3 (C1, E1, image format 5, the memory sizes, the
+snapshot queue Q, poison P, F2, F7) are in the RTL and the rest is in the model only. `diff tools/refmodel.py spike/model_v1.py` is the exact behaviour of every item. After
 the tag, changes are numbered diffs (v1.1, ...) under the change gate (owner, 18 Nov).
 
 **The rule (owner, 12 Nov):** an ISA addition used by fewer than two real programs is dropped. A
@@ -1154,3 +1155,29 @@ guards).
 | **Total** | **about 33,600 (2.8% of the 8x4 core) with T, 33,200 without**, before G and the stats counters (37,600; section 5), and the Referee's program memory (112 / 128 words: +48 / +64 words x 16 bits over the RTL's 64; Claude's synthesis estimate decides) |
 
 The plan's budget for the ISA v1 additions was 28,000 um2 (it predates W, M and the per-channel F).
+
+## 7. Post-tag diffs (v1.1, under the change gate)
+
+Numbered changes after the tag `isa-v1.0`, each with its date and who decided it. The RTL, the
+tools and `spike/` follow them; the tag's text above is unchanged except where noted.
+
+1. **Player image (owner, 2 Dec 2026; RTL v1 slice 1).** Player: image words P..P+38 other than the
+   pin mask must be 0; the RUN check refuses otherwise. (The Player stores only its program and the
+   claimed-pin mask; the other words read 0, so the CRC the RUN check computes differs from the
+   host's.) `spike/asm_v1.py` writes 0 there for `Assembler(..., player=True)` / `--player`.
+2. **Configuration words (owner, 2 Dec 2026; RTL v1 slice 1).** Bits 15:12 of the six configuration
+   words (P+33..P+38) must be 0; the RUN check refuses otherwise (they are stored as 12 bits).
+3. **A jump target at or above the engine's size (owner, 2 Dec 2026; RTL v1 slices 2, 3).** The
+   7-bit address `a` can name a word at or above P in an engine of 80, 96 or 112 words. A TAKEN
+   JMP, BR or LOOP with such a target **halts the engine with the sticky PC_FAULT**: as HALT does
+   (the pc stays on the jump, LOOP does not count, open-drain pins are released), plus PC_FAULT, which
+   the host reads in the engine status ('Q' e 2) and clears like the other sticky status bits (its
+   read clears it, and so does a RUN). Reason: a bad image must fail loudly, never restart silently
+   (slice 2 set pc to 0). The assembler still refuses such a target, so only a hand-made image
+   reaches it. The tag's model fetched the image word at that address (a bound or configuration
+   word), which the hardware does not have in its program memory. A halted pc stays in range.
+
+Text-only corrections (no semantics): `isa_v1.yaml` global word 1 "format version (4)" -> (5), the
+`per_engine` comment "image format 4" -> 5, `edge_ts_snapshot.seen` "8 + P + 33" -> "8 + P + 39";
+`asm_v1.Assembler.image` docstring "format 4" -> 5; `model_v1.py` docstring "format 4, 161 words" ->
+"format 5, 167 words" (and the RUN-check comment, 8 + 167); `spike/README.md` "image format 4" -> 5.

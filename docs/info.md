@@ -4,22 +4,30 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
+*Status of this page (6 December 2026): it describes the RTL v1 branch part-way through. Built and
+hardened: the memory sizes and image format 5 (slice 1) and the ISA v1 instruction decode (slice 2).
+Built, hardening in progress: the snapshot queue and poison (slice 3). Built, not yet hardened: the
+guard band and flag judge (slice 4), the snapshot tests and qualified trigger (slice 5).
+Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
+at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
+
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under
-stated assumptions (`docs/verdict.md`), for traffic within a bus envelope the user must assume
+stated assumptions for two kinds of interval (rise-to-rise through the snapshot, a high pulse) and
+tested for the others (`docs/verdict.md`), for traffic within a bus envelope the user must assume
 (ISA v1 will declare it in `.bus`).
 
 This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
 which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has a
 96-word program, no snapshot, verdict block, bounds or stats; its referee instructions are
 inert (`trig`, `rel`, `judge` do nothing, `tsget` gives 0, `waits` only times out). Words
-64..95 of the Player run by falling through from word 63 (jump targets are 0..63 until ISA v1).
+64 and up of either engine run by falling through from word 63 (jump targets are 0..63 until ISA v1).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
 bus the Player drives.
 
-- **A 24-instruction timing engine** (each engine) with a 64-word (Referee) or 96-word (Player)
-  program memory. Every instruction takes
+- **A 24-instruction timing engine** (each engine) with a 112-word (Referee) or 96-word (Player)
+  program memory (chip parameters; image format 5 of ISA v1). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is
@@ -29,13 +37,16 @@ bus the Player drives.
   at one instant. The trigger edge sets that instant, and edges too close to it to order are
   flagged (ORD).
 - **A three-valued verdict block**: `judge` compares a measured interval with a bound written
-  in ns and answers PASS, VIOLATION or INDETERMINATE. The rule is proved sound by formal
-  proofs (`formal/verdict.sby`): a PASS means the true interval between the pads' switching
+  in ns and answers PASS, VIOLATION or INDETERMINATE. For two kinds of interval (a rising edge
+  to a rising edge through the snapshot, a high pulse) the rule is proved sound by formal proofs
+  (`formal/verdict.sby`); other intervals are tested, not proved. A PASS means the true interval between the pads' switching
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
   only within the bus envelope (edges complete within the assumed rise / fall time, levels reach
   VIL / VIH); see `docs/writeup.md` section 3.
-  **Stats** count verdicts per bound, and a FIFO streams them
-  (all, or only the non-PASS ones) to the host.
+  **Stats** count verdicts for each of the 16 bounds (PASS, VIOLATION, INDETERMINATE and
+  poisoned), and a FIFO streams them (all, or only the non-PASS ones) to the host.
+  The **G pin** (global word 7) pulses a chosen unowned pin for every non-PASS verdict (or
+  every VIOLATION), so a scope or logic analyser can trigger on it.
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.
@@ -49,13 +60,13 @@ bus the Player drives.
 | --- | --- | --- |
 | Identify | `49 00 00 00` | reply `06 52` |
 | Write global word | `47 addr hi lo` | addr 0..7; only while both engines are halted |
-| Write engine word | `57 e:addr hi lo` | e in bit 7; addr 0..96 (Referee: program 0..63, bounds 64..95; Player: program 0..95; both: claimed pins 96); only while that engine is halted |
-| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; addr `80` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image format 5, P = program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (Referee 0..150, Player 0..134); only while that engine is halted |
+| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; engine addr `FF` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
-| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the 105-cycle image check: ACK only if it passed |
+| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 cycles): ACK only if it passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
-| Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; per bound slot 0..3: PASS, VIOLATION, INDETERMINATE counts, min and max m |
+| Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
 | Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear |
@@ -65,6 +76,9 @@ Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out
 engine can ever drive. Each pin has one owner (none, Referee or Player) in the global config,
 and RUN refuses an image that claims a pin its engine doesn't own, so two engines never drive
 one pin. A pin is driven only once its owner's RUN check has passed.
+Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
+pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
+driven only after the Referee's first RUN.
 
 ## How to test
 

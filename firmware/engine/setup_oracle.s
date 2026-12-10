@@ -8,12 +8,13 @@
 .bound 0, min, 400ns             ; 16 cycles at 40 MHz, 24 at 60 (exact)
 .bound 1, max, 700ns             ; 28 cycles at 40 MHz, 42 at 60 (exact)
 
-        trig 1, rise
+        trig CH1, rise
 loop:   tmon 1023, x16
         waits
         jt   loop                ; no clock edge for 273 us: wait again
         tsget X, 0, last         ; data's latest edge before this clock rise
         tsget Y, 1, rise         ; this clock rise (the trigger edge: never ORD)
+        resync                   ; ISA v1 P: this verdict depends on this snapshot alone
         judge 0, raw
         judge 1, raw
         rel

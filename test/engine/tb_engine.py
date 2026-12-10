@@ -4,8 +4,11 @@
 Every cycle the RTL's state of BOTH engines (run state, pc, registers, flags,
 snapshot S and epoch, LOST, FIFO levels, status) and the pads must equal the
 model's. Programs for the Referee (engine 0) and the Player (engine 1), pin
-ownership between them, bounds, inputs and host operations are random; the
-firmware in firmware/engine also runs in lockstep, on either engine.
+ownership between them, bounds, configuration words, inputs and host operations
+are random; the firmware in firmware/engine also runs in lockstep, on either
+engine. The engine sizes and STATS_MINMAX are the variant's (env REFEREE_WORDS /
+PLAYER_WORDS / STATS_MINMAX, default isa.yaml's: test_engine.py builds the RTL
+with the same parameters, and tools/refasm.py gives the model the same sizes).
 """
 
 import os
@@ -24,7 +27,7 @@ from refmodel import Model  # noqa: E402
 
 ST = {"halted": 0, "check": 1, "running": 2}
 STROBES = ["h_gwe", "h_gcrc_we", "h_we", "h_crc_we", "h_run", "h_halt", "h_in_push", "h_out_pop",
-           "h_vf_pop", "h_stats_latch", "h_stats_clear", "h_lost_clear", "h_status_clear"]
+           "h_vf_pop", "h_stats_latch", "h_stats_clear", "h_lost_clear", "h_status_clear", "h_fault_clear"]
 
 
 def op_engine(op):
@@ -34,7 +37,7 @@ def op_engine(op):
         return op[3] if len(op) > 3 else 0
     if k in ("ecrc", "in"):
         return op[2] if len(op) > 2 else 0
-    if k in ("run", "halt", "out", "stclear"):
+    if k in ("run", "halt", "out", "stclear", "fclear"):
         return op[1] if len(op) > 1 else 0
     return 0
 
@@ -49,7 +52,8 @@ class Lockstep:
         self.cycle = 0
         self.log = []  # recent (cycle, ops, model states) for failure messages
         self.latched = False  # a stats latch happened last cycle: read the shadow
-        self.player_pcs = set()  # every pc the Player issued from (coverage)
+        self.pcs = [set(), set()]  # every pc each engine issued from (coverage)
+        self.player_pcs = self.pcs[1]
 
     async def reset(self):
         d = self.dut
@@ -80,18 +84,28 @@ class Lockstep:
             rtl = {
                 "state": int(e.st.value), "pc": int(e.pc.value), "X": int(e.X.value), "Y": int(e.Y.value),
                 "SR": int(e.SR.value), "RC": int(e.RC.value), "DL": int(e.DL.value), "TO": int(e.TO.value),
-                "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "S": int(e.S.value),
+                "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "A": int(e.A.value), "S": int(e.S.value),
                 "epoch": int(e.epoch.value), "lost": int(e.lost.value),
                 "n_in": int(e.fin_n.value), "n_out": int(e.fout_n.value), "n_v": int(e.vf_count.value),
-                "status": int(e.status.value),
+                "status": int(e.status.value), "poison": int(e.poison.value),
+                "FX": int(e.FX.value), "OX": int(e.OX.value), "EX": int(e.EX.value),
+                "FY": int(e.FY.value), "OY": int(e.OY.value), "EY": int(e.EY.value),
+                **{t + r: int(getattr(e, t + r).value) for t in "KGNV" for r in "XY"},  # ISA v1 M tags
             }
+            if "AGE" in ob:  # ISA v1 F (slice 7), the Referee only: AGE, the short bits, the tags' taint
+                rtl.update(AGE=int(e.AGE.value), SHBR=int(e.SHBR.value), SHBF=int(e.SHBF.value),
+                           TNTX=int(e.tnt_x.value), TNTY=int(e.tnt_y.value))
+            if "NWX" in ob:  # ISA v1 T (slice 9), the Referee only: the NOW tags
+                rtl.update(NWX=int(e.NWX.value), NWY=int(e.NWY.value))
+            if "W" in ob:  # ISA v1 W (slice 8), the Referee only: the head's flag W
+                rtl["W"] = int(e.sn_w.value)
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
-                for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "pc"):
+                for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "A", "pc"):
                     rtl.pop(k)
-                    want.pop(k)
-            elif idx == 1 and int(e.issue.value):
-                self.player_pcs.add(me.pc)
+                    want.pop(k, None)
+            elif int(e.issue.value):
+                self.pcs[idx].add(me.pc)
             diff.update({f"e{idx}.{k}": (rtl[k], want[k]) for k in want if rtl[k] != want[k]})
         if diff:  # (built outside the f-string: Python 3.11 in CI has no nested quotes in f-strings)
             recent = [x for x in self.log if x[1] not in (["latch"], ["gw"], ["ew"])][-8:]
@@ -104,7 +118,7 @@ class Lockstep:
         await FallingEdge(d.clk)
         self.compare()
         if read_shadow:  # the stats shadow through the host read port (combinational)
-            for idx in range(5):
+            for idx in range(6):  # (pass, viol, indet, min, max, poisoned: slice 10)
                 d.h_stats_idx.value = idx
                 await Timer(1, unit="ns")
                 assert int(d.stats_rdata.value) == md.stats_read(idx), f"cycle {self.cycle}: stats idx {idx}"
@@ -131,7 +145,7 @@ class Lockstep:
                 continue
             live.append(op)
         ops = live
-        sel = {op_engine(op) for op in ops if op[0] in ("ew", "ecrc", "in", "run", "halt", "out", "stclear")}
+        sel = {op_engine(op) for op in ops if op[0] in ("ew", "ecrc", "in", "run", "halt", "out", "stclear", "fclear")}
         assert len(sel) <= 1, f"ops for two engines in one cycle: {ops}"
         en = sel.pop() if sel else 0
         d.h_e.value = en
@@ -179,6 +193,9 @@ class Lockstep:
             elif kind == "stclear":
                 d.h_status_clear.value = 1
                 post.append(lambda: md.status_clear(en))
+            elif kind == "fclear":
+                d.h_fault_clear.value = 1
+                post.append(lambda: md.fault_clear(en))
         md.step(self.ui, self.uio)
         for f in post:
             f()
@@ -203,15 +220,17 @@ class Lockstep:
 # -----------------------------------------------------------------------------
 
 
-def random_word(rng, referee_heavy=False):
+def random_word(rng, referee_heavy=False, words=128):
     names = [n for n in T.INSTR if n != "halt"] + (["halt"] if rng.random() < 0.05 else [])
     if referee_heavy and rng.random() < 0.5:
-        names = list(refasm.REFEREE_ONLY)
+        names = list(refasm.REFEREE_ONLY) + ["resync", "desync"]
     m = rng.choice(names)
     vals = {}
     for f, _ in T.INSTR[m]["operands"]:
         hi, lo = T.FIELDS[f]
         vals[f] = rng.randrange(1 << (hi - lo + 1))
+    if m in ("jmp", "br", "loop") and rng.random() < 0.97:
+        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT
     if m == "waitd":
         vals["n"] = rng.randrange(0, 12)
     if m in ("tmo", "tmon"):
@@ -231,18 +250,35 @@ def random_config(rng):
 
 
 def random_image(rng, pins, e=0, referee_heavy=False):
-    """A random image for engine e (Referee: 64 words + bounds; Player: 96 words)."""
+    """A random image for engine e, format 5 (Referee: P words + bounds + configuration
+    words; Player: P words, its bound and configuration words 0). Now and then a word the
+    engine does not keep is written nonzero (a Player bound / configuration word, the top
+    nibble of a Referee configuration word): that RUN must be refused."""
     a = refasm.Assembler(None, e)
     if a.has_bounds:
         for b in range(16):
-            a.bounds[b] = (rng.randrange(0, 600), rng.randrange(2), rng.randrange(2))
-    prog = [random_word(rng, referee_heavy) for _ in range(a.words_max)]
+            # ISA v1 D: a signed n_lo and a width (rounding only, or a guard band up to the limit)
+            width = rng.choice([0, 1, rng.randrange(1024)])
+            a.bounds[b] = (rng.randrange(-300, 600) & 0xFFFFF, width, rng.randrange(2))
+    prog = [random_word(rng, referee_heavy, a.words_max) for _ in range(a.words_max)]
     img = a.image(prog)
     # Claim only owned pins most of the time, so RUN usually passes its check.
     owned = {p for p, (o, m) in pins.items() if o == e + 1 and (p < 8 or m == 1)}
+    ca = refasm.claims_addr(e)
     if rng.random() < 0.85:
-        img[-1] = img[-1] & sum(1 << p for p in owned)
+        img[ca] = img[ca] & sum(1 << p for p in owned)
+    if a.has_bounds:  # the Referee's configuration words (TWIN, SHORT: 12 bits each)
+        img[ca + 1:] = [rng.randrange(1 << 12) for _ in range(6)]
+    if rng.random() < 0.05:  # a word the engine does not keep, nonzero
+        k = rng.randrange(ca + 1, len(img)) if a.has_bounds else rng.choice([*range(a.words_max, ca), *range(ca + 1, len(img))])
+        img[k] |= (1 << rng.randrange(12, 16)) if a.has_bounds else 1 << rng.randrange(16)
     return img
+
+
+async def run_check(ls, e, ops=None):
+    """Tick through engine e's RUN check (8 + P + 39 cycles) and a few cycles more."""
+    for _ in range(8 + refasm.image_words(e) + 4):
+        await ls.tick(ops=ops or [])
 
 
 async def random_traffic(ls, rng, cycles):
@@ -263,13 +299,15 @@ async def random_traffic(ls, rng, cycles):
         elif r < 0.22:
             ops.append(("vf",))
         elif r < 0.23:
-            ops.append(("latch", rng.randrange(4)))
+            ops.append(("latch", rng.randrange(16)))  # (16 bounds since slice 10)
         elif r < 0.235:
-            ops.append(("sclear", rng.randrange(4)))
+            ops.append(("sclear", rng.randrange(16)))
         elif r < 0.24:
             ops.append(("lclear",))
-        elif r < 0.245:
+        elif r < 0.243:
             ops.append(("stclear", e))
+        elif r < 0.245:
+            ops.append(("fclear", e))
         elif r < 0.247:
             ops.append(("halt", e))
         elif r < 0.25:
@@ -287,7 +325,8 @@ async def halt_all(ls):
 
 @cocotb.test()
 async def lockstep_random_programs(dut):
-    """Random programs on both engines (the Referee's 64 words + bounds, the Player's 96),
+    """Random programs on both engines (the Referee's P words + bounds + configuration
+    words, the Player's P words; image format 5),
     random pin ownership between them, inputs and host traffic to either engine: RTL ==
     model every cycle. Each round loads both images and runs both, one after the other;
     the host traffic halts and re-runs either engine at random."""
@@ -298,7 +337,13 @@ async def lockstep_random_programs(dut):
     refused, started = [0, 0], [0, 0]
     for prog in range(seeds):
         pins, mux = random_config(rng)
-        glob = refasm.global_image(pins, mux)
+        g = None
+        if rng.random() < 0.5:  # ISA v1 G (slice 10): the non-PASS pulse, usually configured right (owner 3,
+            gpin = rng.randrange(15)  # push-pull); otherwise both RUN checks must refuse the images
+            if rng.random() < 0.85:
+                pins[gpin] = (3, 1)
+            g = (gpin, rng.randint(1, 16), rng.random() < 0.3)
+        glob = refasm.global_image(pins, mux, g=g)
         await halt_all(ls)
         imgs = [random_image(rng, pins, e) for e in (0, 1)]
         bad = [rng.random() < 0.1 for e in (0, 1)]
@@ -306,18 +351,18 @@ async def lockstep_random_programs(dut):
         await ls.load(None, imgs[1], ecrc=(refasm.crc16(imgs[1]) ^ 1) if bad[1] else None, e=1)
         for e in rng.sample([0, 1], 2):  # either order; the second check runs while the first engine runs
             await ls.tick(ops=[("run", e)])
-            for _ in range(110):
-                await ls.tick()
+            await run_check(ls, e)
             if ls.md.eng[e].state == "running":
                 started[e] += 1
             else:
                 refused[e] += 1
         await random_traffic(ls, rng, 400)
-    hi = sorted(p for p in ls.player_pcs if p >= 64)
-    dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, Player pcs >= 64: %d",
-                  seeds, started, refused, ls.cycle, len(hi))
+    hi = [sorted(p for p in pcs if p >= 64) for pcs in ls.pcs]
+    dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, pcs >= 64: Referee %d, Player %d",
+                  seeds, started, refused, ls.cycle, len(hi[0]), len(hi[1]))
     assert min(started) > seeds // 2, "most random images should pass the RUN check"
-    assert len(hi) > 16, "random Player programs must run in words 64..95"
+    for e in (0, 1):  # (a 64-word engine has no words above 63)
+        assert len(hi[e]) >= (refasm.program_words(e) - 64) // 3, f"random programs must run in words 64.. of engine {e}"
 
 
 @cocotb.test()
@@ -358,8 +403,7 @@ async def lockstep_i2c_setup_referee(dut):
     img = a.image(a.assemble((ROOT / "firmware" / "engine" / "i2c_setup_referee.s").read_text()))
     await ls.load(refasm.global_image(), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
     sda = scl = 0
 
@@ -387,7 +431,7 @@ async def lockstep_i2c_setup_referee(dut):
 async def no_writes_during_run_check(dut):
     """A13: from RUN until the engine runs or the check fails, image, global config and
     both expected-CRC writes are refused in hardware. Hammer all four write strobes with
-    corrupting values in every cycle of the 105-cycle check: the check must still pass on
+    corrupting values in every cycle of the (8 + P + 39)-cycle check: the check must still pass on
     the original image, and the image, config and expected CRCs must be unchanged
     (RTL == model every cycle, and read back directly). Done for the Referee's check, then
     for the Player's while the Referee runs (the running Referee's image is hammered too)."""
@@ -397,9 +441,12 @@ async def no_writes_during_run_check(dut):
     src = (ROOT / "firmware" / "engine" / "uart_tx.s").read_text().replace(".equ BIT 1s/115200", ".equ BIT 23")
     imgs = [refasm.Assembler(60e6, e).image(refasm.Assembler(60e6, e).assemble(src)) for e in (0, 1)]
     glob = refasm.global_image({0: (1, 1), 1: (2, 1)})
+    imgs[0][refasm.claims_addr(0) + 1:] = [0x0ABC, 0x0123, 0x0FFF, 0x0800, 0x0145, 0x0F0F]  # configuration words
     await ls.load(glob, imgs[0], e=0)
     # the Player's copy drives pin 1 instead of pin 0 (set 0, v -> set 1, v), claims pin 1
-    imgs[1] = [(w | 1) if (w >> 11) == refasm.T.INSTR["set"]["opcode"] else w for w in imgs[1][:96]] + [0b10]
+    pw1, ca1 = refasm.program_words(1), refasm.claims_addr(1)
+    imgs[1] = [(w | 1) if (w >> 11) == refasm.T.INSTR["set"]["opcode"] else w for w in imgs[1][:pw1]] + imgs[1][pw1:]
+    imgs[1][ca1] = 0b10
     await ls.load(None, imgs[1], e=1)
     # Engine 0's check, then engine 1's while engine 0 runs. Every write strobe is
     # hammered (to either engine, and the config) in every check cycle.
@@ -408,9 +455,10 @@ async def no_writes_during_run_check(dut):
         hits = 0
         while ls.md.eng[target].state == "check":
             k = ls.cycle % 5
-            op = [("ew", rng.randrange(97), rng.randrange(1 << 16), target), ("gw", rng.randrange(8), rng.randrange(1 << 16)),
+            op = [("ew", rng.randrange(refasm.image_words(target)), rng.randrange(1 << 16), target),
+                  ("gw", rng.randrange(8), rng.randrange(1 << 16)),
                   ("gcrc", rng.randrange(1 << 16)), ("ecrc", rng.randrange(1 << 16), target),
-                  ("ew", rng.randrange(97), rng.randrange(1 << 16), 1 - target)][k]
+                  ("ew", rng.randrange(refasm.image_words(1 - target)), rng.randrange(1 << 16), 1 - target)][k]
             if op[0] == "ew" and op[3] != target and ls.md.eng[op[3]].state == "halted":
                 op = ("gw", rng.randrange(8), rng.randrange(1 << 16))  # (a halted engine may be written)
             await ls.tick(ops=[op])
@@ -420,25 +468,97 @@ async def no_writes_during_run_check(dut):
     s = dut.u_sys
     for e in (0, 1):
         en, img = ls.engs[e], imgs[e]
-        n = 64 if e == 0 else 96
+        n, ca = refasm.program_words(e), refasm.claims_addr(e)
         assert [int(en.prog[i].value) for i in range(n)] == img[:n]
         if e == 0:
-            assert [int(en.bnd[i].value) for i in range(32)] == img[64:96]
-        assert int(en.claims.value) == img[96]
+            assert [int(en.bnd[i].value) for i in range(32)] == img[n:ca]
+            assert [int(en.cfg[i].value) for i in range(6)] == img[ca + 1:]
+        assert int(en.claims.value) == img[ca]
         assert int(en.crc_exp_e.value) == refasm.crc16(img)
     assert [int(s.glob[i].value) for i in range(8)] == glob
     assert int(s.g_crc_exp.value) == refasm.crc16(glob)
 
 
 @cocotb.test()
+async def lockstep_queue_poison_tags_and_pc_fault(dut):
+    """Slice 3 in lockstep, directed (random programs reach these only rarely): a second event
+    waits in the queue while the first is read, REL makes it the head unread, and RESYNC must
+    not clear the poison then (REL and the head change clear the read mark); a tag kept across
+    four more captures is invalidated when the fifth reuses its epoch (review 9 F7); events close
+    enough to fill the queue are lost and the gap poisons; and the program ends in a jump to a
+    word past the program (made by hand: the assembler refuses it), which halts the engine with
+    PC_FAULT, read and cleared by the host ('Q' e 2; the 'Q' e 0 clear keeps it). The poison, the
+    tags and the status (bit 8 = PC_FAULT) are compared every cycle."""
+    rng = random.Random(33)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 100ns
+        trig CH1, rise
+        tmon 1023, x16
+        waits
+        tsget X, 0, last     ; event 1: X keeps its epoch from here on
+        tsget Y, 1, rise
+        waitd 30             ; the next rise waits in the queue meanwhile
+        rel                  ; it becomes the head, unread
+        resync               ; no effect: the read mark went with the REL
+        judge 0, raw         ; poisoned (since RUN)
+        ldrc 5
+ev:     tmon 1023, x16
+        waits
+        tsget Y, 1, rise
+        resync
+        judge 0, raw         ; X's epoch is reused by the 4th capture after event 1: flagged
+        rel
+        loop ev
+        halt                 ; replaced below by a jump past the program
+"""
+    a = refasm.Assembler(60e6)
+    prog = a.assemble(src)
+    words = refasm.program_words(0)
+    if words < 128:
+        k = max(i for i, w in enumerate(prog) if w == refasm.encode_word("halt", {}))
+        prog[k] = refasm.encode_word("jmp", {"a": words})
+    img = a.image(prog)
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    seen = {"queued": 0, "invalidated": 0, "lost": 0, "fault": 0}
+    sda = 0
+    for c in range(3000):
+        scl = int(c % 9 < 4)  # a rise every 9 cycles: the queue fills during the WAITD
+        if c % 11 == 0:
+            sda ^= 1
+        md = ls.md.ref
+        ops = []
+        if md.state == "halted" and md.pc_fault and c % 50 == 0:
+            ops = [rng.choice([("fclear", 0), ("stclear", 0)])]
+        await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops)
+        seen["queued"] += len(md.snapq) == 2
+        seen["invalidated"] += md.tag["X"][0] == 1 and md.tag["X"][3] is not None
+        seen["lost"] = md.lost
+        seen["fault"] += md.pc_fault
+        if md.state == "halted" and not md.pc_fault and words < 128:
+            break
+    dut._log.info("queue / poison / tags / PC_FAULT: %s, state %s, pc_fault %d", seen, ls.md.ref.state,
+                  ls.md.ref.pc_fault)
+    assert seen["queued"] and seen["invalidated"] and seen["lost"], seen
+    if words < 128:
+        assert ls.md.ref.state == "halted" and seen["fault"], "the jump past the program halted with PC_FAULT"
+
+
+@cocotb.test()
 async def lockstep_back_to_back_judges(dut):
     """JUDGE is two pipeline cycles (src/engine.v): cycle 2 does the verdict, the push and
-    its FIFO-full check, VERDICT_OVF, the stats update and the L-bit clear together. This
-    runs eight JUDGEs in a row on every clock rise (mixed raw / push modes / stats and
-    non-stats slots), so cycle 2 of one overlaps cycle 1 of the next, with clock rises
-    close enough to lose triggers (L bit), and the host popping, latching and clearing
+    its FIFO-full check, VERDICT_OVF and the stats update together. This runs eight
+    JUDGEs in a row on every clock rise (mixed raw / push modes / stats and non-stats
+    slots), so cycle 2 of one overlaps cycle 1 of the next, with clock rises close enough
+    to fill the snapshot queue and lose captures (ISA v1 P: the snapshot after the gap
+    poisons; the first two JUDGEs of each event come before its RESYNC, so they are
+    poisoned exactly then and after RUN), and the host popping, latching and clearing
     stats and clearing status in the same cycles. RTL == model every cycle, and every
-    popped verdict slot (header with L, and raw m) must equal the model's."""
+    popped verdict slot (header with bit 10 = poisoned, and raw m) must equal the model's."""
     rng = random.Random(21)
     ls = Lockstep(dut, rng)
     await ls.reset()
@@ -447,7 +567,7 @@ async def lockstep_back_to_back_judges(dut):
 .bound 1, max, 200ns
 .bound 2, min, 50ns
 .bound 6, max, 1us             ; slot 6: no stats
-        trig 1, rise
+        trig CH1, rise
 loop:   tmon 1023, x16
         waits
         jt   loop
@@ -455,6 +575,7 @@ loop:   tmon 1023, x16
         tsget Y, 1, rise
         judge 0, raw           ; eight JUDGEs back to back: up to 12 slots per rise
         judge 1
+        resync                 ; the snapshot is read: the rest are not poisoned
         judge 2, raw, nonpass
         judge 6, raw
         judge 0, none
@@ -468,8 +589,7 @@ loop:   tmon 1023, x16
     img = a.image(a.assemble(src))
     await ls.load(refasm.global_image(), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
 
     # instrument the model: what the host pops, and when VERDICT_OVF rises
@@ -483,10 +603,10 @@ loop:   tmon 1023, x16
 
     ls.md.verdict_pop = pop
     j2 = ls.md.ref._judge2
-    l_reports = []  # cycle-2s that reported (and cleared) lost_since = 1
+    l_reports = []  # every cycle 2: was its JUDGE poisoned (header bit 10)
 
     def judge2(jp):
-        l_reports.append(ls.md.ref.lost_since)
+        l_reports.append(jp["poison"])
         j2(jp)
 
     ls.md.ref._judge2 = judge2
@@ -505,33 +625,784 @@ loop:   tmon 1023, x16
             if r < 0.30:
                 ops.append(("vf",))
             elif r < 0.33:
-                ops.append(("latch", rng.randrange(4)))
+                ops.append(("latch", rng.randrange(16)))  # (16 bounds since slice 10)
             elif r < 0.35:
-                ops.append(("sclear", rng.randrange(4)))
+                ops.append(("sclear", rng.randrange(16)))
             elif r < 0.37:
                 ops.append(("stclear",))
             await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops, read_shadow=ls.latched)
             ls.latched = bool(ops) and ops[0][0] == "latch"
             ovf += ls.md.ref.sticky["VERDICT_OVF"]
     hdrs = [v for v in popped if v is not None]
-    dut._log.info("back-to-back judges: %d JUDGEs, %d with L = 1, %d slots popped, LOST %d, "
+    dut._log.info("back-to-back judges: %d JUDGEs, %d poisoned, %d slots popped, LOST %d, "
                   "%d cycles with VERDICT_OVF", len(l_reports), sum(l_reports), len(hdrs), ls.md.ref.lost, ovf)
     assert len(l_reports) >= 400, "eight JUDGEs per clock rise that wasn't lost"
     assert len(hdrs) > 100, "the host should drain plenty of verdicts"
     assert ovf > 0, "the FIFO should overflow (eight JUDGEs per clock rise)"
-    assert ls.md.ref.lost > 0 and sum(l_reports) > 0, "close clock rises should lose triggers, reported in L"
+    assert ls.md.ref.lost > 0 and sum(l_reports) > 1, "close clock rises should fill the queue and poison"
+    assert sum(l_reports) < len(l_reports) - 300, "JUDGEs after RESYNC are not poisoned"
+
+
+@cocotb.test()
+async def lockstep_flag_judge_classifies(dut):
+    """Slice 4 (ISA v1 D, J) in lockstep, as the I2C referee classifies (ISA-V1-DIFF 2.J): a flag
+    JUDGE on guarded bounds (bound 0: min 0 ns with a 20 ns guard, a negative n_lo; bound 1: max
+    100 ns, guards 10 ns) writes C <- PASS, A <- CAN'T TELL at the end of the cycle after issue: the
+    branch right after the JUDGE still reads the old C, a CMP in the JUDGE's cycle 2 loses to the
+    JUDGE's write, two flag JUDGEs back to back overlap. The first event is poisoned (no RESYNC
+    yet): a flag JUDGE ignores the poison. SDA (channel 0) changes d cycles before each SCL rise
+    (channel 1; d <= 0: after it), so PASS, VIOLATION and CAN'T TELL (ORD) all appear; the program
+    pushes 1 / 2 / 3 for them (and 0xEE when the early branch is taken), RTL == model every cycle,
+    and nothing reaches the VERDICT FIFO or the stats."""
+    rng = random.Random(44)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 0ns, 20ns         ; ISA v1 D: n_lo = -20/16, width 40/16
+.bound 1, max, 100ns, 10ns       ; n_lo 86/16, width 20/16
+        trig CH1, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 0, last         ; SDA's last edge
+        tsget Y, 1, rise         ; the SCL rise (the trigger)
+        judge 0, flag            ; poisoned on the first event: answered all the same
+        jc   early               ; the C from BEFORE this JUDGE
+back:   judge 1, flag            ; back to back with judge 0
+        cmp  0x5A                ; writes C in the JUDGE's cycle 2: the JUDGE's write wins
+        ja   indet
+        jc   isok
+        ldsr 2
+        jmp  out
+isok:   ldsr 1
+        jmp  out
+indet:  ldsr 3
+out:    push
+        resync
+        rel
+        jmp  loop
+early:  ldsr 0xEE
+        push
+        jmp  back
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    assert a.bounds[0] == ((-20) & 0xFFFFF, 40, 0) and a.bounds[1] == (86, 20, 1)
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    popped = []
+    pop0 = ls.md.out_pop
+
+    def pop(e=0):
+        v = pop0(e)
+        popped.append(v)
+        return v
+
+    ls.md.out_pop = pop
+    sda = scl = 0
+    for k in range(60):
+        d = rng.choice([-3, -1, 0, 1, 2, 3, 5, 7, 9, 12, 20])
+        for c in range(64):
+            if c == 20 - d:
+                sda ^= 1
+            if c == 20:
+                scl = 1
+            if c == 44:
+                scl = 0
+            ops = [("out",)] if c % 4 == 0 else []
+            await ls.tick(ui=(sda << 4) | (scl << 5), ops=ops)
+    got = {v: popped.count(v) for v in set(popped) if v is not None}
+    st = ls.md.ref.stats
+    dut._log.info("flag judge: pushed %s, C %d A %d", got, ls.md.ref.C, ls.md.ref.A)
+    assert got.get(1) and got.get(2) and got.get(3) and got.get(0xEE), got
+    assert st[0][:3] == [0, 0, 0] and st[1][:3] == [0, 0, 0] and not ls.md.ref.fifo_v
+
+
+@cocotb.test()
+async def lockstep_i2c_fm_referee(dut):
+    """Slice 5 (ISA v1 E2, K) in lockstep: the spike's stateless I2C Fast-mode referee
+    (spike/firmware/i2c_fm_referee.s, assembled by spike/asm_v1.py for this Referee's size) on
+    synthetic I2C traffic (spike/tests/test_ref_i2c.py's generator): `trig CH1, any` + `trigq CH0,
+    any, 1, 1` (every SCL edge, SDA edges only while SCL is high: START and STOP), TSTS level / trise
+    / tfall and flag A, flag JUDGEs (J) on guarded bounds (D), RESYNC. The items of later slices
+    (M, F, W, T) are off in the RTL and in the wrapper alike. Legal traffic, then traffic with
+    intervals down to half their minimum, then with 1-5 cycle glitches; the host pops every verdict. RTL == model every cycle, and
+    the program must see TSTS and TRIGQ events and report all three verdicts."""
+    sys.path[:0] = [str(ROOT / "spike"), str(ROOT / "spike" / "tests")]
+    import asm_v1  # noqa: E402
+    import test_ref_i2c as ri  # noqa: E402
+    words = refasm.program_words(0)
+    a = asm_v1.Assembler(60e6, words)
+    try:
+        img = a.image(a.assemble((ROOT / "spike" / "firmware" / "i2c_fm_referee.s").read_text()))
+    except asm_v1.AsmError as e:  # (a 64-word test engine cannot hold it)
+        dut._log.info("i2c_fm_referee.s does not fit %d words: %s", words, e)
+        return
+    rng = random.Random(55)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    idle = (1 << (4 + ri.SDA)) | (1 << (4 + ri.SCL))
+    ls.ui = idle
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    popped = []
+    pop0 = ls.md.verdict_pop
+
+    def pop():
+        v = pop0()
+        popped.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+    seen = {"tsts": 0, "tsts_a": 0, "trigq": 0}
+    ex0 = ls.md.ref._execute
+
+    def ex(now, inp):  # count what the program does (the model's view; the RTL is compared every cycle)
+        md = ls.md.ref
+        op = T.OPCODES.get(md.img[md.pc] >> 11)
+        r = ex0(now, inp)
+        if op == "tsts":
+            seen["tsts"] += 1
+            seen["tsts_a"] += md.A
+        return r
+
+    ls.md.ref._execute = ex
+    for spread, n, glitches in ((0.0, 6, 0), (0.5, 8, 0), (0.3, 8, 40)):
+        sda, scl = ri.i2c_wave(rng, n, spread)
+        if glitches:  # 1-5 cycle pulses: edges too close to order (TSTS's A), lost events
+            sda, scl = ri.glitchy(sda, scl, rng, glitches)
+        for s_, c_ in list(zip(sda, scl)) + [(1, 1)] * 200:
+            snap = ls.md.ref.snap
+            await ls.tick(ui=(s_ << (4 + ri.SDA)) | (c_ << (4 + ri.SCL)), ops=[("vf",)])
+            if ls.md.ref.snap is not snap and ls.md.ref.snap is not None and \
+                    any(ch == ri.SDA for ch, _ in ls.md.ref.snap["trig"]):
+                seen["trigq"] += 1  # a snapshot triggered by an SDA edge: TRIGQ's term (SCL high)
+    slots, hdrs = [v for v in popped if v is not None], []
+    while slots:  # a header, and its raw m if bit 8 says so
+        h = slots.pop(0)
+        hdrs.append(h)
+        if h >> 8 & 1 and slots:
+            slots.pop(0)
+    kinds = {["INDET", "PASS", "VIOL", "?"][h >> 14] for h in hdrs}
+    dut._log.info("i2c_fm_referee: %d slots popped, verdict kinds %s, %s, LOST %d, poison %d",
+                  len(hdrs), sorted(kinds), seen, ls.md.ref.lost, ls.md.ref.poison)
+    assert ls.md.ref.state == "running"
+    assert seen["tsts"] > 50 and seen["tsts_a"] > 0 and seen["trigq"] > 2, seen
+    assert {"PASS", "VIOL"} <= kinds, kinds
+
+
+@cocotb.test()
+async def lockstep_tsts_and_trigq_directed(dut):
+    """Slice 5 (E2, K) in lockstep, directed at what the I2C traffic reaches rarely: two trigger edges
+    in one cycle (TSTS level of a channel that is one of them: A), edges a cycle apart (ORD), TRIGQ's
+    term (CH2 falls trigger only while CH3 is high), TSTS in the cycle 2 of a flag JUDGE (the JUDGE's A
+    wins), and TSTS issued in nearly every cycle while X is kept from the first event, so that captures
+    land in TSTS cycles and X's epoch is reused under them (review 9 F7: the invalidation is TSGET's
+    exception only). C, A, the tags and the poison are compared every cycle."""
+    rng = random.Random(66)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 50ns
+        trig  CH0|CH1, rise
+        trigq CH2, fall, 3, 1     ; CH2 falls, only while CH3 is high
+        tmon 1023, x16
+        waits
+        tsget X, 0, rise          ; kept: its epoch is reused four captures later
+        ldrc 3
+loop:   tsts 0, level
+        tsts 1, level
+        tsts 0, trise
+        tsts 1, trise
+        tsts 2, tfall
+        tsts 3, level
+        tsget Y, 1, rise
+        judge 0, flag
+        tsts 2, level             ; the flag JUDGE's cycle 2: its A wins
+        jns  loop
+        resync
+        rel
+        loop loop                 ; X kept for four events,
+        tsget X, 0, rise          ; then read again
+        ldrc 3
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    await ls.load(refasm.global_image(), img)
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    seen = {"multi": 0, "own_multi_a": 0, "trigq": 0, "inval_in_tsts": 0}
+    ex0 = ls.md.ref._execute
+
+    def ex(now, inp):
+        md = ls.md.ref
+        op = T.OPCODES.get(md.img[md.pc] >> 11)
+        fx0 = md.tag["X"][0]
+        r = ex0(now, inp)
+        if op == "tsts" and md.snap is not None and len(md.snap["trig"]) > 1:
+            seen["multi"] += 1
+            seen["own_multi_a"] += md.A
+        md._tsts_fx = (op == "tsts", fx0)
+        return r
+
+    ls.md.ref._execute = ex
+    lv = [0, 0, 0, 0]
+    for k in range(160):
+        kind = rng.choice(["same", "adjacent", "apart", "q_high", "q_low", "ch3"])
+        if kind == "same":  # CH0 and CH1 rise in one cycle
+            lv[0] = lv[1] = 1
+        elif kind == "adjacent":
+            lv[0] = 1
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[1] = 1
+        elif kind == "apart":
+            lv[rng.randrange(2)] = 1
+        elif kind in ("q_high", "q_low"):  # CH2 falls with CH3 high (triggers) or low (does not)
+            lv[3] = int(kind == "q_high")
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[2] = 1
+            for _ in range(5):
+                await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            lv[2] = 0
+        else:
+            lv[3] ^= 1
+        for _ in range(rng.choice([5, 8, 13, 21])):
+            md = ls.md.ref
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+            t = getattr(md, "_tsts_fx", (False, 1))
+            if t[0] and not t[1] and md.tag["X"][0]:
+                seen["inval_in_tsts"] += 1  # X invalidated by a capture in a TSTS cycle
+            if md.snap is not None and any(ch == 2 for ch, _ in md.snap["trig"]):
+                seen["trigq"] += 1
+        lv[0] = lv[1] = 0
+        for _ in range(6):
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+    dut._log.info("tsts / trigq directed: %s, LOST %d", seen, ls.md.ref.lost)
+    assert seen["multi"] and seen["own_multi_a"] and seen["trigq"] and seen["inval_in_tsts"], seen
+
+
+@cocotb.test()
+async def lockstep_m_old_young_and_pre_run(dut):
+    """Slice 6 (ISA v1 M, review 7 F2) in lockstep, directed at what random traffic cannot reach (an edge
+    more than Q = 16,384 cycles old) and at the RUN boundary. Run 1: CH1, CH2, CH3 rise after RUN (SEEN),
+    CH2 falls 9,000 and CH3 12,000 cycles later, CH0 rises (the trigger) 17,300 cycles after CH2: X old
+    (stale, SEEN) and Y young give the one-sided answers (min PASS / max VIOLATION with m = +8,192 in the
+    raw slot, the mirror m = -8,192: min VIOLATION / max PASS, J PASS), CH2's fall is fresh but older than
+    M_SPAN at the capture (not YOUNG: CAN'T TELL), CH3's fall is young. Run 2, after a HALT: the judge
+    channel mux moves CH1 to uio_in[0], whose rise comes before the RUN, and CH3 rises during the RUN
+    check: neither is SEEN, so the reported JUDGEs flag them (FX), J takes CH1's rise only as "at least
+    64 cycles" (CAN'T TELL against 100) and CH3's, fresh and less than 64 cycles from the trigger, as exact
+    (VIOLATION against 50); CH2's rise, old and not SEEN, is no interval for a reported JUDGE (FX) and
+    only "at least 64 cycles" before the trigger for J (CAN'T TELL against 100), and nothing against
+    CH3's rise (young but not SEEN: A). Then RUNs with a CH2 edge reported around the start cycle: one
+    latched in the start cycle itself is SEEN, earlier ones are not. The tags (OLD-OK, YOUNG, SEEN, valid) and C / A are compared every cycle,
+    the VERDICT FIFO at every pop, and the stats' min / max skip every one-sided verdict."""
+    rng = random.Random(77)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 10us
+.bound 1, max, 10us
+.bound 2, min, 50          ; J (cycles)
+.bound 3, min, 100         ; J (cycles)
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 1, rise   ; CH1's rise to the trigger
+        resync
+        tsget Y, 0, rise
+        judge 0, raw
+        judge 1
+        judge 3, flag
+        tsget X, 0, rise   ; the mirror
+        tsget Y, 1, rise
+        judge 0
+        judge 1, raw
+        tsget X, 2, rise   ; CH2's rise to its fall
+        tsget Y, 2, fall
+        judge 0
+        tsget X, 3, rise   ; CH3's rise to the trigger
+        tsget Y, 0, rise
+        judge 0
+        judge 2, flag
+        tsget X, 2, rise   ; CH2's rise to CH3's fall
+        tsget Y, 3, fall
+        judge 1
+        tsget Y, 0, rise   ; CH2's rise to the trigger (run 2: old and not SEEN)
+        judge 0
+        judge 3, flag
+        tsget Y, 3, rise   ; CH2's rise to CH3's rise (run 2: during the check, young, not SEEN)
+        judge 2, flag
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    glob = refasm.global_image()
+    await ls.load(glob, img)
+    words, flags = [], []
+    md = ls.md.ref
+    pop0, j2 = ls.md.verdict_pop, md._judge2
+
+    def pop():
+        v = pop0()
+        words.append(v)
+        return v
+
+    def parse(ws):
+        """-> headers, raw slots (a header with bit 8 set is followed by its raw m)"""
+        hs, rs, k = [], [], 0
+        while k < len(ws):
+            hs.append(ws[k])
+            if ws[k] >> 8 & 1:
+                rs.append(ws[k + 1])
+                k += 1
+            k += 1
+        return hs, rs
+
+    def judge2(jp):
+        r = j2(jp)
+        if r is not None:
+            flags.append((jp["b"], r, jp["mside"]))
+        return r
+
+    ls.md.verdict_pop, md._judge2 = pop, judge2
+    lv = [0, 0, 0, 0]
+    uio = 0
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            if at and c in at:
+                at[c]()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), uio=uio, ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running"
+    t2 = 60  # run 1: CH2 rises here
+    await run_for(t2 + 17300 + 200, {50: flip(1), t2: flip(2), 100: flip(3), t2 + 9000: flip(2), 12100: flip(3),
+                                       t2 + 17300: flip(0), t2 + 17330: flip(0)})
+    assert ls.md.ref.state == "running"
+    n1 = len(words)
+    # run 2: HALT, CH1 -> uio_in[0] (low: the mux makes CH1 fall), uio_in[0] rises, RUN; CH3 (low since
+    # run 1) rises during the RUN check, 20 cycles before the start; CH0 rises 20 cycles after it
+    await ls.tick(ops=[("halt", 0)])
+    await ls.tick()
+    glob2 = refasm.global_image(mux=[0, 1, 0, 0])
+    await ls.tick(ops=[("gw", 6, glob2[6])])
+    await ls.tick(ops=[("gcrc", refasm.crc16(glob2))])
+    await run_for(40)
+    uio = 1
+    await run_for(30)
+    await ls.tick(ops=[("run",)])
+    check = 8 + refasm.image_words(0)
+    await run_for(check - 20, {check - 21: flip(3)})
+    while ls.md.ref.state != "running":
+        await run_for(1)
+    await run_for(200, {20: flip(0), 50: flip(0)})
+    run1, raws = parse(words[:n1])
+    run2, _ = parse(words[n1:])
+    await ls.tick(ops=[("latch", 0)])
+    await ls.tick(read_shadow=True)
+    await ls.tick(ops=[("latch", 1)])
+    await ls.tick(read_shadow=True)
+
+    def v(h):
+        return (["INDET", "PASS", "VIOL"][h >> 14], h >> 4 & 15, h >> 13 & 1, h >> 12 & 1)
+
+    dut._log.info("M: run 1 %s raws %s; run 2 %s; flag JUDGEs %s", [v(h) for h in run1], raws,
+                  [v(h) for h in run2], flags)
+    r1 = [v(h) for h in run1]
+    # run 1: one event (CH2's rise to its fall: X stale, so FX)
+    assert r1[:8] == [("PASS", 0, 0, 0), ("VIOL", 1, 0, 0), ("VIOL", 0, 0, 0), ("PASS", 1, 0, 0),
+                      ("INDET", 0, 1, 0), ("PASS", 0, 0, 0), ("VIOL", 1, 0, 0), ("PASS", 0, 0, 0)], r1
+    assert raws[:2] == [8192, 0x10000 - 8192], raws
+    assert flags[:4] == [(3, (1, 0), 1), (2, (1, 0), 1), (3, (1, 0), 1), (2, (0, 1), 0)], flags
+    r2 = [v(h) for h in run2]
+    assert r2[0] == ("INDET", 0, 1, 0) and r2[1] == ("INDET", 1, 1, 0), r2  # CH1's rise not SEEN: FX
+    assert flags[4:8] == [(3, (0, 1), 1), (2, (0, 0), 0), (3, (0, 1), 1), (2, (0, 1), 0)], flags
+    assert r2[-1] == ("INDET", 0, 1, 0), r2  # CH2's old rise, not SEEN: no M answer for a reported JUDGE
+    st = ls.md.ref.stats
+    assert st[0][3] is None and st[1][3] is None, st  # min / max skip the one-sided verdicts
+    # M1 at the start cycle: RUN again with a CH2 edge at offsets around the start
+    hit = 0
+    for k in range(12):  # (CH2 toggles once per RUN: each offset with a rise and with a fall)
+        await ls.tick(ops=[("halt", 0)])
+        await ls.tick()
+        await ls.tick(ops=[("run",)])
+        c, t0 = 1, None
+        while ls.md.ref.state != "running":
+            if c == check - 6 + k // 2:
+                flip(2)()
+            t0 = ls.md.now
+            await run_for(1)
+            c += 1
+        e = lv[2] ^ 1  # the edge: 0 rise, 1 fall
+        ed = ls.md.ref.edge
+        hit += ed.ts[2][e] == (t0 & 0xFFFF) and ed.seen[2][e]
+        await run_for(60, {20: flip(0), 40: flip(0)})
+    assert hit == 2, hit  # a rise and a fall, each latched in the start cycle
+
+
+@cocotb.test()
+async def lockstep_f_taint_old_young_and_open(dut):
+    """Slice 7 (ISA v1 F, the short-level taint) in lockstep, directed at what the I2C traffic reaches
+    rarely, with SHORT = 10 on CH0 and 5 on CH1-CH3 (written straight into the image's configuration
+    words P + 37 / 38; the test assembler leaves them 0). CH1 pulses high for 3 cycles (its rise and fall
+    are tainted), CH2 rises cleanly; both are old (more than Q = 16,384 cycles) when CH3 rises (clean,
+    young) and, 400 cycles later, CH0 rises: the trigger. Right after the capture, X = CH3's rise and
+    Y = CH0's rise: the level after the trigger is still open and not yet longer than SHORT, so Y is
+    tainted (FY). X = CH2's old clean rise, Y = CH3's young rise: the one-sided M answer. X = CH1's old
+    TAINTED rise: no M answer, X flagged (a reported JUDGE and a flag JUDGE alike). Then the first pair
+    again, the trigger's level now longer than SHORT: clean, an exact answer. AGE, the short bits and both
+    tags' taint are compared every cycle; the taint of X and Y at each JUDGE is checked against the plan."""
+    rng = random.Random(88)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, min, 10us
+.bound 1, max, 10us
+.bound 2, min, 50          ; J (cycles)
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 3, rise   ; CH3's young rise to the trigger, read at once: Y's level still open and short
+        tsget Y, 0, rise
+        judge 1
+        tsget X, 2, rise   ; CH2's old clean rise to CH3's young rise: the one-sided answer
+        tsget Y, 3, rise
+        judge 0
+        tsget X, 1, rise   ; CH1's old rise, tainted by its 3-cycle pulse: flagged
+        judge 0
+        judge 2, flag
+        tsget X, 3, rise   ; the trigger again: its level is now longer than SHORT, clean
+        tsget Y, 0, rise
+        judge 1
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    p = refasm.image_words(0) - 39
+    assert len(img) == p + 39, (len(img), p)
+    img[p + 37] = (5 << 6) | 10  # {SHORT1, SHORT0}
+    img[p + 38] = (5 << 6) | 5  # {SHORT3, SHORT2}
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    seen = []
+    j0 = md._judge
+
+    def judge(f):  # the taint of X and Y as this JUDGE issues (the model's; the RTL's is compared every cycle)
+        seen.append((f["b"], md._tainted(md.tag["X"]), md._tainted(md.tag["Y"])))
+        return j0(f)
+
+    md._judge = judge
+    lv = [0, 0, 0, 0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            if at and c in at:
+                at[c]()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running" and md.short == [10, 5, 5, 5], md.short
+    t3 = 17460  # CH3 rises here, the trigger 400 cycles later
+    await run_for(t3 + 400 + 300, {50: flip(1), 53: flip(1), 60: flip(2), t3: flip(3), t3 + 400: flip(0)})
+    assert md.state == "running"
+    dut._log.info("F: taint at each JUDGE (bound, X, Y): %s", seen)
+    assert seen[:5] == [(1, 0, 1), (0, 0, 0), (0, 1, 0), (2, 1, 0), (1, 0, 0)], seen
+
+
+@cocotb.test()
+async def lockstep_w_windows_before_after_and_queued(dut):
+    """Slice 8 (ISA v1 W, close-edge windows) in lockstep, with TWIN written straight into the image's
+    configuration words (the test assembler leaves them 0): CH0 rise 6 / fall 2, CH1 rise 8 / fall 4,
+    CH2 3 / 3, CH3 0 / 0. The trigger is CH0's rise. Directed part: one CH1 edge per event at an offset
+    from the trigger of -9 .. +10 cycles; the expected flag W is computed HERE from the spec's rule (before
+    the trigger: 2 .. TWIN[CH0][rise] cycles; after it: 2 .. TWIN[CH1][that edge's direction]; 0-1 apart:
+    ORD, not W) and checked when every window has closed; the trigger's own channel never counts (a CH0
+    fall 2 cycles after the trigger, inside TWIN[CH0][fall]). Random part: CH1-CH3 edges around triggers
+    that come close together, so that a second snapshot is queued (q1) and the released head after REL
+    are marked too. And a stale edge never counts on the before side: a CH1 edge 65,539 cycles before the
+    trigger looks 3 cycles old through the 16-bit wrap. The head's W is compared with the model every cycle and the program branches on it
+    (`jw`), so the pc checks the branch reads the same W."""
+    rng = random.Random(99)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tmon 30            ; let every window close (TWIN <= 8 here)
+        waitp 0, 1         ; (input 0 stays low: this times out)
+        jw   isw
+        rel
+        jmp  loop
+isw:    rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    p = refasm.image_words(0) - 39
+    twin = [(6, 2), (8, 4), (3, 3), (0, 0)]  # (rise, fall) per channel
+    for ch, (wr, wf) in enumerate(twin):
+        img[p + 33 + ch] = (wf << 6) | wr
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    lv = [0, 0, 0, 0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)))
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running" and md.twin == [list(t) for t in twin], md.twin
+    got, want = [], []
+    T = 20  # the trigger's cycle inside each 200-cycle event
+    for o in list(range(-9, 11)) + ["own"]:
+        at = {T: [flip(0)]}  # CH0 rises: the trigger
+        if o == "own":
+            at[T + 2] = [flip(0)]  # CH0 falls 2 cycles later: the trigger's own channel never counts
+            want.append(0)
+        else:
+            at[T + 60] = [flip(0)]  # (CH0 falls long after every window)
+            rise = lv[1] == 0  # this CH1 edge's direction
+            at.setdefault(T + o, []).append(flip(1))
+            win = twin[0][0] if o < 0 else twin[1][0 if rise else 1]  # before: the trigger's window
+            want.append(int(2 <= abs(o) <= win))
+        await run_for(T + 26, {k: v for k, v in at.items() if k < T + 26})
+        got.append(md._close())  # every window has closed: W is final
+        await run_for(200 - T - 26, {k - T - 26: v for k, v in at.items() if k >= T + 26})
+    # a stale edge never counts: CH1's edge 65,539 cycles before the trigger reads as 3 cycles old
+    # through the 16-bit timestamp's wrap, inside TWIN[CH0][rise] = 6, but it is stale
+    at = {0: [flip(1)], 65539: [flip(0)]}
+    await run_for(65539 + 26, at)
+    got.append(md._close())
+    want.append(0)
+    await run_for(150, {34: [flip(0)]})
+    dut._log.info("W directed: got %s want %s", got, want)
+    assert got == want, (got, want)
+    # random part: triggers 4-15 cycles apart (q1 queued), other channels' edges around them
+    for ev in range(30):
+        at = {}
+        t = 10
+        for k in range(rng.choice([1, 2, 2, 3])):
+            at.setdefault(t, []).append(flip(0))
+            at.setdefault(t + 2, []).append(flip(0))
+            t += rng.randint(4, 15)
+        for _ in range(rng.randint(1, 4)):
+            at.setdefault(rng.randint(0, t + 12), []).append(flip(rng.choice([1, 2, 3])))
+        await run_for(t + 150, at)
+    assert md.state == "running"
+
+
+@cocotb.test()
+async def lockstep_t_tnow_long_side_liveness_and_live_stale(dut):
+    """Slice 9 (ISA v1 T, `tnow`) in lockstep. The trigger is CH0's fall; X = that fall; the program waits 150
+    cycles (or until CH0 rises: `waitp` on input 12, CH0's level), then `tnow Y` and judges max 100 / min 100
+    cycles; while CH0 is still low it waits up to 16,368 more cycles and judges again. Lows of 50 and 120
+    cycles have ended before the TNOW: X is no longer its channel's latest edge, so both JUDGEs are CAN'T
+    TELL (FX), the liveness check. A low of 300 cycles is still going on: max VIOLATION / min PASS, m = NOW
+    - X exact (the raw slot). A low of 17,000 cycles: the same at the first TNOW, and at the second X's
+    register has gone stale (its LIVE stale bit, review 9 F1): m = +8,192, one-sided. Never a max PASS or a
+    min VIOLATION. The 300-cycle low comes after a 17,000-cycle idle, so the rise register is stale while X
+    (the fall) is fresh: the live stale bit must be X's own kind's. Each event starts poisoned (DESYNC at
+    the end of the previous one) and runs `tnow` then RESYNC first: `tnow` is not a read of the snapshot,
+    so that RESYNC leaves the poison (the poison is compared every cycle). The NOW tags are compared every
+    cycle, the verdicts here."""
+    rng = random.Random(111)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    src = """
+.bound 0, max, 100
+.bound 1, min, 100
+        trig CH0, fall
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tnow Y             ; not a read of the snapshot: this RESYNC must not clear the poison
+        resync
+        tsget X, 0, fall
+        resync             ; (the snapshot read: clears the poison)
+        tmon 150
+        waitp 12, 1        ; CH0 back high ends the wait early
+        tnow Y
+        judge 0, raw
+        judge 1
+        tmon 1023, x16
+        waitp 12, 1
+        jnt  done          ; CH0 rose: no second TNOW
+        tnow Y
+        judge 0, raw
+        judge 1
+done:   desync             ; poisoned again: the next event's first RESYNC must leave it so
+        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    lv = [1, 0, 0, 0]  # CH0 idles high
+    ls.ui = 1 << 4
+    await ls.load(refasm.global_image(), img)
+    md = ls.md.ref
+    words = []
+    pop0 = ls.md.verdict_pop
+
+    def pop():
+        v = pop0()
+        words.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert md.state == "running"
+    for low in (50, 120, 300, 17000):
+        if low == 300:  # a long idle first: CH0's rise register is stale while its fall (X) is fresh
+            await run_for(17000)
+        await run_for(low + 400, {10: [flip(0)], 10 + low: [flip(0)]})
+    hs, raws, k = [], [], 0
+    while k < len(words):
+        if words[k] is None:
+            k += 1
+            continue
+        hs.append(words[k])
+        if words[k] >> 8 & 1:
+            raws.append(words[k + 1])
+            k += 1
+        k += 1
+    v = [(["INDET", "PASS", "VIOL"][h >> 14], h >> 4 & 15, h >> 13 & 1) for h in hs]
+    dut._log.info("T: verdicts %s raws %s", v, raws)
+    assert v == [("INDET", 0, 1), ("INDET", 1, 1), ("INDET", 0, 1), ("INDET", 1, 1),
+                 ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0), ("VIOL", 0, 0), ("PASS", 1, 0)], v
+    assert 150 <= raws[2] < 170 and 150 <= raws[3] < 170 and raws[4] == 8192, raws
+
+
+@cocotb.test()
+async def lockstep_stats_16_bounds_and_g_pulse(dut):
+    """Slice 10 (ISA v1 stats, G) in lockstep. The program judges CH1's rise to the trigger (CH0's rise)
+    against all 16 bounds, half of them first while poisoned (a DESYNC before the first JUDGEs of an event:
+    those count in the poisoned counter only), with limits that give PASS, VIOLATION and CAN'T TELL; then
+    the host latches every slot and reads all 6 shadow words (compared with the model: pass, viol, indet,
+    min, max (bounds 0-3 only), poisoned), clears a few and reads again. Bounds 4-15 judge the mirrored
+    pair (m = -gap), so a min / max wrongly kept for them would change bounds 0-3's. The G pulse is enabled on
+    uo pin 10 (length 5), then VIOLATION-only on uio pin 2 (length 16): the pads are compared every
+    cycle, and the pulse must be seen. Last, an enabled G whose pin is NOT configured for it (owner 1):
+    the RUN check refuses the image."""
+    rng = random.Random(1010)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    bounds = "".join(f".bound {b}, {'min' if b % 2 else 'max'}, {(20, 300, 40)[b % 3]}\n" for b in range(16))
+    src = bounds + """
+        trig CH0, rise
+loop:   tmon 1023, x16
+        waits
+        jt   loop
+        tsget X, 1, rise
+        resync
+        tsget Y, 0, rise
+        desync             ; poisoned: the next 8 JUDGEs count as poisoned
+""" + "".join(f"        judge {b}\n" for b in range(8)) + """        resync
+""" + "".join(f"        judge {b}\n" for b in range(4)) + """        tsget X, 0, rise   ; the mirror for bounds 4-15: m = -gap, so a min / max kept for
+        tsget Y, 1, rise   ; them (they have none) would show in bounds 0-3's
+""" + "".join(f"        judge {b}\n" for b in range(4, 16)) + """        rel
+        jmp  loop
+"""
+    a = refasm.Assembler(60e6)
+    img = a.image(a.assemble(src))
+    md = ls.md.ref
+    lv = [0, 0, 0, 0]
+    seen_g = [0]
+
+    async def run_for(n, at=None):
+        for c in range(n):
+            for f in (at or {}).get(c, ()):
+                f()
+            ops = [("vf",)] if ls.md.ref.fifo_v else []
+            await ls.tick(ui=sum(b << (4 + i) for i, b in enumerate(lv)), ops=ops)
+            seen_g[0] += md.g_left > 0
+
+    def flip(ch):
+        return lambda: lv.__setitem__(ch, lv[ch] ^ 1)
+
+    async def read_all():
+        for slot in range(16):
+            await ls.tick(ops=[("latch", slot)])
+            await ls.tick(read_shadow=True)
+
+    for g, pins in (((10, 5, False), {10: (3, 1)}), ((2, 16, True), {2: (3, 1)})):
+        await halt_all(ls)
+        await ls.load(refasm.global_image(pins, g=g), img)
+        await ls.tick(ops=[("run",)])
+        await run_check(ls, 0)
+        assert md.state == "running", md.state
+        for k, gap in enumerate((30, 120, 250, 400, 30, 600)):  # CH1 rises `gap` cycles before CH0
+            await run_for(gap + 300, {10: [flip(1)], 10 + gap: [flip(0)], 40 + gap: [flip(0)], 60 + gap: [flip(1)]})
+        await read_all()
+        st = [list(x) for x in md.stats]  # (before the clears)
+        for slot in (0, 5, 15):
+            await ls.tick(ops=[("sclear", slot)])
+        await read_all()
+        assert all(md.stats[b][k] in (0, None) for b in (0, 5, 15) for k in range(6)), md.stats
+    assert seen_g[0] > 20, seen_g
+    assert all(st[b][5] > 0 for b in range(8)) and all(sum(st[b][:3]) > 0 for b in range(16)), st
+    # an enabled pulse on a pin that is not configured for it: the RUN check refuses
+    await halt_all(ls)
+    await ls.load(refasm.global_image({10: (1, 1)}, g=(10, 5, False)), img)
+    await ls.tick(ops=[("run",)])
+    for _ in range(400):
+        await ls.tick()
+        if md.state != "check":
+            break
+    assert md.state == "halted" and md.crc_fail, (md.state, md.crc_fail)
 
 
 @cocotb.test()
 async def lockstep_player_alongside_referee(dut):
     """The Player's referee instructions while the Referee judges. The Referee runs the
     section 5.3 referee (firmware/engine/i2c_setup_referee.s) on a synthetic bus; the
-    Player runs random 96-word programs in which half the words are TRIG, REL, TSGET,
+    Player runs random P-word programs in which half the words are TRIG, REL, TSGET,
     JUDGE or WAITS. RTL == model every cycle for both engines: the Player's TRIG must not
     arm anything, its WAITS ends only by its timeout, its TSGET writes 0, its JUDGE
     neither reaches the Referee's VERDICT FIFO and stats nor sets anything, and its RUN
     (it is re-run often) must not clear edge_ts's `missed` under the running Referee.
-    The Player's pc must reach words 64..95 and wrap from 95 to 0."""
+    The Player's pc must reach words 64..P-1 and wrap from P-1 to 0."""
     rng = random.Random(31)
     ls = Lockstep(dut, rng)
     await ls.reset()
@@ -541,17 +1412,16 @@ async def lockstep_player_alongside_referee(dut):
     glob = refasm.global_image(pins)
     await ls.load(glob, ref_img, e=0)
     await ls.tick(ops=[("run", 0)])
-    for _ in range(110):
-        await ls.tick()
+    await run_check(ls, 0)
     assert ls.md.ref.state == "running"
     sda = scl = 0
     wraps = waits_to = player_runs = 0
     for rnd in range(12):
         img = random_image(rng, pins, 1, referee_heavy=True)
-        # words 64..95 straight-line (no jump, branch, loop or halt) and an occasional
-        # jump to 63, so the pc runs through the top bank and wraps from 95 to 0
+        # words 64..P-1 straight-line (no jump, branch, loop or halt) and an occasional
+        # jump to 63, so the pc runs through the top banks and wraps from P-1 to 0
         ctl = {T.INSTR[m]["opcode"] for m in ("jmp", "br", "loop", "halt")}
-        for w in range(64, 96):
+        for w in range(64, refasm.program_words(1)):
             if img[w] >> 11 in ctl:
                 img[w] = 0  # nop
         for w in rng.sample(range(0, 63), 3):
@@ -573,7 +1443,7 @@ async def lockstep_player_alongside_referee(dut):
             before = (p1.state, p1.pc)
             ops = [("in", rng.randrange(256), 1)] if rng.random() < 0.05 else []
             await ls.tick(ui=(sda << 4) | (scl << 5) | rng.randrange(16), ops=ops)
-            if before[0] == "running" and before[1] == 95 and p1.pc == 0:
+            if before[0] == "running" and before[1] == p1.words - 1 and p1.pc == 0:
                 wraps += 1
             if before[0] == "running" and p1.state == "running" and T.OPCODES.get(p1.img[before[1]] >> 11) == "waits" \
                     and p1.pc != before[1]:
@@ -583,7 +1453,7 @@ async def lockstep_player_alongside_referee(dut):
     st = ls.md.ref.stats[0]
     hi = sorted(p for p in ls.player_pcs if p >= 64)
     dut._log.info("player alongside referee: Referee %d PASS / %d VIOL / %d INDET, LOST %d; Player: %d pcs >= 64, "
-                  "%d wraps 95 -> 0, %d WAITS timeouts", st[0], st[1], st[2], ls.md.ref.lost, len(hi), wraps, waits_to)
+                  "%d wraps P-1 -> 0, %d WAITS timeouts", st[0], st[1], st[2], ls.md.ref.lost, len(hi), wraps, waits_to)
     assert ls.md.ref.state == "running", "the Referee kept running"
     assert st[0] > 0 and st[1] > 0 and st[2] > 0, "the Referee judged the bus (all three verdicts)"
-    assert len(hi) > 16 and wraps > 0 and waits_to > 0, "the Player ran words 64..95, wrapped and timed out WAITS"
+    assert len(hi) >= (refasm.program_words(1) - 64) // 2 and wraps > 0 and waits_to > 0, "the Player ran words 64.., wrapped and timed out WAITS"

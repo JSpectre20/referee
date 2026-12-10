@@ -33,19 +33,24 @@ grep -q "^PASS: all checks" fpga/sim/out/sim.log
 echo "== ILA check of the simulated capture (tools/ila_check.py)"
 # The simulated ILA clock is 1 / 4.167 ns; the simulated chip clock 1 / 16.667 ns (20 ppm
 # from 60 MHz). The pads are ideal in simulation: skew 0.5 ns is already generous.
+# the CRC of the image gen_packets.py loaded (same assembler, same source), never a constant
+CRC=$(python3 -c "import sys; sys.path.insert(0, 'tools'); import referee_host as h, refasm; \
+from pathlib import Path; g, img, n = h.build(Path('firmware/engine/i2c_setup_referee.s').read_text()); \
+print(format(refasm.crc16(img), '04x'))")
 cat > fpga/sim/out/ila_run/run.json <<'JSON'
 {
   "board": "simulation (fpga/sim/tb_fpga.v)",
   "ila_clock_hz": 239980801.536,
   "chip_clock_hz": 60000000,
   "skew_ns": 0.5, "aperture_ns": 0.25, "ppm": 50,
-  "firmware": "firmware/engine/i2c_setup_referee.s", "image_crc16": "4622",
+  "firmware": "firmware/engine/i2c_setup_referee.s", "image_crc16": "__CRC__",
   "push": "nonpass",
   "rule": {"name": "tSU;DAT", "trigger": "scl", "trigger_edge": "rise", "ref": "sda",
            "ref_edge": "last", "kind": "min", "bound_ns": 100, "slot": 0},
   "files": {"csv": "ila.csv", "verdicts": "verdicts.jsonl"}
 }
 JSON
+sed -i "s/__CRC__/$CRC/" fpga/sim/out/ila_run/run.json
 python3 tools/ila_check.py fpga/sim/out/ila_run --brief | tee fpga/sim/out/ila_check.log
 tail -1 fpga/sim/out/ila_check.log | grep -qx PASSED
 echo "== negative control: the same capture against a 30 ns bound must FAIL"
