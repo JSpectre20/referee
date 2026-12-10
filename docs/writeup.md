@@ -77,7 +77,7 @@ that to 0.19 ns on one endpoint, and the second fix (a registered readback addre
 (+1.80 ns) but its gate-level test failed, 12 of 17 (ledger rows 30 and 31). With both fixed, run
 44425384876 (19 November) is green throughout: +1.34 ns at the slow corner at 60 MHz, 54.4% of the
 core, a 1 h 43 min build, precheck, and the gate-level tests with every flip-flop starting at X and
-with them starting at 0, at 1 and at random. This is the chip on `main`, and the fallback
+with them starting at 0, at 1 and at random. It was the chip on `main` until 10 December (tag `v0.3-chip`) and is the fallback
 ([`docs/fallback.md`](fallback.md)).
 
 **RTL v1, variant A (2-5 December, branch `rtl-v1`).** The same chip, with ISA v1 built in eleven
@@ -547,15 +547,17 @@ is where the AI's part is stated.
 
 - No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
   Vivado or onto a board. The held-out round has not run yet (25 December - 5 January).
-- The chip on `main` is ISA v0.3 (+1.34 ns at 60 MHz, 54.4%, gate level included; run
-  44425384876). On the RTL v1 branch slices 1-10 are built: the sizes, image format 5, the v1 decode
+- Since 10 December the chip on `main` is RTL v1 variant A, slices 1-10 (run 48285742617, below); the
+  fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
+  44425384876). Slices 1-10 were built in turn: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
   and qualified trigger (slice 5) and idle-safe judging (slice 6): +1.59 ns, 67.5%, gate level from
   all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). Slices 7-10 add the short-level taint (F), the close-edge
   windows (W), `tnow` (T), and the stats for all 16 bounds and the G pin. Their first full build (run 48212126635) met the slow corner by only
   +0.83 ns, below the +1 ns rule; the slowest path (REL from the fetched instruction into the snapshot queue's 360
-  flip-flops) was restructured with no change of function (a Yosys equivalence check) and is measured by the next build.
+  flip-flops) was restructured with no change of function (a Yosys equivalence check); the next build (run 48285742617)
+  met it with +2.03 ns at 80.2% of the core, with precheck and gate level from all five starts.
   T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
   verdict in 16 million cycles), not proved, and not yet in the hardware proof.
   Variants B and C have not been built.
@@ -613,6 +615,7 @@ is where the AI's part is stated.
 | 8 December | slice 8 built: close-edge windows (W): flag W from the image's windows, before and after the trigger, every open snapshot marked, a register the branch reads; the expected W computed from the spec's rule in the lockstep test, P-W1 / P-W2 proved |
 | 8 December | slice 9 built: `tnow` (T): a max bound on a level still going on, the long side only, the live stale bit, the NOW tag's validity (N1); the configuration words now reset (found by the slice's test) |
 | 9 December | slice 10 built (the last MUST): counters for all 16 bounds with a separate poisoned counter, the host reads any bound; the G pin pulses on every non-PASS verdict, on a pin no engine can own; lockstep with G in random configurations, formal for the stats and the pulse |
+| 9-10 December | independent review 11 (no wrong verdict found; the host port's limit on bounds 4-15 fixed, two converse engine properties added); the REL path into the snapshot queue restructured (equivalence-checked); run 48285742617 green: +2.03 ns at the slow corner, 80.2% of the core, precheck, gate level from all five starts; RTL v1 merged into `integration` and `main` (the v0.3 chip kept under the tag `v0.3-chip`) |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).
@@ -702,8 +705,8 @@ Everything in this section is planned, not a result.
 4 (the guard band and the verdict as a branch condition), 5 (snapshot tests and the second trigger
 term), 6 (idle-safe judging), 7 (the per-channel short-level flag), 8 (close-edge windows), 9
 (`tnow`), 10 (count-only statistics for every bound and a pin that pulses on every non-PASS
-verdict). Still to do: a green build of slices 1-10 (the first one missed the +1 ns rule; see
-section 11), the tick-level proof of `tnow` (T3), and, should-have and the first to cut, 11:
+verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Still to do: the
+tick-level proof of `tnow` (T3), and, should-have and the first to cut, 11:
 separate shift registers and the Player's CRC / parity unit. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
