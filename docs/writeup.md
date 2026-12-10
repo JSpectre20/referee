@@ -24,7 +24,8 @@ The third value is the point, because it makes a promise possible:
 **Referee is built never to give a wrong timing verdict: when the measurement cannot settle it,
 the chip answers CAN'T TELL.**
 Proved for two kinds of interval on the chip's own RTL (unbounded, under written assumptions);
-tested for the others; the ISA v1 referees so far only on the reference model.
+tested for the others. The ISA v1 referees (I2C Fast-mode, SPI, UART) run on the chip's RTL,
+and an independent oracle checks every PASS and VIOLATION they give against the true interval.
 
 A chip that samples pins with its own clock cannot know when an edge happened to better than about
 a clock cycle, and a sample taken right at an edge can go either way. A two-valued checker hides
@@ -202,11 +203,14 @@ model (section 4) and a reviewer's own check; they are not formally proved.
 | Generated ISA | one YAML file generates the RTL constants, the assembler tables, the model's tables and the instruction table in the docs | nothing can drift apart |
 | Chip tests | cocotb tests through the pins (14 on the one-engine chip, 13 of them also on its gate-level netlist; 17 on the two-engine chip, all of them also on its gate-level netlist in CI except one timing-only test; 19 on RTL v1 with slice 3, all but two at gate level: one timing-only test and one that reads RTL parameters a netlist no longer has; flip-flops starting at X, 0, 1 and random), including two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
 | Firmware on the model | every protocol program against a device model written from the protocol, with negative controls (a bit time 3% off, the wrong clock phase) | a program counts only if an independent device accepts it |
-| Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed | a verdict about the wrong pair of edges is the worst failure a referee can have |
+| Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed. Since 10 December the I2C Fast-mode, SPI and UART referees also run on the chip's RTL in lockstep, and the same oracle checks every verdict the RTL gives; the I2C one also runs through the chip's pins | a verdict about the wrong pair of edges is the worst failure a referee can have |
 | Guard-band brute force | see below | the guard formulas must not share their assumptions with their test |
 | Independent reviews | adversarial reviews by a second AI that did not write the code, with their own fuzzers (section 9) | a test written with the code shares its blind spots |
 
-A lockstep test cannot find a bug that the model shares with the RTL. Several of the bugs below
+A lockstep test cannot find a bug that the model shares with the RTL. That is why the referee
+programs' lockstep tests also run the oracle on the RTL's verdicts: a UART or I2C program with its
+order test removed makes the same mistakes in the model and the RTL, the lockstep stays equal, and
+the oracle still catches it (10 December). Several of the bugs below
 were found by the layers that do not share the model: the proofs, the independent oracles, the
 waveform brute force and reviews against the specification text.
 
@@ -616,6 +620,7 @@ is where the AI's part is stated.
 | 8 December | slice 9 built: `tnow` (T): a max bound on a level still going on, the long side only, the live stale bit, the NOW tag's validity (N1); the configuration words now reset (found by the slice's test) |
 | 9 December | slice 10 built (the last MUST): counters for all 16 bounds with a separate poisoned counter, the host reads any bound; the G pin pulses on every non-PASS verdict, on a pin no engine can own; lockstep with G in random configurations, formal for the stats and the pulse |
 | 9-10 December | independent review 11 (no wrong verdict found; the host port's limit on bounds 4-15 fixed, two converse engine properties added); the REL path into the snapshot queue restructured (equivalence-checked); run 48285742617 green: +2.03 ns at the slow corner, 80.2% of the core, precheck, gate level from all five starts; RTL v1 merged into `integration` and `main` (the v0.3 chip kept under the tag `v0.3-chip`) |
+| 10 December | the ISA v1 referees on the chip's RTL: the I2C Fast-mode, SPI and UART programs run in the engine lockstep on the spike's traffic, and its independent oracle checks every verdict the RTL gives (2,372 verdicts: the 1,662 that claim something each match the true interval, the other 710 are flagged or poisoned CAN'T TELLs); the I2C Fast-mode referee also through the chip's pins (its counters equal 810 oracle-checked verdicts of the model on the same waveform); four mutants caught. Gate-level power-up starts split into four parts of about 110 minutes |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).

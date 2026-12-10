@@ -498,6 +498,46 @@ programs with the RTL compared to the model every cycle (no difference). What it
   all 1,416 points, and a deliberately wrong variant fails it. The next paths
   in that build: `out_val0` +1.21, the next-pc loop +1.22.
 
+## The ISA v1 referees on the RTL (10 December)
+
+No RTL change. Until now the I2C Fast-mode, SPI and UART referees (`spike/firmware`) were checked
+against the truth only on the model; on the RTL the I2C one ran in lockstep without a truth check.
+
+- **Engine lockstep, three tests** (`test/engine/tb_engine.py`, `lockstep_referee_*`): each program
+  on the RTL's Referee, RTL = model every cycle, from a fresh RUN per traffic mix, on the spike's own
+  traffic generators; every JUDGE made raw (as the spike tests do), the host pops one slot per cycle,
+  and the verdicts the RTL gives go through the spike's own oracle and `check()` (a PASS or VIOLATION
+  must name a pair of edges the oracle found, with the answer its true interval gives). I2C: legal
+  traffic (every event answered, no VIOLATION), intervals down to 50%, 1-5 cycle glitches (TSTS with
+  A, TRIGQ seen). SPI: legal mode 0 with another target's activity while CS is high, mode 3 down to
+  40%, CS low for 20 / 45 / 80 us (only the 80 us frame reported by `tnow`, while CS is low). UART at
+  115200: exact baud, 5% slow and 5% fast (each caught), low runs of 19 and 25 bits (only the 25-bit
+  one reported). Variant A: 2,372 verdicts in about 85 s; the 1,662 that claim something (PASS, VIOLATION, or an
+  unflagged CAN'T TELL) each match the true interval, the other 710 are flagged or poisoned and
+  are CAN'T TELL, as `check()` requires (489 of them in the I2C glitch run). The old `lockstep_i2c_fm_referee`
+  is folded into the I2C test.
+- **Chip test** (`test/test.py`, `referee_i2c_fast_mode_through_the_pins`): the I2C program as
+  written, loaded over the host UART, the spike's traffic on ui_in[4] / ui_in[5] mid-cycle; the
+  counters of the nine rule slots and LOST read through the host must equal the reference model's
+  verdicts on the same waveform, which the test first checks one by one with the oracle (RTL: 810
+  verdicts; at gate level a shorter waveform and four slots). This checks the chip's verdicts per
+  rule slot, not one by one. The FIFO overflows here (nothing can
+  drain it at this pace through the host UART); the counters do not depend on it.
+- **Mutants** (each undone after its run): TRIGQ ignoring its level (lockstep I2C and
+  SPI, chip test), the UART program without J and the I2C program without tHD;DAT's J (the model
+  makes the same mistakes, so only the oracle on the RTL's verdicts can catch them: it does), SCL one
+  cycle late at the chip top (the chip test). All caught.
+- **Gate level in four parts** (`test/gl_parts.py`, `gds.yaml`): run 48285742617 had about 7 hours
+  of gate-level tests per start on a normal runner and lost three half-jobs to slow runners; each
+  power-up start now runs in four parts of about 110 minutes. The new chip test is `skip=GL`, so
+  Tiny Tapeout's X-start job (every test in one job, 306 minutes) does not grow, and `gl_parts.py`
+  names it, so it runs in the four power-up starts.
+- **Variant chip tests build again** (`test/Makefile`): with REFEREE_WORDS / PLAYER_WORDS /
+  STATS_MINMAX set, the build directory came out as three words (`$(foreach)` joins with spaces), so
+  `make` failed for variants B and C before any test ran; the engine lockstep was not affected. With
+  that fixed, three chip tests that read the min / max counters now expect 0 on variant C, which has
+  none (found by the review of this change).
+
 ## Timing fix (3 December, between slices 2 and 3)
 
 The first hardening of slice 1 (run 46853949136, Referee 112 / Player 96) used 63.2% of the core and

@@ -19,7 +19,10 @@ VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 VARIANT_PARAMS = $(foreach p,REFEREE_WORDS PLAYER_WORDS STATS_MINMAX,$(if $($(p)),$(p)))
 ifneq ($(VARIANT_PARAMS),)
 COMPILE_ARGS    += $(foreach p,$(VARIANT_PARAMS),-Ptb.$(p)=$($(p)))
-SIM_BUILD				= sim_build/rtl$(foreach p,$(VARIANT_PARAMS),_$($(p)))
+empty :=
+space := $(empty) $(empty)
+# (foreach joins with spaces: drop them, or the build directory is three words)
+SIM_BUILD				= sim_build/rtl$(subst $(space),,$(foreach p,$(VARIANT_PARAMS),_$($(p))))
 endif
 
 else

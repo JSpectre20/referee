@@ -13,6 +13,7 @@ with the same parameters, and tools/refasm.py gives the model the same sizes).
 
 import os
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -720,79 +721,231 @@ early:  ldsr 0xEE
     assert st[0][:3] == [0, 0, 0] and st[1][:3] == [0, 0, 0] and not ls.md.ref.fifo_v
 
 
-@cocotb.test()
-async def lockstep_i2c_fm_referee(dut):
-    """Slice 5 (ISA v1 E2, K) in lockstep: the spike's stateless I2C Fast-mode referee
-    (spike/firmware/i2c_fm_referee.s, assembled by spike/asm_v1.py for this Referee's size) on
-    synthetic I2C traffic (spike/tests/test_ref_i2c.py's generator): `trig CH1, any` + `trigq CH0,
-    any, 1, 1` (every SCL edge, SDA edges only while SCL is high: START and STOP), TSTS level / trise
-    / tfall and flag A, flag JUDGEs (J) on guarded bounds (D), RESYNC. The items of later slices
-    (M, F, W, T) are off in the RTL and in the wrapper alike. Legal traffic, then traffic with
-    intervals down to half their minimum, then with 1-5 cycle glitches; the host pops every verdict. RTL == model every cycle, and
-    the program must see TSTS and TRIGQ events and report all three verdicts."""
-    sys.path[:0] = [str(ROOT / "spike"), str(ROOT / "spike" / "tests")]
+def spike_test(name):
+    """A module of spike/tests (its traffic generators, oracle and soundness check), imported as is."""
+    for p in (str(ROOT / "spike" / "tests"), str(ROOT / "spike")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import importlib
+    return importlib.import_module(name)
+
+
+def referee_fits(dut, src):
+    """False (and a log line) if the program does not fit this variant's Referee (a 64-word test engine)."""
     import asm_v1  # noqa: E402
-    import test_ref_i2c as ri  # noqa: E402
-    words = refasm.program_words(0)
-    a = asm_v1.Assembler(60e6, words)
     try:
-        img = a.image(a.assemble((ROOT / "spike" / "firmware" / "i2c_fm_referee.s").read_text()))
-    except asm_v1.AsmError as e:  # (a 64-word test engine cannot hold it)
-        dut._log.info("i2c_fm_referee.s does not fit %d words: %s", words, e)
+        asm_v1.Assembler(60e6, refasm.program_words(0)).assemble(src)
+    except asm_v1.AsmError as e:
+        dut._log.info("the program does not fit %d words: %s", refasm.program_words(0), e)
+        return False
+    return True
+
+
+async def referee_on_wave(ls, src, waves, chans, raw_re=r"\bjudge (\d+)", each=None):
+    """Run a referee program of spike/firmware on the RTL's Referee, in lockstep (RTL == model every
+    cycle), judging the waveform `waves` (one level list per channel; channel chans[i] = ui_in[4 +
+    chans[i]]) from a fresh RUN, as the spike's own tests run it on the model: every JUDGE made raw
+    (the exact m streamed after its header), the RUN check and 300 cycles in all on the first level,
+    the wave, then 200 cycles of its last level; the host pops one verdict slot per cycle.
+    -> (assembler, words, verdicts) in the spike tests' format, so their check() reads the chip's
+    verdicts (`each(snapshot before the cycle)` is called after every cycle of the wave). `out` is the wave cycle the slot was popped after, as the spike tests count it: the RTL's
+    pop in cycle k reads what cycle k - 1 pushed (the spike tests pop right after the model's step)."""
+    import asm_v1  # noqa: E402 (spike/, put on the path by spike_test)
+    a = asm_v1.Assembler(60e6, refasm.program_words(0))
+    words = a.assemble(re.sub(raw_re, r"judge \1, raw", src))
+    img = a.image(words)
+    n = len(waves[0])
+
+    def ui(k):
+        return sum(w[min(k, n - 1)] << (4 + ch) for w, ch in zip(waves, chans))
+
+    await halt_all(ls)
+    ls.ui = ui(0)
+    await ls.load(refasm.global_image(), img)
+    t0 = ls.cycle
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    while ls.cycle - t0 < 300:
+        await ls.tick()
+    slots = []
+    pop0 = ls.md.verdict_pop
+    got = []
+
+    def pop():
+        v = pop0()
+        got.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+    try:
+        for k in range(n + 200):
+            got.clear()
+            snap = ls.md.ref.snap
+            await ls.tick(ui=ui(k), ops=[("vf",)])
+            if each:
+                each(snap)
+            if got and got[0] is not None:
+                slots.append((got[0], k - 1))
+    finally:
+        ls.md.verdict_pop = pop0
+    assert not ls.md.ref.sticky["VERDICT_OVF"], "the verdict FIFO overflowed: the test pops too slowly"
+    verdicts = []
+    for (hdr, k), (raw, _) in zip(slots[0::2], slots[1::2]):
+        assert hdr >> 8 & 1, "every header announces a raw slot"
+        verdicts.append({"b": (hdr >> 4) & 0xF, "m": raw - 0x10000 if raw & 0x8000 else raw,
+                         "v": ["INDET", "PASS", "VIOL"][hdr >> 14], "out": k,
+                         "poisoned": hdr >> 10 & 1, "flagged": bool(hdr & 0x3808)})
+    assert len(slots) % 2 == 0, "a header without its raw slot"
+    return a, len(words), verdicts
+
+
+@cocotb.test()
+async def lockstep_referee_i2c_fm_against_the_oracle(dut):
+    """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s, eight of the nine rules) on the
+    RTL's Referee, in lockstep, and every verdict the CHIP pops checked against the truth by the
+    spike's own oracle (spike/tests/test_ref_i2c.py: the rules and true intervals read from the
+    waveform alone; a PASS or VIOLATION must name a pair of edges the oracle found, with the answer
+    the rule gives for its true interval). Three runs from a fresh RUN each: legal traffic (every
+    event answered, no VIOLATION), intervals down to half their minimum (VIOLATIONs caught), and
+    traffic with 1-5 cycle glitches (soundness, edges too close to order: TSTS's flag A). The program
+    must also be seen using TSTS (with A set) and TRIGQ (slice 5, E2 and K)."""
+    ri = spike_test("test_ref_i2c")
+    src = (ROOT / "spike" / "firmware" / ri.PK).read_text()
+    if not referee_fits(dut, src):
         return
     rng = random.Random(55)
     ls = Lockstep(dut, rng)
     await ls.reset()
-    idle = (1 << (4 + ri.SDA)) | (1 << (4 + ri.SCL))
-    ls.ui = idle
-    await ls.load(refasm.global_image(), img)
-    await ls.tick(ops=[("run",)])
-    await run_check(ls, 0)
-    assert ls.md.ref.state == "running"
-    popped = []
-    pop0 = ls.md.verdict_pop
-
-    def pop():
-        v = pop0()
-        popped.append(v)
-        return v
-
-    ls.md.verdict_pop = pop
     seen = {"tsts": 0, "tsts_a": 0, "trigq": 0}
     ex0 = ls.md.ref._execute
 
     def ex(now, inp):  # count what the program does (the model's view; the RTL is compared every cycle)
         md = ls.md.ref
         op = T.OPCODES.get(md.img[md.pc] >> 11)
-        r = ex0(now, inp)
         if op == "tsts":
             seen["tsts"] += 1
+        r = ex0(now, inp)
+        if op == "tsts":
             seen["tsts_a"] += md.A
         return r
 
+    def each(snap):  # a new snapshot triggered by an SDA edge: TRIGQ's term (SDA while SCL is high)
+        new = ls.md.ref.snap
+        if new is not snap and new is not None and any(ch == ri.SDA for ch, _ in new["trig"]):
+            seen["trigq"] += 1
+
     ls.md.ref._execute = ex
-    for spread, n, glitches in ((0.0, 6, 0), (0.5, 8, 0), (0.3, 8, 40)):
+    viol = 0
+    for name, spread, n, glitches in (("legal", 0.0, 6, 0), ("down to 50%", 0.5, 8, 0), ("glitches", 0.3, 8, 40)):
         sda, scl = ri.i2c_wave(rng, n, spread)
-        if glitches:  # 1-5 cycle pulses: edges too close to order (TSTS's A), lost events
+        if glitches:
             sda, scl = ri.glitchy(sda, scl, rng, glitches)
-        for s_, c_ in list(zip(sda, scl)) + [(1, 1)] * 200:
-            snap = ls.md.ref.snap
-            await ls.tick(ui=(s_ << (4 + ri.SDA)) | (c_ << (4 + ri.SCL)), ops=[("vf",)])
-            if ls.md.ref.snap is not snap and ls.md.ref.snap is not None and \
-                    any(ch == ri.SDA for ch, _ in ls.md.ref.snap["trig"]):
-                seen["trigq"] += 1  # a snapshot triggered by an SDA edge: TRIGQ's term (SCL high)
-    slots, hdrs = [v for v in popped if v is not None], []
-    while slots:  # a header, and its raw m if bit 8 says so
-        h = slots.pop(0)
-        hdrs.append(h)
-        if h >> 8 & 1 and slots:
-            slots.pop(0)
-    kinds = {["INDET", "PASS", "VIOL", "?"][h >> 14] for h in hdrs}
-    dut._log.info("i2c_fm_referee: %d slots popped, verdict kinds %s, %s, LOST %d, poison %d",
-                  len(hdrs), sorted(kinds), seen, ls.md.ref.lost, ls.md.ref.poison)
-    assert ls.md.ref.state == "running"
+        a, words, verdicts = await referee_on_wave(ls, src, (sda, scl), (ri.SDA, ri.SCL), each=each)
+        exp = ri.oracle_for(ri.PK, sda, scl)
+        res = ri.check(a, exp, verdicts, ri.VARIANTS[ri.PK], latency=ri.LATENCY * 3, due=ri.judge_due(scl, exp))
+        t = res.table
+        kinds = {v: sum(r[k] for r in t.values()) for v, k in (("PASS", "P"), ("VIOL", "V"), ("INDET", "I"))}
+        dut._log.info("i2c_fm_referee (%d words), %s: %d verdicts, %s, flagged %d, poisoned %d, LOST %d",
+                      words, name, len(verdicts), kinds, sum(r["flagged"] for r in t.values()),
+                      sum(r["poisoned"] for r in t.values()), ls.md.ref.lost)
+        if name == "legal":
+            assert ls.md.ref.lost == 0
+            for b in ri.VARIANTS[ri.PK]:
+                assert t[b]["V"] == 0, f"{ri.RULES[b]}: a VIOLATION on legal traffic"
+                assert t[b]["judged"] == t[b]["events"] - (1 if b in ri.FIRST_START[ri.PK] else 0), \
+                    f"{ri.RULES[b]}: an event got no answer"
+        else:
+            viol += kinds["VIOL"]
+    assert viol > 10, "the traffic with violations must have VIOLATIONs that are caught"
+    dut._log.info("i2c_fm_referee: program events %s", seen)
     assert seen["tsts"] > 50 and seen["tsts_a"] > 0 and seen["trigq"] > 2, seen
-    assert {"PASS", "VIOL"} <= kinds, kinds
+
+
+@cocotb.test()
+async def lockstep_referee_spi_against_the_oracle(dut):
+    """The SPI referee (spike/firmware/spi_referee.s: tSU, tCH, tCL, tCSS, tCSH, tCSD and, with
+    `tnow`, CS low at most 50 us) on the RTL's Referee, in lockstep, every verdict checked against
+    the spike's oracle (spike/tests/test_ref_spi.py). From a fresh RUN each: legal mode 0 traffic
+    with another target's SCK / MOSI activity while CS is high (every event answered except the
+    first tCSD, which has no earlier CS rise; no VIOLATION, nothing poisoned), mode 3 traffic down to
+    40% of the minimums (VIOLATIONs caught), and frames with CS low for 20, 45 and 80 us: only the
+    80 us one is reported (rule 6, `tnow`), while CS is still low."""
+    rs = spike_test("test_ref_spi")
+    src = rs.FW.read_text()
+    if not referee_fits(dut, src):
+        return
+    rng = random.Random(66)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    chans = (rs.CS, rs.SCK, rs.MOSI)
+    lat = rs.LATENCY * 3
+
+    async def run(wave, name):
+        a, words, vd = await referee_on_wave(ls, src, wave, chans)
+        t = rs.check(a, rs.oracle(*wave), vd, lat)
+        nv, ni = rs.check_csl(wave[0], vd, lat)
+        dut._log.info("spi_referee (%d words), %s: %d verdicts, PASS %d, VIOL %d, INDET %d, flagged %d, "
+                      "poisoned %d; rule 6 (tnow) VIOL %d, CAN'T TELL %d; LOST %d", words, name, len(vd),
+                      *(sum(r[k] for r in t.values()) for k in ("P", "V", "I", "flagged", "poisoned")),
+                      nv, ni, ls.md.ref.lost)
+        return t, nv, ni
+
+    wave = rs.spi_wave(rng, 10, 0, 0.0)
+    t, nv, ni = await run(wave, "legal, mode 0")
+    assert (nv, ni) == (0, 0) and ls.md.ref.lost == 0
+    for b, r in t.items():
+        assert r["V"] == 0 and r["poisoned"] == 0, f"{rs.RULES[b]}: {r} on legal traffic"
+        assert r["judged"] == r["events"] - (1 if b == 5 else 0), f"{rs.RULES[b]}: an event got no answer"
+    t, nv, ni = await run(rs.spi_wave(rng, 12, 3, 0.6, floor=4), "mode 3, down to 40%")
+    assert (nv, ni) == (0, 0)
+    assert sum(r["V"] for r in t.values()) > 10, "the traffic with violations must have VIOLATIONs that are caught"
+    t, nv, ni = await run(rs.long_frames(rng, 0, [20, 45, 80]), "CS low 20, 45, 80 us")
+    assert (nv, ni) == (1, 0), "only the 80 us frame breaks rule 6, and it is reported"
+    assert all(r["V"] == 0 for r in t.values())
+
+
+@cocotb.test()
+async def lockstep_referee_uart_against_the_oracle(dut):
+    """The UART referee (spike/firmware/uart_referee.s at 115200 baud, tolerance 2%: every run at
+    least one bit, a one-bit low run at most one bit, and with `tnow` a low run at most 20 bits) on
+    the RTL's Referee, in lockstep, every verdict checked against the spike's oracle
+    (spike/tests/test_ref_uart.py). From a fresh RUN each: two frames at the exact baud (every run
+    answered, the first edge after RUN flagged: it has no earlier edge; no VIOLATION), two from a
+    transmitter 5% slow (the one-bit maximum caught) and two 5% fast (the one-bit minimum caught), and
+    a frame then low runs of 19 and 25 bits: only the 25-bit one is reported (rule 3, `tnow`), while
+    the line is still low."""
+    ru = spike_test("test_ref_uart")
+    src = ru.FW.read_text()
+    if not referee_fits(dut, src):
+        return
+    rng = random.Random(77)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+
+    async def run(lv, name):
+        a, words, vd = await referee_on_wave(ls, src, (lv,), (0,), raw_re=r"\bjudge (\d+)(?!, flag)")
+        t = ru.check(a, ru.oracle(lv), vd)
+        nv, ni = ru.check_stuck(lv, vd)
+        dut._log.info("uart_referee (%d words), %s: %d verdicts, PASS %d, VIOL %d, INDET %d, flagged %d; "
+                      "rule 3 (tnow) VIOL %d, CAN'T TELL %d; LOST %d", words, name, len(vd),
+                      *(sum(r[k] for r in t.values()) for k in ("P", "V", "I", "flagged")), nv, ni, ls.md.ref.lost)
+        return t, nv, ni
+
+    t, nv, ni = await run(ru.uart_wave(rng, 2, 0.0), "exact baud")
+    assert (nv, ni) == (0, 0) and ls.md.ref.lost == 0
+    for b, r in t.items():
+        assert r["V"] == 0, f"{ru.RULES[b]}: a VIOLATION on legal traffic"
+        assert r["judged"] + r["flagged"] == r["events"] and r["flagged"] <= 1, f"{ru.RULES[b]}: {r}"
+    t, nv, ni = await run(ru.uart_wave(rng, 2, 0.05), "5% slow")
+    assert nv == 0 and t[1]["V"] > 0, "a 5% slow transmitter breaks the one-bit maximum"
+    t, nv, ni = await run(ru.uart_wave(rng, 2, -0.05), "5% fast")
+    assert nv == 0 and t[0]["V"] > 0, "a 5% fast transmitter breaks the one-bit minimum"
+    lv = ru.uart_wave(rng, 1, 0.0)
+    lv += [0] * round(19 * ru.BIT) + [1] * round(2 * ru.BIT) + [0] * round(25 * ru.BIT) + [1] * 400
+    t, nv, ni = await run(lv, "low runs of 19 and 25 bits")
+    assert (nv, ni) == (1, 0), "only the 25-bit low run breaks rule 3, and it is reported"
+    assert all(r["V"] == 0 for r in t.values())
 
 
 @cocotb.test()
