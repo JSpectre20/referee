@@ -1,0 +1,482 @@
+{
+  "title": "Referee held-out round: the pool",
+  "sealed": "2026-12-11",
+  "draw": {
+    "count": 8,
+    "beacon": "drand quicknet",
+    "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+    "genesis_time": 1692803367,
+    "period_s": 3,
+    "round": 35434612,
+    "round_time_utc": "2027-01-05T00:00:00Z",
+    "rule": "rank every protocol by SHA-256(randomness bytes || id as UTF-8), ascending; the first 8 are drawn"
+  },
+  "values": "Each rule's numbers are read from the cited document (the revision current on the seal date) after the draw, only for the drawn protocols. No timing number in the pool is ours, except three operating points fixed now (quadrature 20 kHz, ISO 7816 clock 3.5712 MHz, 8051 oscillator 12 MHz); which wires and rules are named is our choice, made now.",
+  "range": "The chip's timestamps are 16 bits at 60 MHz and turn stale at 2^14 cycles (273 us). A rule marked beyond_range needs a longer interval: it is listed so it can't be dropped quietly, and it is reported as out of the chip's range (the expected answer is CAN'T TELL, or a one-sided answer).",
+  "protocols": [
+    {
+      "id": "i2s",
+      "protocol": "I2S audio bus",
+      "document": "NXP UM11732, I2S bus specification",
+      "wires": [
+        "SCK",
+        "WS",
+        "SD"
+      ],
+      "rules": [
+        "SCK period (min)",
+        "SCK high time (min)",
+        "SCK low time (min)",
+        "WS setup to SCK (min)",
+        "WS hold after SCK (min)",
+        "SD setup to SCK (min)",
+        "SD hold after SCK (min)"
+      ]
+    },
+    {
+      "id": "mdio",
+      "protocol": "MDIO management interface",
+      "document": "IEEE 802.3, clause 22 (MII management interface: MDC / MDIO timing)",
+      "wires": [
+        "MDC",
+        "MDIO"
+      ],
+      "rules": [
+        "MDC period (min)",
+        "MDC high time (min)",
+        "MDC low time (min)",
+        "MDIO setup to MDC rise (min)",
+        "MDIO hold after MDC rise (min)"
+      ]
+    },
+    {
+      "id": "jtag",
+      "protocol": "JTAG test access port",
+      "document": "AMD/Xilinx DS181, Artix-7 FPGAs data sheet: DC and AC switching characteristics (JTAG timing)",
+      "wires": [
+        "TCK",
+        "TMS",
+        "TDI"
+      ],
+      "rules": [
+        "TCK period (min)",
+        "TCK high time (min)",
+        "TCK low time (min)",
+        "TMS setup to TCK (min)",
+        "TMS hold after TCK (min)",
+        "TDI setup to TCK (min)",
+        "TDI hold after TCK (min)"
+      ]
+    },
+    {
+      "id": "wiegand",
+      "protocol": "Wiegand interface",
+      "document": "SIA AC-01-1996.10, Access Control: Wiegand card reader interface standard",
+      "wires": [
+        "DATA0",
+        "DATA1"
+      ],
+      "rules": [
+        "data pulse width (min)",
+        "data pulse width (max)",
+        "pulse interval (min)"
+      ],
+      "beyond_range": [
+        "pulse interval (max)"
+      ]
+    },
+    {
+      "id": "hdq",
+      "protocol": "TI HDQ single-wire interface",
+      "document": "TI application report SLUA408 (HDQ single-wire protocol), with the bq27xxx gauge data sheet it cites",
+      "wires": [
+        "HDQ"
+      ],
+      "rules": [
+        "break time (min)",
+        "break recovery time (min)",
+        "host bit: high time for 1",
+        "host bit: high time for 0",
+        "bit cycle time (min)",
+        "response time (min)"
+      ],
+      "beyond_range": [
+        "response time (max)"
+      ]
+    },
+    {
+      "id": "tm1637",
+      "protocol": "TM1637 LED driver 2-wire interface",
+      "document": "Titan Micro Electronics TM1637 data sheet",
+      "wires": [
+        "CLK",
+        "DIO"
+      ],
+      "rules": [
+        "CLK pulse width (min)",
+        "data setup to CLK rise (min)",
+        "data hold after CLK rise (min)",
+        "start condition: DIO fall while CLK high",
+        "stop condition: DIO rise while CLK high"
+      ]
+    },
+    {
+      "id": "hd44780",
+      "protocol": "HD44780 LCD controller bus, write cycle",
+      "document": "Hitachi HD44780U (LCD-II) data sheet, bus timing characteristics",
+      "wires": [
+        "E",
+        "RS",
+        "RW",
+        "DB7"
+      ],
+      "rules": [
+        "enable cycle time (min)",
+        "enable pulse width high (min)",
+        "address setup RS, R/W to E (min)",
+        "address hold (min)",
+        "data setup DB7 to E fall (min)",
+        "data hold (min)"
+      ]
+    },
+    {
+      "id": "hx711",
+      "protocol": "HX711 load-cell ADC serial interface",
+      "document": "Avia Semiconductor HX711 data sheet",
+      "wires": [
+        "PD_SCK",
+        "DOUT"
+      ],
+      "rules": [
+        "DOUT fall to first PD_SCK rise (min)",
+        "PD_SCK high time (min)",
+        "PD_SCK high time (max)",
+        "PD_SCK low time (min)",
+        "power-down: PD_SCK high (min)"
+      ]
+    },
+    {
+      "id": "drv8825",
+      "protocol": "Stepper driver STEP / DIR interface",
+      "document": "TI DRV8825 data sheet (SLVSA73), timing requirements",
+      "wires": [
+        "STEP",
+        "DIR"
+      ],
+      "rules": [
+        "STEP frequency (max)",
+        "STEP high time (min)",
+        "STEP low time (min)",
+        "DIR setup to STEP rise (min)",
+        "DIR hold after STEP rise (min)"
+      ]
+    },
+    {
+      "id": "unio",
+      "protocol": "UNI/O single-wire bus",
+      "document": "Microchip 11AA010/11LC010 data sheet (UNI/O serial EEPROM)",
+      "wires": [
+        "SCIO"
+      ],
+      "rules": [
+        "bit period (min)",
+        "bit period (max)",
+        "start header low pulse (min)",
+        "start header high-to-low setup"
+      ],
+      "beyond_range": [
+        "standby pulse (min)"
+      ]
+    },
+    {
+      "id": "mcs51bus",
+      "protocol": "8051 external program-memory read cycle",
+      "document": "Microchip (Atmel) AT89S52 data sheet, external program memory read cycle",
+      "wires": [
+        "ALE",
+        "PSEN",
+        "P0.0",
+        "P2.0"
+      ],
+      "rules": [
+        "ALE pulse width (min)",
+        "address valid to ALE low (min)",
+        "address hold after ALE low (min)",
+        "ALE low to PSEN low (min)",
+        "PSEN pulse width (min)",
+        "address (P2.0) valid to PSEN low (min)"
+      ],
+      "conversion": "The data sheet gives these in terms of the oscillator period tCLCL. They are judged at a 12 MHz oscillator (tCLCL = 83.3 ns), fixed now."
+    },
+    {
+      "id": "pdm",
+      "protocol": "PDM digital microphone interface",
+      "document": "ST MP34DT05-A data sheet",
+      "wires": [
+        "CLK",
+        "DATA"
+      ],
+      "rules": [
+        "CLK frequency (min)",
+        "CLK frequency (max)",
+        "CLK duty cycle (min)",
+        "CLK duty cycle (max)",
+        "DATA valid after CLK edge (max)",
+        "DATA hold / high-Z after CLK edge"
+      ]
+    },
+    {
+      "id": "ili9341",
+      "protocol": "ILI9341 display controller 8080-I parallel write",
+      "document": "Ilitek ILI9341 data sheet, 8080-I parallel interface write timing",
+      "wires": [
+        "CSX",
+        "DCX",
+        "WRX",
+        "D0"
+      ],
+      "rules": [
+        "write cycle (min)",
+        "WRX low time (min)",
+        "WRX high time (min)",
+        "CSX setup to WRX (min)",
+        "DCX setup to WRX rise (min)",
+        "D0 setup to WRX rise (min)",
+        "D0 hold after WRX rise (min)"
+      ]
+    },
+    {
+      "id": "dcc",
+      "protocol": "NMRA DCC model-railway track signal",
+      "document": "NMRA Standard S-9.1, Electrical standards for digital command control",
+      "wires": [
+        "DCC"
+      ],
+      "rules": [
+        "'1' half-bit duration (min)",
+        "'1' half-bit duration (max)",
+        "difference between the two halves of a '1' (max)",
+        "'0' half-bit duration (min)"
+      ],
+      "beyond_range": [
+        "'0' half-bit duration (max)",
+        "a stretched '0' bit total (max)"
+      ]
+    },
+    {
+      "id": "sht1x",
+      "protocol": "Sensirion SHT1x 2-wire sensor interface",
+      "document": "Sensirion SHT1x data sheet",
+      "wires": [
+        "SCK",
+        "DATA"
+      ],
+      "rules": [
+        "SCK frequency (max)",
+        "SCK high time (min)",
+        "SCK low time (min)",
+        "DATA setup to SCK rise (min)",
+        "DATA hold after SCK fall (min)",
+        "transmission-start sequence"
+      ]
+    },
+    {
+      "id": "pwmfan",
+      "protocol": "4-wire PWM fan control",
+      "document": "Intel 4-Wire Pulse Width Modulation (PWM) Controlled Fans specification, revision 1.3",
+      "wires": [
+        "PWM",
+        "TACH"
+      ],
+      "rules": [
+        "PWM frequency (min)",
+        "PWM frequency (max)"
+      ],
+      "beyond_range": [
+        "tach period (two pulses per revolution; tens of ms at normal speed)"
+      ]
+    },
+    {
+      "id": "iso7816",
+      "protocol": "ISO 7816-3 smart card activation and clock",
+      "document": "ISO/IEC 7816-3, Cards with contacts: electrical interface and transmission protocols",
+      "wires": [
+        "CLK",
+        "RST",
+        "IO"
+      ],
+      "rules": [
+        "CLK frequency (min)",
+        "CLK frequency (max)",
+        "CLK duty cycle (min)",
+        "CLK duty cycle (max)",
+        "RST low after CLK start (min, in clock cycles)",
+        "elementary time unit (ETU) at the default Fi / Di"
+      ],
+      "beyond_range": [
+        "answer to reset start (max, in clock cycles)"
+      ],
+      "conversion": "Rules in clock cycles are judged with CLK at 3.5712 MHz, fixed now (400 clocks = 112 us; one ETU at the default Fi / Di = 372 clocks = 104 us)."
+    },
+    {
+      "id": "atsha204a",
+      "protocol": "Microchip single-wire interface (SWI)",
+      "document": "Microchip ATSHA204A data sheet, single-wire interface timing",
+      "wires": [
+        "SDA"
+      ],
+      "rules": [
+        "start pulse width (min)",
+        "start pulse width (max)",
+        "zero transmission low pulse (min)",
+        "zero transmission low pulse (max)",
+        "bit time (min)",
+        "bit time (max)",
+        "wake low duration (min)",
+        "turnaround delay (min)"
+      ]
+    },
+    {
+      "id": "easyscale",
+      "protocol": "TI EasyScale single-wire dimming interface",
+      "document": "TI TPS61160 / TPS61161 data sheet (SLVS791), EasyScale timing",
+      "wires": [
+        "CTRL"
+      ],
+      "rules": [
+        "EasyScale detect delay (min)",
+        "EasyScale detect time (min)",
+        "start time (min)",
+        "bit low time (min)",
+        "bit low time (max)",
+        "bit high time (min)",
+        "bit high time (max)",
+        "end of stream (min)"
+      ],
+      "beyond_range": [
+        "EasyScale detect window (max)"
+      ],
+      "note": "the detect time (min) is close to the 273 us range limit; judged if it is below it"
+    },
+    {
+      "id": "ieee1284",
+      "protocol": "IEEE 1284 parallel port, compatibility mode",
+      "document": "IEEE 1284, Standard signaling method for a bidirectional parallel peripheral interface (compatibility mode)",
+      "wires": [
+        "nStrobe",
+        "D0",
+        "Busy",
+        "nAck"
+      ],
+      "rules": [
+        "data setup to nStrobe fall (min)",
+        "nStrobe pulse width (min)",
+        "data hold after nStrobe rise (min)",
+        "nAck pulse width (min)",
+        "nAck pulse width (max)",
+        "Busy to nAck ordering"
+      ],
+      "beyond_range": [
+        "nStrobe pulse width (max)"
+      ]
+    },
+    {
+      "id": "swd",
+      "protocol": "ARM Serial Wire Debug",
+      "document": "NXP K64P144M120SF5 (Kinetis K64) data sheet, SWD electricals",
+      "wires": [
+        "SWD_CLK",
+        "SWD_DIO"
+      ],
+      "rules": [
+        "SWD_CLK frequency (max)",
+        "SWD_CLK cycle period (min)",
+        "SWD_CLK pulse width high / low (min)",
+        "SWD_DIO input setup to SWD_CLK rise (min)",
+        "SWD_DIO input hold after SWD_CLK rise (min)",
+        "SWD_CLK high to SWD_DIO output valid (max)"
+      ]
+    },
+    {
+      "id": "quadrature",
+      "protocol": "Incremental quadrature encoder outputs A / B / index",
+      "document": "Broadcom HEDS-5500 / HEDS-5540 data sheet (encoding characteristics)",
+      "wires": [
+        "CHA",
+        "CHB",
+        "CHI"
+      ],
+      "rules": [
+        "cycle (count frequency)",
+        "pulse width",
+        "state width (min)",
+        "phase between A and B",
+        "index pulse width"
+      ],
+      "conversion": "The data sheet gives these in electrical degrees. They are judged at a cycle frequency of 20 kHz (C = 50 us), fixed now: degrees convert to times at that speed, with the data sheet's tolerances."
+    },
+    {
+      "id": "spybiwire",
+      "protocol": "TI Spy-Bi-Wire 2-wire debug interface",
+      "document": "TI MSP430G2x53 data sheet (SLAS735), Spy-Bi-Wire timing, with TI SLAU320 (MSP430 programming with the JTAG interface)",
+      "wires": [
+        "SBWTCK",
+        "SBWTDIO"
+      ],
+      "rules": [
+        "SBWTCK frequency (max)",
+        "SBWTCK low pulse length (min)",
+        "SBWTCK low pulse length (max)",
+        "Spy-Bi-Wire enable time (min)",
+        "Spy-Bi-Wire return to normal operation (min)",
+        "SBWTDIO setup / hold around SBWTCK"
+      ]
+    },
+    {
+      "id": "swim",
+      "protocol": "STM8 SWIM single-wire debug interface",
+      "document": "ST UM0470, STM8 SWIM communication protocol and debug module",
+      "wires": [
+        "SWIM",
+        "NRST"
+      ],
+      "rules": [
+        "bit '0' low time",
+        "bit '1' low time",
+        "bit period",
+        "SWIM reset low pulse (min)",
+        "acknowledge timing"
+      ],
+      "beyond_range": [
+        "entry sequence pulse widths"
+      ]
+    }
+  ],
+  "excluded": {
+    "built or planned before the 30 Dec freeze": [
+      "I2C, SMBus, PMBus, SCCB",
+      "SPI (all modes), QSPI",
+      "UART, LIN, DMX512, MIDI, Modbus RTU, SDI-12",
+      "1-Wire",
+      "WS2812 / SK6812",
+      "consumer infrared (NEC, RC5, SIRC)",
+      "DHT22",
+      "SENT",
+      "PS/2",
+      "CAN",
+      "USB low-speed"
+    ],
+    "SPI-like shift interfaces, left out so the round is not SPI in disguise": [
+      "74HC595",
+      "DS1302",
+      "HT1621",
+      "Microwire 93LC46B",
+      "SSI encoders (CSn / CLK / DO)"
+    ],
+    "infeasible on 60 MHz digital pins": [
+      "high speed: USB full-speed and faster, Ethernet, SD high-speed, HDMI, MIPI, AC'97",
+      "analog-level buses: PSI5, KNX, M-Bus",
+      "core timing beyond 273 us: DALI, RC servo / PPM, HDMI-CEC"
+    ]
+  }
+}
