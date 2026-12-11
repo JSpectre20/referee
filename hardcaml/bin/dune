@@ -1,0 +1,5 @@
+(executable
+ (name gen)
+ (libraries base stdio hardcaml referee_hc)
+ (preprocess
+  (pps ppx_jane)))
