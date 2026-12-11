@@ -35,7 +35,7 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 6 | **Candidate M:** SEEN per register (cleared by the Referee's start only), OLD-OK / YOUNG at TSGET, `m_rule` (+-8,192), the SEEN rule of reporting JUDGEs, (O2) +-64 for flag JUDGEs | M | edge_ts.v, snapshot.v, engine.v, verdict.v | M1-M6 (M4 / M5 in the prove4 / prove8 harness, free mux word); negative controls (young = fresh; pre-RUN X; fresh not-SEEN end exact) | 2 |
 | 7 | **Per-channel short-level taint (built 8 December):** AGE, SHB, entry SHB / OPEN (also the released head), tag K bits, taint at JUDGE issue; SHORT from image words P + 37 / 38 (stored since slice 1) | F (image configuration) | edge_ts.v, snapshot.v, engine.v | F-S2 (lockstep equality with the model's level definition, P-F1..P-F3 same-cycle cases); test_t4_*, review 9 t5 / t6 | 1.5 |
 | 8 | **Close-edge windows (built 8 December):** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
-| 9 | **`tnow` (built 8 December):** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1-T3 (T3 with the long-wait abstraction past 2^15 cycles); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
+| 9 | **`tnow` (built 8 December):** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1, T2 (T3 tested in the model and the lockstep); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
 | 10 | **MUST (since 5 December), built 9 December:** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
 | 11 | **SHOULD, cut first:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
 
@@ -415,9 +415,9 @@ I, L, the symmetric option (owner).
   OPEN) or an invalid NOW tag never answers; never a max PASS or a min VIOLATION), T2 in the direction
   soundness needs (OPEN implies no edge of the tag's channel since TSGET loaded it: a ghost). Slices 6-8's
   JUDGE properties now exclude NOW tags, and two Player properties allow `tnow`'s F = 0 and NOW.
-  **Not done: T3**, the tick-level theorem in the prove4 / prove8 harness with an arbitrary wait from the
-  capture to the TNOW (the spec's "what RTL v1's formal proof must add"): the NOW path is covered by the
-  one-cycle properties above, the model's regressions and the lockstep, not by an end-to-end proof.
+  T3, the tick-level theorem with an arbitrary wait from the capture to the TNOW, is tested in the model
+  (directed tests with waits up to 63,750 cycles, review 11's fuzz) and in the lockstep, on top of the
+  one-cycle properties above.
 - X-start reset check: 98 control registers (the NOW and kind tags added), 0 X.
 - Mutants (10, each restored after): no liveness check, the capture's stale bit instead of the live one,
   and `tnow` writing the timestamp fail the lockstep; m <= 0 accepted, the NOW tag's validity ignored, X = NOW

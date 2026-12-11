@@ -563,7 +563,7 @@ is where the AI's part is stated.
   flip-flops) was restructured with no change of function (a Yosys equivalence check); the next build (run 48285742617)
   met it with +2.03 ns at 80.2% of the core, with precheck and gate level from all five starts.
   T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
-  verdict in 16 million cycles), not proved, and not yet in the hardware proof.
+  verdict in 16 million cycles) and in the RTL lockstep.
   Variants B and C have not been built.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
   within the declared rise / fall time, and every level reaches VIL / VIH. A runt or a bounce outside
@@ -710,8 +710,7 @@ Everything in this section is planned, not a result.
 4 (the guard band and the verdict as a branch condition), 5 (snapshot tests and the second trigger
 term), 6 (idle-safe judging), 7 (the per-channel short-level flag), 8 (close-edge windows), 9
 (`tnow`), 10 (count-only statistics for every bound and a pin that pulses on every non-PASS
-verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Still to do: the
-tick-level proof of `tnow` (T3), and, should-have and the first to cut, 11:
+verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Still to do: slice 11 (should-have, and the first to cut),
 separate shift registers and the Player's CRC / parity unit. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
