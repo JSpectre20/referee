@@ -69,6 +69,7 @@ reference model, not in the RTL yet), **not done**.
 | Some minimum level length is needed | negative control `glitch` | `cd formal && sby -f verdict.sby glitch` | fails, as it must | proved |
 | The verdict block alone, with rounded bounds, is sound for any interval measured within 2 cycles of the truth | combinational theorem `comb`; controls `comb_u1`, `comb_onesided` | `cd formal && sby -f verdict.sby comb comb_u1 comb_onesided` | pass; both controls fail | proved |
 | Edge timestamps (rise and fall) have the stated latency | `formal/edge_ts.sby`; control `mutant` | `cd formal && sby -f edge_ts.sby` | pass; the control fails | proved |
+| The verdict block and the timestamp unit, written a second time in Hardcaml ([`hardcaml/`](hardcaml/README.md)), are equivalent to `src/verdict.v` and `src/edge_ts.v` at the chip's sizes and at every size the proofs above use, so those proofs apply to the twin as far as they apply to the chip | Yosys: miter + SAT for the verdict block (every input); for the timestamp unit a miter from reset with `sat -tempinduct` (every cycle) and `equiv_induct`; a guard on the chip's instance sizes; three mutant twins as controls | `hardcaml/equiv/run.sh` | 11 December: all seven twins equivalent, all three mutants caught; Hardcaml simulation: 20,000 random verdicts agree with the rule in plain OCaml | proved (equivalence at RTL) |
 | Engine timing contract: one cycle per instruction, a pin changes one cycle after `set` and only if owned, the snapshot is the right cycle's state | `formal/engine.sby`, whole-cycle resolution; controls `snap_early`, `tie_timeout` | `cd formal && sby -f engine.sby` | pass; both controls fail | proved |
 | The RTL matches the reference model cycle for cycle, on random programs | lockstep at three engine sizes; unit tests of the tools | `cd test && pytest tools engine seq uart edge_ts -q` | 9 December (slices 1-10): tools 75 passed, 1 skipped; engine lockstep 15 of 15 at each of three sizes (17 of 17 on 10 December) | tested |
 | The chip works through its pins; in the two oracle tests every verdict agrees with the interval the test generated | 21 cocotb chip tests (slices 1-10) | `cd test && make` | 21 of 21 (10 December) | tested |
@@ -199,6 +200,14 @@ cd ..
 `sby` reports the tasks named `u1`, `glitch`, `comb_u1`, `comb_onesided`, `snap_early` and
 `tie_timeout` as FAIL. They are the negative controls: each removes one thing the proof needs,
 and must fail.
+
+The Hardcaml twin of the verdict block and the timestamp unit (needs OCaml 4.14 and opam; see
+[`hardcaml/README.md`](hardcaml/README.md)):
+
+```bash
+cd hardcaml && dune build && dune runtest && cd ..   # build and Hardcaml simulation tests
+hardcaml/equiv/run.sh                                # equivalence with src/ (needs only Yosys), about 4 minutes
+```
 
 Assemble a program and look at its image (from the repo root):
 
