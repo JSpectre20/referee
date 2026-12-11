@@ -9,7 +9,8 @@
 #                no issue without a passed RUN check (and the registered RUN start
 #                equals the last-cycle check), JUDGE inputs and its cycle-2 effects
 #                (push / FIFO-full / VERDICT_OVF / stats / L clear, back to back),
-#                the pc copies (one per 16-word bank) equal pc and pc < program size,
+#                the fetched word is the program memory word at pc (src/pmem.v model),
+#                readback / RUN-check words are the words at ra, pc < program size,
 #                the computed-CRC registers equal their pre-18-Nov form (14),
 #                PC_FAULT (1b), P-E1 (a usable tag's epoch names one capture),
 #                LOST, HALT releases open-drain pins; two engines: one owner per pin,
@@ -63,9 +64,9 @@ tie_timeout: expect fail
 smtbmc bitwuzla
 
 [script]
-prove:       read_verilog -formal -DFORMAL edge_ts.v snapshot.v verdict.v engine.v engine_sys.v
-cover:       read_verilog -formal -DFORMAL -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v engine.v engine_sys.v
-tie_timeout: read_verilog -formal -DFORMAL -DENGINE_MUTANT_TIMEOUT_WINS -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v engine.v engine_sys.v
+prove:       read_verilog -formal -DFORMAL edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+cover:       read_verilog -formal -DFORMAL -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+tie_timeout: read_verilog -formal -DFORMAL -DENGINE_MUTANT_TIMEOUT_WINS -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
 prove:       read_verilog -formal -sv engine_formal.sv
 cover:       read_verilog -formal -sv engine_formal.sv
 tie_timeout: read_verilog -formal -sv engine_formal.sv
@@ -86,6 +87,7 @@ snap_early:  prep -top snapshot_formal
 ../src/edge_ts.v
 ../src/snapshot.v
 ../src/verdict.v
+../src/pmem.v
 ../src/engine.v
 ../src/engine_sys.v
 engine_formal.sv

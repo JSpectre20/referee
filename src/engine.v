@@ -263,8 +263,6 @@ module engine #(
   localparam [1:0] ST_HALTED = 2'd0, ST_CHECK = 2'd1, ST_RUN = 2'd2;
   // pc width: 6 bits for 64 words, 7 for 80..128
   localparam integer PC_W = $clog2(PROG_WORDS);
-  // the program is read in banks of 16 words, each addressed by its own pc copy
-  localparam integer NBANK = PROG_WORDS / 16;
   // Image format 5 (ISA v1 section 5; docs/isa-timing.md 0b, diff 24): program,
   // 16 bounds x 2 words, the claimed-pin mask, 6 configuration words, for BOTH
   // engines (the Player stores only the program and the mask). P + 39 words:
@@ -282,36 +280,10 @@ module engine #(
   localparam integer POW2 = (PROG_WORDS == (1 << PC_W)) ? 1 : 0;
 
   // ---------------------------------------------------------------------------
-  // Image (flip-flops; contents undefined until loaded: the CRC check guards RUN)
-  // ---------------------------------------------------------------------------
-  reg [15:0] prog [0:PROG_WORDS-1];
-  // Every program word at a constant index, for the two read ports (fetch and
-  // readback). The ports select from these wires with explicit muxes (mux16)
-  // and never index `prog` with a register. Why: for a read `prog[reg]`, Yosys's
-  // memory_dff absorbs the address register into the read port and rebuilds it
-  // as ONE register for all banks, so the per-bank address copies below (kept)
-  // ended up driving nothing. That was so in every hardened netlist up to run
-  // 46853949136: one copy drove the ~400 loads of all banks, the others drove
-  // zero. test/tools/test_fanout.py checks the synthesized netlist.
-  wire [16*PROG_WORDS-1:0] prog_w;
-  genvar kw;
-  generate
-    for (kw = 0; kw < PROG_WORDS; kw = kw + 1) begin : g_word
-      assign prog_w[16*kw+:16] = prog[kw];
-    end
-  endgenerate
-  // word s of a 16-word bank
-  function [15:0] mux16(input [255:0] v, input [3:0] s);
-    reg [127:0] a;
-    reg [63:0] b;
-    reg [31:0] c;
-    begin
-      a = s[3] ? v[255:128] : v[127:0];
-      b = s[2] ? a[127:64] : a[63:0];
-      c = s[1] ? b[63:32] : b[31:0];
-      mux16 = s[0] ? c[31:16] : c[15:0];
-    end
-  endfunction
+  // Image. The program is in an SRAM macro (src/pmem.v, instantiated with the
+  // next pc below: "Program memory"); the bounds, the claimed-pin mask and the
+  // configuration words stay in flip-flops (hardware reads some of them in
+  // every cycle). Contents are undefined until loaded: the CRC check guards RUN.
   // Bounds table: Referee only. In the Player it is never written (REFEREE gates
   // the write) and nothing reads it, so synthesis removes it.
   reg [15:0] bnd  [0:31];
@@ -330,54 +302,39 @@ module engine #(
   assign checking = (st == ST_CHECK);
 
   // Image word for the RUN check and host readback (both only while not
-  // running: the host port NAKs a readback unless halted). Program words are
-  // read through their OWN 64:1 mux here, separate from the fetch port below.
-  // The two were one shared port until the first 8x4 hardening run (12 Nov
-  // 2026): sharing put a `running ? pc : img_addr` select in front of the
-  // fetch mux, and that select (the `running` flop fanned out through six
-  // buffers, about 4.5 ns at the slow corner) was the only path group that
-  // missed 60 MHz. At 33% of 8x4 the second mux (about 13,000 um2) is cheap.
-  // Nothing on this side is timing-critical: chk_idx and h_raddr are
-  // registers, and the result feeds the CRC register or the host reply.
-  // (The Player's mux is 96:1; words 96..127 don't exist, and the claimed-pin
-  // mask at 96 is picked before the program mux's output is used.)
+  // running: the host port NAKs a readback unless the engine is halted, and
+  // was halted in the previous cycle too). Program words come from the program
+  // memory (src/pmem.v), which is given ra_d while the engine is halted or
+  // checking, so its output is the word at ra; the other image words (bounds,
+  // claims, configuration) are flip-flops picked by ra below.
   //
-  // The address is REGISTERED (ra), with one kept copy of its low 4 bits per
-  // 16-word bank, the structure the fetch port got on 13 Nov. Why: in the first
-  // two-engine hardening run with the host-port fix (44226517009, 18 Nov) the
-  // one path that missed 60 MHz (-0.19 ns at the slow corner) went from the host
-  // read address through ~4.5 ns of fan-out buffers into this mux (96 words in
-  // the Player) and on through the CRC update. ra loads the address of the word
-  // to read in the NEXT cycle, so nothing changes in the RUN check's schedule:
+  // The address is REGISTERED (ra): in the first two-engine hardening run with
+  // the host-port fix (44226517009, 18 Nov) the one path that missed 60 MHz
+  // went from the host read address through ~4.5 ns of fan-out buffers into the
+  // (then flip-flop) program mux. ra loads the address of the word to read in
+  // the NEXT cycle, so nothing changes in the RUN check's schedule:
   //   - RUN accepted (the check starts next cycle with chk_idx 0): 0 - 8;
   //   - during the check: chk_idx + 1 - 8, the next check word;
   //   - otherwise: the host's read address. That is packet byte B, which arrived
   //     at least a UART byte time (>= 20 cycles) before the packet completes, so
   //     ra already holds it when the host port reads h_rdata: no reply change.
-  // Formal (12b): the copies always equal ra, and during the check ra is always
-  // chk_idx - 8, the word the check means to read (docs/isa-timing.md 0b, diff 22).
+  // The first halted cycle after a run or a failed check is the exception: the
+  // memory was last given pc_d (or the check's address), so the host port NAKs
+  // an engine readback in that cycle (src/host_port.v, rd_ok). Formal (12b):
+  // during the check ra is always chk_idx - 8, the word the check means to read,
+  // and the memory holds the word at ra; while halted for two cycles (no write
+  // in between), the memory holds the word at ra (docs/isa-timing.md 0b, diff 22).
   reg [7:0] ra;
   wire [7:0] ra_d = (h_run && halted) ? 8'd248   // 0 - 8 (mod 256)
                   : checking ? (chk_idx - 8'd7)  // (chk_idx + 1) - 8
                   : h_raddr;
   always @(posedge clk) ra <= !rst_n ? 8'd0 : ra_d;
   wire [7:0] img_addr = ra;
-  wire [16*NBANK-1:0] rq;   // bank k's word at rq[16k +: 16], each bank read by its own copy
-  wire [4*NBANK-1:0] ra_copies;
-  genvar kr;
-  generate
-    for (kr = 0; kr < NBANK; kr = kr + 1) begin : g_rbank
-      // one (* keep *) process per copy, as the pc copies (opt_merge would fold them)
-      (* keep *) reg [3:0] ra_q;
-      (* keep *) always @(posedge clk) ra_q <= !rst_n ? 4'd0 : ra_d[3:0];
-      assign rq[16*kr+:16] = mux16(prog_w[256*kr+:256], ra_q);
-      assign ra_copies[4*kr+:4] = ra_q;
-    end
-  endgenerate
-  // (banks beyond the program, e.g. bank 7 of a 112-word engine, do not exist:
-  // ra >= PW reads the words after the program, picked below before rb_word
-  // is used)
-  wire [15:0] rb_word = rq[16*ra[PC_W-1:4]+:16];  // readback / RUN-check port
+  // The program word at ra comes from the program memory: while halted or
+  // checking, it is given ra_d (the next ra) as its address, so its output in
+  // this cycle is the word at ra (see "Program memory" below).
+  wire [15:0] pm_q;
+  wire [15:0] rb_word = pm_q;  // readback / RUN-check port (valid for ra < PW)
   // offsets into the bounds and the configuration words (PW is a multiple of 16
   // but not always of 32, so the bound index needs the subtraction)
   wire [7:0] rb_boff = img_addr - PW;
@@ -410,8 +367,8 @@ module engine #(
   wire [7:0] wr_coff = h_addr - CFG_ADDR;
   always @(posedge clk) begin
     if (h_we && halted) begin
-      if (h_addr < PW) prog[h_addr[PC_W-1:0]] <= h_wdata;
-      else if (REFEREE != 0 && h_addr < BND_END) bnd[wr_boff[4:0]] <= h_wdata;
+      // (program words, h_addr < PW, are written into the SRAM: pm_we below)
+      if (REFEREE != 0 && h_addr >= PW && h_addr < BND_END) bnd[wr_boff[4:0]] <= h_wdata;
       else if (h_addr == CLAIMS_ADDR) claims <= h_wdata;
     end
   end
@@ -443,27 +400,10 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------------
-  // The pc, plus copies of its bits that only address the program read port.
-  // Fetching reads 64 to 128 words x 16 bits, so a single pc bit drove ~100 mux
-  // inputs through a chain of 9 small buffers: 4.8 ns at the slow corner, the
-  // first third of the critical path. So each 16-word bank has its own copies
-  // of pc[3:0], and the upper bits pick the bank.
-  //
-  // The 112-word Referee (7 banks) still missed 60 MHz by 0.14 ns (hardening
-  // run 46853949136, 2 December 2026). In its worst path one copy per bank
-  // still took 4.4 ns (5 buffers in a row), and then one fetched bit, which
-  // also drives the whole datapath, took another 5.4 ns before the next-pc
-  // logic even started. Hence:
-  //   - two copies of pc[3:0] per bank, one per half of the instruction word
-  //     (g_bank below), each with half the load;
-  //   - pc_sel, a copy of the upper bits that picks the bank for the next-pc
-  //     logic only (instr_n below), so the pc loop does not wait for nets that
-  //     drive the datapath.
-  // All copies load the same next pc (pc_d) in every cycle; (* keep *) stops
-  // synthesis from merging the identical flip-flops back into one (one kept
-  // process per copy), and formal asserts the copies always equal pc.
+  // The pc. (Until the SRAM program memory, the pc had kept copies, one per
+  // 16-word bank of the flip-flop program, to split its fanout into the fetch
+  // muxes; the SRAM takes the next pc on its address pins instead.)
   reg [PC_W-1:0] pc;
-  wire [8*NBANK-1:0] pc_copies;  // every bank's two copies of pc[3:0], for formal and lint
   reg [15:0] X, Y, SR, DL, TO;
   reg [7:0] RC;
   reg T, C, E;
@@ -545,39 +485,16 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Program read port (fetch) and decode
   // ---------------------------------------------------------------------------
-  // It always reads word pc of the program: nothing but the pc and its copies is in front
-  // of the mux (no `running`, no host address). Bank k (words 16k..16k+15)
-  // is addressed by its own pc copies, then pc[PC_W-1:4] picks the bank. While
-  // the engine is not running the fetched word is ignored (every use below is
-  // gated by `issue`, which implies running), so it does not matter what the
-  // pc points at. (In the Player, pc[6:4] = 6 or 7 would select no bank; the pc
-  // never gets there: formal asserts pc < PROG_WORDS.)
-  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and every copy (computed below)
-  wire [16*NBANK-1:0] pq;  // bank k's word at pq[16k +: 16]
-  genvar k;
-  generate
-    for (k = 0; k < NBANK; k = k + 1) begin : g_bank
-      // One (* keep *) process per copy: Yosys's opt_merge would otherwise fold
-      // flip-flops with identical inputs into one (a keep on the reg alone only
-      // keeps the wire name, which then becomes `assign pc_l = pc`). Checked in
-      // the synthesized netlist (docs/rtl-v1-plan.md, "Timing fix").
-      (* keep *) reg [3:0] pc_l;  // addresses the low byte of this bank's words
-      (* keep *) reg [3:0] pc_h;  // addresses the high byte
-      (* keep *) always @(posedge clk) pc_l <= pc_d[3:0];
-      (* keep *) always @(posedge clk) pc_h <= pc_d[3:0];
-      wire [15:0] word_l = mux16(prog_w[256*k+:256], pc_l);
-      wire [15:0] word_h = mux16(prog_w[256*k+:256], pc_h);
-      assign pq[16*k+:16] = {word_h[15:8], word_l[7:0]};
-      wire _unused_w = &{1'b0, word_l[15:8], word_h[7:0]};  // the halves the other copy reads
-      assign pc_copies[8*k+:8] = {pc_h, pc_l};
-    end
-  endgenerate
-  wire [15:0] instr = pq[16*pc[PC_W-1:4]+:16];
-  // The same word again, for the next-pc logic only (op_n, f_a_n, ... at pc_d
-  // below): its own bank select and its own copy of the fields.
-  (* keep *) reg [PC_W-5:0] pc_sel;
-  (* keep *) always @(posedge clk) pc_sel <= pc_d[PC_W-1:4];
-  wire [15:0] instr_n = pq[16*pc_sel+:16];
+  // The fetched word is the program memory's output (pm_q, src/pmem.v): while
+  // the engine runs, the memory was given pc_d (the next pc) on the previous
+  // clock edge, so pm_q is the word at pc in every running cycle (formal 12).
+  // While the engine is not running the fetched word is ignored (every use
+  // below is gated by `issue`, which implies running).
+  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and given to the program memory (computed below)
+  wire [15:0] instr = pm_q;
+  // the next-pc logic's view of the same word (one net since the SRAM; it was
+  // a separate copy of the flip-flop fetch mux before)
+  wire [15:0] instr_n = pm_q;
   wire [ 4:0] op = instr[15:11];
   wire [ 3:0] f_p = instr[F_P_HI:F_P_LO];
   wire [ 3:0] f_q = instr[F_Q_HI:F_Q_LO];
@@ -953,7 +870,7 @@ module engine #(
     crc_got_e <= crc_e_upd | {16{crc_init}};
   end
 
-  // Next pc, loaded by pc and every copy (pc_d is declared with the fetch port).
+  // Next pc, loaded by pc and given to the program memory (pc_d is declared with the fetch port).
   // Two steps: pc_nxt, where the fetched instruction goes if it issues in this
   // cycle, then pc_d, which takes it, holds the pc, or forces 0 (reset, or the
   // start of a RUN). pc_nxt is a kept net, a cut point for synthesis (as
@@ -1014,8 +931,44 @@ module engine #(
   always @(posedge clk) {TCX, TSX, TOX, TCY, TSY, TOY} <= {8{rst_n && !start && (REFEREE != 0)}} &
                                                           {tcx_d, tsx_d, tox_d, tcy_d, tsy_d, toy_d};
 
-  // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
-  (* keep *) always @(posedge clk) pc <= pc_d;
+  // the pc itself
+  always @(posedge clk) pc <= pc_d;
+
+  // ---------------------------------------------------------------------------
+  // Program memory (src/pmem.v): one IHP SRAM macro, 512 x 16, one port with a
+  // registered read. Its address is the word needed in the NEXT cycle:
+  //   - a host write of a program word (halted only): that word (q is then the
+  //     written word for a cycle; the host never reads in the cycle after a
+  //     write, and the address is given again every halted cycle);
+  //   - while running, in the last cycle of a passed RUN check (start) and in
+  //     reset: pc_d, so q is the word at pc in every running cycle, from the
+  //     first (pc_d is 0 while start is high and in reset);
+  //   - otherwise (halted, checking): ra_d, so q is the word at ra, as the
+  //     flip-flop readback port gave it (ra is still the registered address).
+  // The selects are registers (running, start, and the host port's write
+  // strobe); only pc_d is late, and it goes straight to the address pins.
+  wire       pm_we = rst_n && h_we && halted && (h_addr < PW);
+  wire       pm_fetch = running || start || !rst_n;  // (in reset: pc_d = 0)
+  wire [8:0] pm_addr = pm_we ? {1'b0, h_addr} : pm_fetch ? {{(9 - PC_W){1'b0}}, pc_d} : {1'b0, ra_d};
+`ifdef FORMAL
+  wire [8:0] f_pm_raddr, f_pm_widx;
+  wire [15:0] f_pm_word;
+`endif
+  pmem #(
+      .WORDS(PROG_WORDS)
+  ) u_pmem (
+      .clk (clk),
+      .we  (pm_we),
+      .addr(pm_addr),
+      .din (h_wdata),
+      .q   (pm_q)
+`ifdef FORMAL
+      ,
+      .f_raddr(f_pm_raddr),
+      .f_widx (f_pm_widx),
+      .f_word (f_pm_word)
+`endif
+  );
 
 `ifdef FORMAL
   wire [1:0] f_snap_stage, f_snap_n;
@@ -1351,8 +1304,7 @@ module engine #(
     f_yo <= (!rst_n || start) || (tg_y ? ev_ch[f_ch] : (f_yo || ev_ch[TCY]));
   end
 `endif
-  // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], f_a8[7],
                    rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
 
 `ifdef FORMAL
@@ -1372,7 +1324,7 @@ module engine #(
   // snapshot, epoch 0, no capture pending, an empty queue, poisoned; both CRCs matched; every claimed pin owned in a driving
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
-  wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
+  wire f_post_run = running && pc == {PC_W{1'b0}} && f_pm_raddr == 9'd0 && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
       DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
       EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && {tq_m, tq_k, tq_ch, tq_lv} == 9'd0 &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
@@ -1397,6 +1349,7 @@ module engine #(
 
   localparam integer F_CPIN = (REFEREE != 0) ? 0 : 4;  // a pin this engine owns in the fast start
   (* anyconst *) reg [7:0] f_widx;  // any image word
+  assign f_pm_widx = {1'b0, f_widx};  // the program memory's view of it
   (* anyconst *) reg [2:0] f_cidx;  // any configuration word (0..5)
   wire [7:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
   (* anyconst *) reg [3:0] f_pin;  // any output pin
@@ -1498,7 +1451,7 @@ module engine #(
       if ($past(f_halting_now) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]])) assert (out_val[f_pin]);
 
       // -- 6. image writes only while halted
-      if (f_widx < PROG_WORDS && prog[f_widx[PC_W-1:0]] != $past(prog[f_widx[PC_W-1:0]]))
+      if (f_widx < PROG_WORDS && f_pm_word != $past(f_pm_word))
         assert ($past(h_we && halted && h_addr == f_widx));
       if (REFEREE != 0 && f_widx >= PW && f_widx < BND_END && bnd[f_boff[4:0]] != $past(bnd[f_boff[4:0]]))
         assert ($past(h_we && halted && h_addr == f_widx));
@@ -1510,7 +1463,7 @@ module engine #(
       //        runs), the image and the expected CRC are constant: the image
       //        that runs is exactly the image whose CRC the check verified
       if (!$past(halted)) begin
-        if (f_widx < PROG_WORDS) assert (prog[f_widx[PC_W-1:0]] == $past(prog[f_widx[PC_W-1:0]]));
+        if (f_widx < PROG_WORDS) assert (f_pm_word == $past(f_pm_word));
         if (REFEREE != 0) assert (bnd[f_widx[4:0]] == $past(bnd[f_widx[4:0]]));
         if (REFEREE != 0 && f_cidx < 3'd6) assert (cfg[f_cidx] == $past(cfg[f_cidx]));
         assert (claims == $past(claims));
@@ -1533,18 +1486,21 @@ module engine #(
       // -- RUN start state: the cycle after a successful check is f_post_run
       if ($past(start)) assert (f_post_run);
 
-      // -- 12. the pc copies that address the program read port (one per
-      //        16-word bank) always equal pc (they exist only to split its
-      //        fanout), and the pc stays inside the program (a 7-bit pc of a
-      //        112- or 96-word engine never reaches the words that do not exist)
-      assert (pc_copies == {(2 * NBANK) {pc[3:0]}});
-      assert (pc_sel == pc[PC_W-1:4]);
-      assert (instr_n == instr);
+      // -- 12. the fetched word is the word at pc: in every running cycle the
+      //        program memory was last given the address pc (so instr = the
+      //        word at pc), and the pc stays inside the program (a 7-bit pc of
+      //        a 112- or 96-word engine never reaches the words that do not exist)
+      if (running) assert (f_pm_raddr == {{(9 - PC_W) {1'b0}}, pc});
       assert (pc < PROG_WORDS);
-      // -- 12b. the readback address copies always equal ra, and during the RUN
-      //         check ra is exactly the word the check means to read
-      assert (ra_copies == {NBANK{ra[3:0]}});
+      // -- 12b. during the RUN check ra is exactly the word the check means to
+      //         read, and (after its first cycle) the program memory holds the
+      //         word at ra, as the flip-flop readback port did
       if (checking) assert (ra == chk_idx - 8'd8);
+      if (checking && chk_idx != 8'd0) assert (f_pm_raddr == {1'b0, ra});
+      // -- 12c. readback: halted in this and the previous cycle, with no program
+      //         write in the previous cycle (and out of reset), the memory holds the word at ra
+      //         (the host port reads an engine's image only then: rd_ok)
+      if (halted && $past(halted) && $past(rst_n) && !$past(pm_we)) assert (f_pm_raddr == {1'b0, ra});
       // -- 14. the CRC registers, written since 18 Nov as one next-state
       //        expression each (the gate-level X-pessimism fix above), are cycle
       //        for cycle the registers as they were written before: f_crc_g /
