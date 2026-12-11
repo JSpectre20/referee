@@ -6,7 +6,12 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v uart_tx.v uart_rx.v host_port.v engine_sys.v engine.v snapshot.v edge_ts.v verdict.v
+PROJECT_SOURCES = project.v uart_tx.v uart_rx.v host_port.v engine_sys.v engine.v pmem.v snapshot.v edge_ts.v verdict.v
+# IHP's behavioural model of the program memories' SRAM macro (vendored from the IHP Open PDK,
+# Apache-2.0; functional mode), for RTL and gate-level runs: the netlist keeps the macro as a cell
+SRAM_MODELS = $(PWD)/models/RM_IHPSG13_1P_512x16_c2_bm_bist.v $(PWD)/models/RM_IHPSG13_1P_core_behavioral_bm_bist.v
+VERILOG_SOURCES += $(SRAM_MODELS)
+COMPILE_ARGS    += -DFUNCTIONAL
 
 ifneq ($(GATES),yes)
 
@@ -29,7 +34,6 @@ else
 
 # Gate level simulation:
 COMPILE_ARGS    += -DGL_TEST
-COMPILE_ARGS    += -DFUNCTIONAL
 COMPILE_ARGS    += -DSIM
 # Cell models for the PDK in $(PDK) (ihp-sg13cmos5l or ihp-sg13g2), e.g. sg13cmos5l_stdcell.v
 PDK ?= ihp-sg13cmos5l

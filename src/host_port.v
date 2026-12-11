@@ -25,7 +25,8 @@
  *                                        diff 24: the engine left A[7] when the
  *                                        image address became 8 bits)
  *   'r' 0x72   sel      addr     part    read a word: sel 0 global (both halted), byte
- *                                        sel 1 + e engine e (e halted). Engine
+ *                                        sel 1 + e engine e (e halted, also in
+ *                                        the previous cycle). Engine
  *                                        addr 0xFF = the CRC the engine's last
  *                                        RUN check computed (global: 0x80 + e =
  *                                        the global CRC engine e's last check
@@ -223,6 +224,13 @@ module host_port #(
   wire e_ok = (pe <= 8'd1);  // engine 0 (Referee) or 1 (Player)
   wire ref_ok = (a == 8'd0);  // the Referee-only commands: engine 0
   wire e_halted = halted[pe[0]];
+  // An engine's image is read only if it was halted in the previous cycle too:
+  // its program memory (an SRAM, src/pmem.v) holds the word at the readback
+  // address from the second halted cycle on (in the first it still holds the
+  // last fetched word, or the RUN check's).
+  reg [1:0] halted_q;
+  always @(posedge clk) halted_q <= rst_n ? halted : 2'b00;
+  wire rd_ok = e_halted && halted_q[pe[0]];
   wire [7:0] img_n = pe[0] ? IMG_N1 : IMG_N0;  // engine pe's image words
   wire all_halted = &halted;
   wire [3:0] drain_n = (bb < {4'd0, vf_count}) ? bb[3:0] : vf_count;  // min(max, FIFO level <= 8)
@@ -249,7 +257,7 @@ module host_port #(
         if (a > 8'd2) st = NAK;
         else if (a == 8'd0) begin  // global: words 0..7, computed CRCs 0x80 / 0x81
           if (!all_halted || (bb > 8'd7 && bb != 8'h80 && bb != 8'h81)) st = NAK;
-        end else if (!e_halted || (bb >= img_n && bb != E_CRC)) st = NAK;
+        end else if (!rd_ok || (bb >= img_n && bb != E_CRC)) st = NAK;
       end
       C_CRC: begin
         dt = a;

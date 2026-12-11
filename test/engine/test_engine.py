@@ -28,7 +28,10 @@ def test_engine():
     build_dir = HERE / "sim_build" / "_".join(str(v) for v in params.values())  # one per variant
     runner = get_runner(os.getenv("SIM", "icarus"))
     runner.build(
-        sources=[SRC / f for f in ("edge_ts.v", "verdict.v", "snapshot.v", "engine.v", "engine_sys.v")] + [HERE / "hdl" / "engine_tb.v"],
+        sources=[SRC / f for f in ("edge_ts.v", "verdict.v", "snapshot.v", "pmem.v", "engine.v", "engine_sys.v")]
+        + [HERE.parent / "models" / f for f in ("RM_IHPSG13_1P_512x16_c2_bm_bist.v", "RM_IHPSG13_1P_core_behavioral_bm_bist.v")]
+        + [HERE / "hdl" / "engine_tb.v"],
+        defines={"FUNCTIONAL": 1},
         hdl_toplevel="engine_tb",
         parameters=params,
         build_dir=build_dir,
