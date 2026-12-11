@@ -26,6 +26,8 @@ project:
     - "host_port.v"
     - "engine_sys.v"
     - "engine.v"
+    - "pmem.v"
+    - "sram_512x16_bb.v"
     - "snapshot.v"
     - "edge_ts.v"
     - "verdict.v"

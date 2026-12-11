@@ -27,7 +27,8 @@ The two share the pins (one owner per pin) and the judge channels, so the Refere
 bus the Player drives.
 
 - **A 24-instruction timing engine** (each engine) with a 112-word (Referee) or 96-word (Player)
-  program memory (chip parameters; image format 5 of ISA v1). Every instruction takes
+  program (chip parameters; image format 5 of ISA v1), held in an IHP 512 x 16 SRAM per engine
+  (`src/pmem.v`; the SRAM is addressed one cycle ahead, so fetch timing is unchanged). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is

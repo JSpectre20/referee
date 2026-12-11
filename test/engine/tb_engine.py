@@ -470,7 +470,9 @@ async def no_writes_during_run_check(dut):
     for e in (0, 1):
         en, img = ls.engs[e], imgs[e]
         n, ca = refasm.program_words(e), refasm.claims_addr(e)
-        assert [int(en.prog[i].value) for i in range(n)] == img[:n]
+        # the program words, straight from the SRAM model's array (IHP's behavioural model, src/pmem.v)
+        mem = en.u_pmem.u_sram.i_SRAM_1P_behavioral_bm_bist.memory
+        assert [int(mem[i].value) for i in range(n)] == img[:n]
         if e == 0:
             assert [int(en.bnd[i].value) for i in range(32)] == img[n:ca]
             assert [int(en.cfg[i].value) for i in range(6)] == img[ca + 1:]
