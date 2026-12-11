@@ -60,10 +60,12 @@ make -B GATES=yes PDK_ROOT=<the PDK root>
 make -B GATES=yes PDK_ROOT=<pdk> GL_POWERUP=rand GL_SEED=1234 COCOTB_TEST_FILTER='reset_state$$'
 ```
 
-For `0`, `1` and `rand`, the only flip-flop cell the netlist uses, `sg13cmos5l_dfrbpq_1`, is
-replaced by the behavioural model in `gl_powerup_dfrbpq.v` (same function: Q takes D at the
-rising clock, RESET_B low clears it): the Makefile removes that one module from a copy of the
-PDK's cell file in the build directory and fails if it does not find exactly one. Every other
+For `0`, `1` and `rand`, the flip-flop cells the netlist uses, `sg13cmos5l_dfrbpq_1` and
+`sg13cmos5l_dfrbpq_2` (the same flop with a stronger output, used by the timing repair since the
+SRAM program memory), are replaced by the behavioural model in `gl_powerup_dfrbpq.v` (same
+function: Q takes D at the rising clock, RESET_B low clears it): the Makefile removes those two
+modules from a copy of the PDK's cell file in the build directory and fails unless it finds
+exactly one of each. A netlist with any other flip-flop or latch cell is refused. Every other
 cell model is the PDK's. Each mode has its own build directory (`sim_build/gl`,
 `sim_build/gl_pu0`, ...). The model is test-only and never in `info.yaml`.
 

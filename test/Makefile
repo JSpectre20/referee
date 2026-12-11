@@ -50,9 +50,11 @@ VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog
 #   GL_POWERUP=0 / 1 every flop powers up at 0 / 1
 #   GL_POWERUP=rand  every flop powers up at its own random bit; GL_SEED=<n>
 #                    (default 1) seeds it and is printed in the log
-# For 0 / 1 / rand the only flip-flop cell the netlist uses, sg13cmos5l_dfrbpq_1,
-# is replaced by the behavioural model in gl_powerup_dfrbpq.v: it is removed from a
-# copy of the PDK's cell file (every other cell stays the PDK's).
+# For 0 / 1 / rand the flip-flop cells the netlist uses, sg13cmos5l_dfrbpq_1 and
+# sg13cmos5l_dfrbpq_2 (the same flop with a stronger output; the timing repair uses it
+# since the SRAM program memory), are replaced by the behavioural model in
+# gl_powerup_dfrbpq.v: they are removed from a copy of the PDK's cell file (every
+# other cell stays the PDK's).
 GL_POWERUP ?= x
 ifeq ($(GL_POWERUP),x)
 SIM_BUILD				= sim_build/gl
@@ -61,16 +63,16 @@ else
 ifeq ($(filter $(GL_POWERUP),0 1 rand),)
 $(error GL_POWERUP must be x, 0, 1 or rand, not '$(GL_POWERUP)')
 endif
-# The override replaces only sg13cmos5l_dfrbpq_1; a netlist with any other flip-flop or latch
+# The override replaces only sg13cmos5l_dfrbpq_1 / _2; a netlist with any other flip-flop or latch
 # cell would leave those at X and the run would not be what it claims: refuse it.
 GL_FLOP_CELLS := $(shell grep -ohE 'sg13cmos5l_(df|dl|sdf)[a-z0-9_]*' $(PWD)/gate_level_netlist.v 2>/dev/null | sort -u)
-GL_OTHER_FLOPS := $(filter-out sg13cmos5l_dfrbpq_1 sg13cmos5l_dlygate%,$(GL_FLOP_CELLS))
+GL_OTHER_FLOPS := $(filter-out sg13cmos5l_dfrbpq_1 sg13cmos5l_dfrbpq_2 sg13cmos5l_dlygate%,$(GL_FLOP_CELLS))
 ifneq ($(GL_OTHER_FLOPS),)
 $(error GL_POWERUP=$(GL_POWERUP): the netlist uses flip-flop / latch cells the override does not model: $(GL_OTHER_FLOPS))
 endif
 # one build directory per power-up mode (the defines are compiled in)
 SIM_BUILD				= sim_build/gl_pu$(GL_POWERUP)
-GL_STDCELL_NO_DFF = $(SIM_BUILD)/stdcell_without_dfrbpq_1.v
+GL_STDCELL_NO_DFF = $(SIM_BUILD)/stdcell_without_dfrbpq.v
 VERILOG_SOURCES += $(GL_STDCELL_NO_DFF) $(PWD)/gl_powerup_dfrbpq.v
 ifeq ($(GL_POWERUP),rand)
 COMPILE_ARGS    += -DGL_POWERUP_RAND -s gl_powerup_seed
@@ -103,17 +105,18 @@ COCOTB_TEST_MODULES = test
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
 ifdef GL_STDCELL_NO_DFF
-# The PDK's cell models without sg13cmos5l_dfrbpq_1 (gl_powerup_dfrbpq.v replaces
-# it). Fails unless exactly one module was removed, so a renamed or missing cell
-# can't leave the PDK model in place silently. (After the include: the first rule
+# The PDK's cell models without sg13cmos5l_dfrbpq_1 and _2 (gl_powerup_dfrbpq.v
+# replaces them). Fails unless exactly one definition of each was removed, so a
+# renamed or missing cell can't leave a PDK model in place silently. (After the include: the first rule
 # in this file would otherwise become the default goal.)
 $(GL_STDCELL_NO_DFF): $(PDK_STDCELL)
 	@mkdir -p $(@D)
-	awk 'BEGIN { n = 0; skip = 0 } \
-	     /^[ \t]*module[ \t]+sg13cmos5l_dfrbpq_1[ \t(]/ { skip = 1; n++ } \
+	awk 'BEGIN { n1 = 0; n2 = 0; skip = 0 } \
+	     /^[ \t]*module[ \t]+sg13cmos5l_dfrbpq_1[ \t(]/ { skip = 1; n1++ } \
+	     /^[ \t]*module[ \t]+sg13cmos5l_dfrbpq_2[ \t(]/ { skip = 1; n2++ } \
 	     !skip { print } \
 	     skip && /^[ \t]*endmodule/ { skip = 0 } \
-	     END { if (n != 1) { print "sg13cmos5l_dfrbpq_1: " n " definitions found, expected 1" > "/dev/stderr"; exit 1 } }' \
+	     END { if (n1 != 1 || n2 != 1) { print "sg13cmos5l_dfrbpq_1 / _2: " n1 " / " n2 " definitions found, expected 1 / 1" > "/dev/stderr"; exit 1 } }' \
 	    $< > $@.tmp
 	mv $@.tmp $@
 endif
