@@ -56,6 +56,11 @@ U = 2  # the verdict rule's uncertainty, cycles
 BAUD = host.BAUD
 FAST_BAUD = CLOCK_HZ // host.FAST_DIV  # 3 Mbaud at 60 MHz
 GL = os.environ.get("REFEREE_GL") == "1"  # gate-level: fewer events, skip timing-only tests
+# skip=SLOW_GL: a test too slow for Tiny Tapeout's own gl_test job, which runs every test in ONE
+# job (GitHub stops a job at 6 hours; at 512-word programs the whole suite needs ~9 h there).
+# test/gl_parts.py names these, so they still run at gate level, from every start (X, 0, 1,
+# random), in the parted jobs of .github/workflows/gds.yaml. skip=GL tests never run at gate level.
+SLOW_GL = GL
 FW = ROOT / "firmware" / "engine"
 
 
@@ -292,7 +297,7 @@ async def identify_and_fast_baud(dut):
     assert await h.must(host.pkt_status(port=True)) == 0x00, "no overrun"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def load_readback_and_run_check(dut):
     """Image writes, readback, the RUN check (CRC and pin claims), and write protection.
     Image format 6 (post-tag diff 4): every address of both images, up to P + 38 (550 for a
@@ -345,7 +350,7 @@ async def load_readback_and_run_check(dut):
         assert crc == host.refasm.crc16(words), f"computed CRC sel {sel}: {crc:#06x}"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def no_image_writes_around_run(dut):
     """A13 at chip level: a RUN followed back to back by image and expected-CRC writes.
     A packet takes far longer than the 159-cycle check, so it can't land inside it (the
@@ -430,7 +435,7 @@ async def engine_uart_tx(dut):
     assert bytes(out.read_nowait(out.count())) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def engine_uart_rx(dut):
     """firmware/engine/uart_rx.s: a 115200 8N1 stream on uio_in[1] arrives in OUT."""
     h = await start(dut)
@@ -449,7 +454,7 @@ async def engine_uart_rx(dut):
     assert bytes(got) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_oracle(dut):
     """Independent oracle for the referee (firmware/engine/setup_oracle.s).
 
@@ -610,7 +615,7 @@ async def referee_oracle(dut):
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at this pace"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def stats_slot15_through_the_host(dut):
     """Slice 10's counters reach the pins (review 11, H1): a program judges against bound
     slot 15 (firmware/engine/stats_slot15.s); the host latches slot 15 ('S'), reads all six
@@ -757,7 +762,7 @@ async def i2c_session(dut, stretch_ns):
     return t
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller(dut):
     """firmware/engine/i2c_controller.s at 400 kHz against an EEPROM target model: write,
     read back through a repeated START, NACK for a wrong address. The model checks every
@@ -767,7 +772,7 @@ async def i2c_controller(dut):
     dut._log.info("i2c: %d STARTs, %d events, no timing violations", starts, len(t.events))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller_clock_stretching(dut):
     """The same with a target that holds SCL low for 3 us after every byte: the firmware
     waits for SCL to be seen high, so every high phase still lasts tHIGH."""
@@ -775,7 +780,7 @@ async def i2c_controller_clock_stretching(dut):
     assert t.stretches > 5, "the target must actually stretch"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def spi_controller_modes(dut):
     """firmware/engine/spi_cpha0.s / spi_cpha1.s in all four modes (CPOL by .equ) against an
     SPI target model: multi-byte full-duplex frames with CS held low; the model checks the
@@ -822,7 +827,7 @@ async def engine_status(h, e):
     return host.decode_status(await h.must(host.pkt_status(e=e)))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def pin_ownership_two_engines(dut):
     """Two engines can never drive one pin (A17). The global config gives uio[0] to the
     Referee and uio[1] to the Player, both push-pull. RUN(e) is refused while e's image
@@ -880,7 +885,7 @@ async def pin_ownership_two_engines(dut):
     assert st["pin_fault"] and st["running"], st
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def player_referee_instructions(dut):
     """The Player has no referee hardware; its referee instructions do what
     docs/isa-timing.md 0b diff 17 says: TRIG, REL and JUDGE do nothing, WAITS can only
@@ -963,7 +968,7 @@ async def pc_fault_halts_and_the_host_reads_it(dut):
 
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def bank_command_and_pages(dut):
     """Post-tag diff 4 (SRAM step 2) through the pins. 'H' e op bank: reset leaves both banks 0;
     op 1 sets one engine's bank and its ACK data is the bank, op 0 reads it back; the other
@@ -1019,7 +1024,7 @@ async def watch_i2c(dut, rises):
         scl, sda = nscl, nsda
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_judges_player_i2c(dut):
     """The Player speaks a bus and the Referee judges it, on one chip.
 
@@ -1092,9 +1097,7 @@ loop:   tmon 1023, x16
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at 400 kHz"
 
 
-# skip=GL: not in Tiny Tapeout's X-start gl_test job (every test in one job, near GitHub's 6-hour
-# limit); test/gl_parts.py names it, so it runs at gate level in the four power-up starts.
-@cocotb.test(skip=GL)
+@cocotb.test(skip=SLOW_GL)
 async def referee_i2c_fast_mode_through_the_pins(dut):
     """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s as written: eight of the nine
     rules, STATELESS, every SCL edge plus START and STOP as events) on the chip, through its pins.

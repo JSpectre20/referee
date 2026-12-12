@@ -532,6 +532,8 @@ against the truth only on the model; on the RTL the I2C one ran in lockstep with
   power-up start now runs in four parts of about 110 minutes. The new chip test is `skip=GL`, so
   Tiny Tapeout's X-start job (every test in one job, 306 minutes) does not grow, and `gl_parts.py`
   names it, so it runs in the four power-up starts.
+  (Since 12 December, SRAM step 2: every start, X included, runs in six parts, and that test is
+  `skip=SLOW_GL`, like the other slow tests; see test/README.md.)
 - **Variant chip tests build again** (`test/Makefile`): with REFEREE_WORDS / PLAYER_WORDS /
   STATS_MINMAX set, the build directory came out as three words (`$(foreach)` joins with spaces), so
   `make` failed for variants B and C before any test ran; the engine lockstep was not affected. With

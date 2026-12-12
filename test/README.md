@@ -53,10 +53,10 @@ make -B GATES=yes PDK_ROOT=<the PDK root>
 
 | `GL_POWERUP` | flip-flop model | in CI (gds workflow) |
 | --- | --- | --- |
-| `x` (default) | the PDK's own cell models: every flop starts at X | `gl_test`, **required** |
-| `0` | every flop powers up at 0 | `gl_test_powerup`, must pass |
-| `1` | every flop powers up at 1 | `gl_test_powerup`, must pass |
-| `rand` | every flop its own random bit, from `GL_SEED=<n>` (default 1; printed in the log as `GL_SEED=...`) | `gl_test_powerup` with fixed seeds, must pass |
+| `x` (default) | the PDK's own cell models: every flop starts at X | `gl_test_parts` (all tests) and Tiny Tapeout's `gl_test` (short tests), **required** |
+| `0` | every flop powers up at 0 | `gl_test_parts`, must pass |
+| `1` | every flop powers up at 1 | `gl_test_parts`, must pass |
+| `rand` | every flop its own random bit, from `GL_SEED=<n>` (default 1; printed in the log as `GL_SEED=...`) | `gl_test_parts` with fixed seeds, must pass |
 
 ```sh
 make -B GATES=yes PDK_ROOT=<pdk> GL_POWERUP=rand GL_SEED=1234 COCOTB_TEST_FILTER='reset_state$$'
@@ -108,10 +108,13 @@ about 2.5 times slower and were stopped at 6 hours (all three passed on a re-run
 each power-up start runs in four parts of about 110 minutes on a normal runner (`test/gl_parts.py`):
 parts a-c are fixed lists and part d is every other test, so a new test always runs and the split
 cannot leave one out. Tests marked `skip=GL` are left out (naming a test makes cocotb run it even
-when it is marked skip), except `referee_i2c_fast_mode_through_the_pins`: it is `skip=GL` so that
-it stays out of the X start, and `gl_parts.py` names it, so it runs in the four power-up starts.
-The X start keeps Tiny Tapeout's own `gl_test` action, one job with every test (306 minutes in run
-48285742617, close to the limit).
+when it is marked skip).
+Since SRAM step 2 (12 December; 512-word programs, a full load is 551 words per engine) the whole
+suite needs about 9 hours at gate level: run 48928648703 lost Tiny Tapeout's single-job X-start
+`gl_test` to the 6-hour limit after 15 tests, and its power-up part d took up to 304 minutes. So
+every start, X included, now runs in six parts (a-e fixed lists, f every other test) in the job
+`gl_test_parts`, and Tiny Tapeout's own `gl_test` job keeps only the short tests: the slow ones
+are marked `skip=SLOW_GL` in `test.py` (`gl_parts.py` names them, so they still run from every start).
 
 ### Waiver policy for gate-level X-pessimism
 
