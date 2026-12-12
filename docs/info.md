@@ -4,9 +4,10 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (11 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
-(each engine's program in an IHP 512x16 SRAM) is hardened; SRAM step 2 (512-word programs in
-128-word pages, image format 6) is built and simulated, hardening next.
+*Status of this page (12 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
+(each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
+pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
+gate level from all five starts.
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
 at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
 
@@ -28,8 +29,9 @@ and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
 bus the Player drives.
 
-- **A 24-instruction timing engine** (each engine) with a 512-word program memory (chip
-  parameters; smaller test variants exist; image format 6). Every instruction takes
+- **A 24-instruction timing engine** (each engine) with a 512-word program (chip parameters;
+  smaller test variants exist; image format 6), held in an IHP 512 x 16 SRAM per engine
+  (`src/pmem.v`; the SRAM is addressed one cycle ahead, so fetch timing is unchanged). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is

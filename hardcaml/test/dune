@@ -1,0 +1,6 @@
+(library
+ (name referee_hc_test)
+ (libraries base stdio hardcaml referee_hc)
+ (inline_tests)
+ (preprocess
+  (pps ppx_jane)))

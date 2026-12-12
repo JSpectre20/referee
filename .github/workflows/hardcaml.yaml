@@ -1,0 +1,66 @@
+# The Hardcaml twin (hardcaml/): build, simulation tests, the generated Verilog
+# matches the committed copy, and the Yosys equivalence check against
+# src/verdict.v and src/edge_ts.v (with its negative controls).
+name: hardcaml
+
+# CI runs by hand (workflow_dispatch, on any branch) or when a pull request to main is
+# opened, reopened or marked ready (and, where this workflow has a path filter, touches
+# those paths); not on every push. Day-to-day work is verified locally with the commands
+# in hardcaml/README.md.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+    paths:
+      - "src/verdict.v"
+      - "src/edge_ts.v"
+      - "src/engine.v"        # the verdict instance's sizes (the script's guard)
+      - "src/engine_sys.v"    # the edge_ts instance's sizes
+      - "formal/verdict_formal.sv"
+      - "formal/m_formal.sv"
+      - "formal/edge_ts_formal.sv"
+      - "formal/verdict.sby"
+      - "formal/edge_ts.sby"
+      - "hardcaml/**"
+      - ".github/workflows/hardcaml.yaml"
+
+concurrency:  # a newer run of the same workflow on the same ref cancels the older one
+  group: hardcaml-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  twin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install GMP (Hardcaml needs zarith)
+        run: sudo apt-get update && sudo apt-get install -y libgmp-dev pkg-config
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: "4.14"
+
+      - name: Install Hardcaml
+        run: opam install -y hardcaml.v0.16.0 ppx_deriving_hardcaml.v0.16.0 ppx_jane.v0.16.0 stdio.v0.16.0 dune
+
+      - name: Build and simulation tests
+        working-directory: hardcaml
+        run: opam exec -- dune build && opam exec -- dune runtest
+
+      - name: The generated Verilog matches the committed copy
+        working-directory: hardcaml
+        run: |
+          opam exec -- dune exec bin/gen.exe -- gen
+          git diff --exit-code gen
+          test -z "$(git status --porcelain gen)"  # no new, uncommitted files either
+
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}  # avoid the anonymous API rate limit
+
+      - name: Equivalence with src/verdict.v and src/edge_ts.v (and the mutants must fail)
+        run: hardcaml/equiv/run.sh
