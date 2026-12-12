@@ -40,6 +40,7 @@
 idle:   pull hi                  ; the first byte of a frame, MSB in SRO[15]
         je   idle
         set  6, 0                ; CS low
+.exact                           ; cycle-counted (one byte: every SCK half period is exactly HALF): the assembler refuses an inserted jump or padding here (post-tag diff 4)
 go:     mark
         ldrc 7
 bit:    waitd HALF               ; (first bit: CS setup, or the gap between bytes)
@@ -49,6 +50,7 @@ bit:    waitd HALF               ; (first bit: CS setup, or the gap between byte
         set  4, LV2
         shi  7, msb              ; SRI <- {SRI[14:0], MISO}
         loop bit
+.endexact
         waitd HALF
         set  4, CPOL             ; CPHA 0: the last trailing edge (CPHA 1: SCK is idle already)
         push                     ; the byte received: SRI[7:0]

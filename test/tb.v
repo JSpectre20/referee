@@ -24,8 +24,8 @@ module tb #(
     // test/Makefile sets them from the environment (REFEREE_WORDS, PLAYER_WORDS,
     // STATS_MINMAX), and test.py checks they equal what the host tools assume. The
     // defaults are src/project.v's. A gate-level netlist has its parameters built in.
-    parameter integer REFEREE_WORDS = 112,
-    parameter integer PLAYER_WORDS = 96,
+    parameter integer REFEREE_WORDS = 512,
+    parameter integer PLAYER_WORDS = 512,
     parameter integer STATS_MINMAX = 1
 ) ();
 

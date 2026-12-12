@@ -45,8 +45,9 @@ VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_io/verilog/$(PDK_CELL_PREF
 VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_udp.v)
 
 # Flip-flop power-up value (test/README.md, "Gate-level runs"):
-#   GL_POWERUP=x     (default) the PDK's own models: every flop starts at X. The
-#                    required run (the Tiny Tapeout gl_test action runs this one).
+#   GL_POWERUP=x     (default) the PDK's own models: every flop starts at X. Required:
+#                    gl_test_parts runs every test this way (parts a-f), and the Tiny
+#                    Tapeout gl_test action runs the short tests this way.
 #   GL_POWERUP=0 / 1 every flop powers up at 0 / 1
 #   GL_POWERUP=rand  every flop powers up at its own random bit; GL_SEED=<n>
 #                    (default 1) seeds it and is printed in the log

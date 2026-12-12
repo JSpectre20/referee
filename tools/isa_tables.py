@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encoding tables for the Referee engine ISA (see isa.yaml)."""
 
-VERSION = '1.0-rtl-slice2'
+VERSION = '1.0-rtl-v1-sram2'
 OPCODE_SHIFT = 11
 
 # field name -> (msb, lsb)
@@ -17,7 +17,8 @@ FIELDS = {
     'n': (10, 0),
     't': (9, 0),
     'x16': (10, 10),
-    'a': (6, 0),
+    'a': (8, 0),
+    'pa': (6, 0),
     'c': (10, 7),
     'imm': (7, 0),
     'r': (5, 5),
@@ -50,7 +51,7 @@ INSTR = {
     'waitp': {'name': 'WAITP', 'opcode': 0x09, 'operands': [('q', False), ('v', False)], 'cycles': 1, 'waits': True},
     'waits': {'name': 'WAITS', 'opcode': 0x0a, 'operands': [], 'cycles': 1, 'waits': True},
     'jmp': {'name': 'JMP', 'opcode': 0x0b, 'operands': [('a', False)], 'cycles': 1, 'waits': False},
-    'br': {'name': 'BR', 'opcode': 0x0c, 'operands': [('c', False), ('a', False)], 'cycles': 1, 'waits': False},
+    'br': {'name': 'BR', 'opcode': 0x0c, 'operands': [('c', False), ('pa', False)], 'cycles': 1, 'waits': False},
     'loop': {'name': 'LOOP', 'opcode': 0x0d, 'operands': [('a', False)], 'cycles': 1, 'waits': False},
     'ldrc': {'name': 'LDRC', 'opcode': 0x0e, 'operands': [('imm', False)], 'cycles': 1, 'waits': False},
     'ldsr': {'name': 'LDSR', 'opcode': 0x0f, 'operands': [('imm', False), ('hi', True)], 'cycles': 1, 'waits': False},
@@ -79,8 +80,8 @@ RESERVED_OPCODES = [26, 27]
 
 # engines in index order (e in host commands; owner code e + 1 in the global config)
 ENGINES = [
-    {'name': 'referee', 'index': 0, 'program_words': 112, 'bounds': 16, 'referee_hardware': True},
-    {'name': 'player', 'index': 1, 'program_words': 96, 'bounds': 0, 'referee_hardware': False},
+    {'name': 'referee', 'index': 0, 'program_words': 512, 'bounds': 16, 'referee_hardware': True},
+    {'name': 'player', 'index': 1, 'program_words': 512, 'bounds': 0, 'referee_hardware': False},
 ]
 # what the Player does with each referee instruction (isa.yaml `player:`)
 PLAYER_SEMANTICS = {'waits': 'S is never set: waits until NOW - TO >= 0, then T <- 1 (a pure timeout wait)', 'trig': 'no effect (no trigger)', 'rel': 'no effect (S is always 0)', 'tsget': 'r <- 0 (as before any snapshot: F 1, O 0, epoch 0; nothing reads the tags)', 'judge': 'no effect (no verdict block, stats or VERDICT FIFO; VERDICT_OVF stays 0)'}

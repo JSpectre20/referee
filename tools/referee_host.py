@@ -15,6 +15,13 @@ the command-line tool, so the two can't drift apart.
     python3 tools/referee_host.py --port /dev/ttyUSB0 stats-clear 0       # RUN does not clear stats
     python3 tools/referee_host.py --port /dev/ttyUSB0 halt
     python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 status       # the Player
+    python3 tools/referee_host.py --port /dev/ttyUSB0 readback --source firmware/engine/uart_tx.s
+
+Engine images are up to 551 words (format 6: 512 program words + 39), so the image address is
+10 bits: 'H' e 1 bank sets engine e's bank (the top 2 bits) for the following 'W' / 'w' / 'r'
+of that engine, and the packet carries the low 8 bits. Every load here sets the bank itself
+(bank 0 first, then 1, 2 as the address grows) and leaves it at 0; the engine's computed CRC
+is read at image address 1023 (bank 3, 'r' address 0xFF).
 
 Two engines at once (engine 0 = the Referee, engine 1 = the Player): the Player speaks a
 bus, and the Referee judges it through the judge-channel mux (channel ch on uio_in[k]):
@@ -59,12 +66,14 @@ BAUD = 115200
 POWER_UP_DIV = round(CLOCK_HZ / BAUD)  # the chip's power-up bit period (src/project.v CLKS_PER_BIT)
 FAST_DIV = 20  # clock / 20: 3 Mbaud at 60 MHz
 REFEREE, PLAYER = refasm.REFEREE, refasm.PLAYER  # engine numbers e
-ENGINE_CRC = 0xFF  # 'r' engine address of the CRC its last RUN check computed (0x80 until format 5)
+ENGINE_CRC = 1023  # engine image address of the CRC its last RUN check computed: bank 3, 'r' 0xFF (format 6;
+#                   0xFF in format 5, 0x80 before)
+BANK_WORDS = 256  # image words per bank: the packet's 8-bit address
 GLOBAL_CRC = 0x80  # 'r' global address 0x80 + e: the global CRC engine e's last check computed
 
 
 def engine_words(e):
-    """Engine e's image words (format 5: P + 39; 151 / 135 at the default sizes)."""
+    """Engine e's image words (format 6: P + 39; 551 at the default 512-word size)."""
     return refasm.image_words(e)
 GLOBAL_WORDS = refasm.GLOBAL_WORDS  # 8
 VERDICT = {0: "INDETERMINATE", 1: "PASS", 2: "VIOLATION", 3: "?"}
@@ -92,17 +101,52 @@ def pkt_write_global(addr, word):
 
 
 def pkt_write_engine(addr, word, e=0):
-    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the 8-bit address
-    (image format 5: docs/isa-timing.md 0b, diff 24)."""
+    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the low 8 bits of the
+    image address (format 6: the engine's bank, set by pkt_bank, is the top 2 bits). `addr` must
+    be 0..255 here; engine_write_packets() handles any address."""
     if e not in (REFEREE, PLAYER):
         raise HostError(f"no engine {e}")
+    if not 0 <= addr < BANK_WORDS:
+        raise HostError(f"'W' / 'w' address {addr} is 8 bits: set the bank (pkt_bank) and send addr % 256")
     return _p(0x77 if e else 0x57, addr, word >> 8, word)
 
 
+def pkt_bank(e=0, bank=None):
+    """'H' (0x48) e op bank (post-tag diff 4, SRAM step 2): op 1 sets engine e's bank (0..3: the top
+    2 bits of its 10-bit image address for the following 'W' / 'w' / 'r'), op 0 (bank None) reads it.
+    The ACK's data is the bank. Reset sets 0; RUN does not change it."""
+    if bank is None:
+        return _p(0x48, e, 0)
+    return _p(0x48, e, 1, bank)
+
+
+def engine_write_packets(e, start, words):
+    """Packets that write `words` into engine e's image from address `start` (any 10-bit
+    address): the bank is set before the first word and whenever it changes, and set back
+    to 0 at the end (so a later single 'W' / 'w' / 'r' means bank 0, as before format 6)."""
+    pkts, bank = [], None
+    for k, w in enumerate(words):
+        a = start + k
+        if a >> 8 != bank:
+            bank = a >> 8
+            pkts.append(pkt_bank(e, bank))
+        pkts.append(pkt_write_engine(a & 0xFF, w, e))
+    if bank:
+        pkts.append(pkt_bank(e, 0))
+    return pkts
+
+
+def engine_read_packets(e, addr):
+    """(set bank, read low byte, read high byte) for engine e's image word `addr` (10 bits;
+    ENGINE_CRC = the computed CRC). The bank stays at addr >> 8: set it back with pkt_bank(e, 0)."""
+    return pkt_bank(e, addr >> 8), pkt_read(1 + e, addr & 0xFF, 0), pkt_read(1 + e, addr & 0xFF, 1)
+
+
 def pkt_read(sel, addr, part):
-    """sel 0 global / 1 + e engine e; engine addr ENGINE_CRC (0xFF) = the CRC that engine's
-    last RUN check computed (global: GLOBAL_CRC + e, as computed by engine e); part 0 low /
-    1 high byte."""
+    """sel 0 global / 1 + e engine e; for an engine, addr is the low 8 bits of the image address
+    (the engine's bank is the top 2: engine_read_packets); image address ENGINE_CRC (1023: bank 3,
+    0xFF) = the CRC that engine's last RUN check computed (global: GLOBAL_CRC + e, as computed by
+    engine e); part 0 low / 1 high byte."""
     return _p(0x72, sel, addr, part)
 
 
@@ -243,7 +287,7 @@ def load_system_packets(glob, imgs):
     pkts = [pkt_run(False, e) for e in (REFEREE, PLAYER)]
     pkts += [pkt_write_global(a, w) for a, w in enumerate(glob)]
     for e, img in imgs.items():
-        pkts += [pkt_write_engine(a, w, e) for a, w in enumerate(img)]
+        pkts += engine_write_packets(e, 0, img)
     pkts.append(pkt_crc(0, refasm.crc16(glob)))
     pkts += [pkt_crc(1 + e, refasm.crc16(img)) for e, img in imgs.items()]
     return pkts
@@ -259,7 +303,7 @@ def load_engine_packets(img, e):
     other engine, which may keep running) are untouched."""
     _check_sizes(None, {e: img})
     pkts = [pkt_run(False, e)]
-    pkts += [pkt_write_engine(a, w, e) for a, w in enumerate(img)]
+    pkts += engine_write_packets(e, 0, img)
     pkts.append(pkt_crc(1 + e, refasm.crc16(img)))
     return pkts
 
@@ -325,6 +369,30 @@ class Referee:
     def fast(self):
         self.must(pkt_baud(FAST_DIV))
         self.ser.baudrate = CLOCK_HZ // FAST_DIV
+
+    def read_engine(self, addr, e=None):
+        """One word of engine e's image (10-bit address; ENGINE_CRC = its computed CRC) while
+        it is halted. Leaves the bank at 0."""
+        e = self.e if e is None else e
+        bank, lo, hi = engine_read_packets(e, addr)
+        self.must(bank)
+        word = self.must(hi) << 8 | self.must(lo)
+        if addr >> 8:
+            self.must(pkt_bank(e, 0))
+        return word
+
+    def read_image(self, e=None):
+        """Engine e's whole image (banked) and the CRC its last RUN check computed."""
+        e = self.e if e is None else e
+        words = []
+        for a in range(engine_words(e)):
+            if a % BANK_WORDS == 0:
+                self.must(pkt_bank(e, a >> 8))
+            words.append(self.must(pkt_read(1 + e, a & 0xFF, 1)) << 8 | self.must(pkt_read(1 + e, a & 0xFF, 0)))
+        self.must(pkt_bank(e, ENGINE_CRC >> 8))
+        crc = self.must(pkt_read(1 + e, ENGINE_CRC & 0xFF, 1)) << 8 | self.must(pkt_read(1 + e, ENGINE_CRC & 0xFF, 0))
+        self.must(pkt_bank(e, 0))
+        return words, crc
 
     # -- bit-serial firmware (i2c_controller.s, spi_cpha0.s, spi_cpha1.s) --------
     # The same sequences as the chip tests (test/test.py: push_in, pop_out, serial_byte,
@@ -446,6 +514,8 @@ def main(argv=None):
     ir.add_argument("addr", type=hexb)
     ir.add_argument("ptr", type=hexb)
     ir.add_argument("n", type=int)
+    rb = sub.add_parser("readback", help="read engine --engine's image (halted) and its computed CRC")
+    rb.add_argument("--source", help="compare with this firmware's image")
     sp = sub.add_parser("spi", help="through spi_cpha0.s / spi_cpha1.s: one CS-low frame")
     sp.add_argument("data", type=hexb, nargs="+")
     args = ap.parse_args(argv)
@@ -473,6 +543,14 @@ def main(argv=None):
             print(" ".join(f"{b:02x}" for b in ref.i2c_read(args.addr, args.ptr, args.n)))
         elif args.cmd == "spi":
             print(" ".join(f"{b:02x}" for b in ref.spi_frame(args.data)))
+        elif args.cmd == "readback":
+            words, crc = ref.read_image(e)
+            print(" ".join(f"{w:04x}" for w in words))
+            print(f"computed crc16 {crc:04x} (of the image the last RUN check read); image now {refasm.crc16(words):04x}")
+            if args.source:
+                img, _ = assemble(Path(args.source).read_text(), engine=e)
+                bad = [a for a, (x, y) in enumerate(zip(words, img)) if x != y]
+                print("matches the source" if not bad else f"{len(bad)} words differ, first at {bad[0]}")
         elif args.cmd == "stats":
             ref.must(pkt_stats_latch(args.slot))
             names = ["pass", "viol", "indet", "min", "max", "poisoned"]  # min / max 0 for slots 4..15

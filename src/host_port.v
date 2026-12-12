@@ -16,25 +16,37 @@
  *   'I' 0x49   -        -        -       identify                               0x52 ('R')
  *   'G' 0x47   addr     hi       lo      global config word addr <= {hi,lo}     addr
  *                                        (addr 0..7; NAK unless both halted)
- *   'W' 0x57   addr     hi       lo      Referee (engine 0) image word addr      A
- *                                        <= {hi,lo}; addr 0..P0+38 (image
- *                                        format 5, 8-bit address); NAK unless
- *                                        the Referee is halted
- *   'w' 0x77   addr     hi       lo      the same for the Player (engine 1):     A
- *                                        addr 0..P1+38 (docs/isa-timing.md 0b,
- *                                        diff 24: the engine left A[7] when the
- *                                        image address became 8 bits)
+ *   'W' 0x57   addr     hi       lo      Referee (engine 0) image word           A
+ *                                        {bank0, addr} <= {hi,lo}: image
+ *                                        address 0..P0+38 (format 6: 10 bits,
+ *                                        the bank is the top 2); NAK unless the
+ *                                        Referee is halted
+ *   'w' 0x77   addr     hi       lo      the same for the Player (engine 1),     A
+ *                                        {bank1, addr}, 0..P1+38
  *   'r' 0x72   sel      addr     part    read a word: sel 0 global (both halted), byte
  *                                        sel 1 + e engine e (e halted, also in
- *                                        the previous cycle). Engine
- *                                        addr 0xFF = the CRC the engine's last
- *                                        RUN check computed (global: 0x80 + e =
- *                                        the global CRC engine e's last check
- *                                        computed); part 0 low byte, 1 high byte
+ *                                        the previous cycle) at image address
+ *                                        {bank e, addr}. Engine image address
+ *                                        1023 (bank 3, addr 0xFF) = the CRC the
+ *                                        engine's last RUN check computed (global:
+ *                                        addr 0x80 + e = the global CRC engine e's
+ *                                        last check computed; no bank); part 0
+ *                                        low byte, 1 high byte
+ *   'H' 0x48   e        op       bank    SRAM step 2 (post-tag diff 4): engine   bank
+ *                                        e's bank, the top 2 bits of its 10-bit
+ *                                        image address for the following 'W' /
+ *                                        'w' / 'r' of that engine. op 0: read it;
+ *                                        op 1: set it to `bank` (0..3; NAK above
+ *                                        3, or op > 1). Reset sets both banks to
+ *                                        0; RUN, HALT and PC_FAULT leave them
+ *                                        alone (host addressing state, not engine
+ *                                        state), and 'H' is accepted while the
+ *                                        engine runs (it changes nothing there)
  *   'C' 0x43   sel      hi       lo      expected CRC: sel 0 global (both       sel
  *                                        halted), 1 + e engine e (e halted)
  *   'R' 0x52   e        op       -       op 1: RUN. The reply waits for the      op
- *                                        8 + P + 39-cycle image check: ACK only if both
+ *                                        8 + P + 39-cycle image check (559 at
+ *                                        P = 512): ACK only if both
  *                                        CRCs and the pin claims passed (NAK and
  *                                        CRC_FAIL otherwise). op 0: halt.
  *   'P' 0x50   e        byte     -       push byte into IN (NAK if full)        byte
@@ -95,8 +107,8 @@
 module host_port #(
     parameter integer TIMEOUT_W = 17,   // resync after 2**17 cycles = 2.2 ms at 60 MHz
     parameter integer DIV_RESET = 521,  // power-up bit period: 115200 baud at 60 MHz (set by the top)
-    parameter integer IMG_WORDS0 = 151, // engine image words (format 5: P + 39): the Referee
-    parameter integer IMG_WORDS1 = 135  // ... and the Player (set by the top)
+    parameter integer IMG_WORDS0 = 551, // engine image words (format 6: P + 39): the Referee
+    parameter integer IMG_WORDS1 = 551  // ... and the Player (set by the top)
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -121,9 +133,9 @@ module host_port #(
     // engine_sys: the engine this command addresses, then its strobes and data
     output wire        h_e,
     output wire        h_we,
-    output wire [ 7:0] h_addr,
+    output wire [ 9:0] h_addr,     // engine image address (format 6: {bank, packet address})
     output wire [15:0] h_wdata,
-    output wire [ 7:0] h_raddr,
+    output wire [ 9:0] h_raddr,
     input  wire [15:0] h_rdata,
     output wire        h_crc_we,
     output wire [15:0] h_crc,
@@ -158,10 +170,11 @@ module host_port #(
 
   localparam [7:0] ACK = 8'h06, NAK = 8'h15, ID = 8'h52;
   localparam [7:0] C_ID = 8'h49, C_G = 8'h47, C_W = 8'h57, C_W1 = 8'h77, C_RD = 8'h72, C_CRC = 8'h43, C_RUN = 8'h52;
-  localparam [7:0] E_CRC = 8'hFF;  // 'r' engine address of the computed image CRC
-  localparam [7:0] IMG_N0 = IMG_WORDS0[7:0], IMG_N1 = IMG_WORDS1[7:0];
+  localparam [9:0] E_CRC = 10'h3FF;  // engine image address of the computed image CRC (bank 3, 'r' 0xFF)
+  localparam [9:0] IMG_N0 = IMG_WORDS0[9:0], IMG_N1 = IMG_WORDS1[9:0];
   localparam [7:0] C_PUSH = 8'h50, C_POP = 8'h70, C_DRAIN = 8'h44, C_SLATCH = 8'h53, C_SREAD = 8'h73;
   localparam [7:0] C_SCLR = 8'h5A, C_LOST = 8'h4C, C_BAUD = 8'h42, C_Q = 8'h51;
+  localparam [7:0] C_BANK = 8'h48;  // 'H' (post-tag diff 4; 'B' 0x42 is the baud rate)
 
   // ---------------------------------------------------------------------------
   // Packet assembly (as in v1)
@@ -231,11 +244,23 @@ module host_port #(
   reg [1:0] halted_q;
   always @(posedge clk) halted_q <= rst_n ? halted : 2'b00;
   wire rd_ok = e_halted && halted_q[pe[0]];
-  wire [7:0] img_n = pe[0] ? IMG_N1 : IMG_N0;  // engine pe's image words
+  wire [9:0] img_n = pe[0] ? IMG_N1 : IMG_N0;  // engine pe's image words
+  // Post-tag diff 4 (SRAM step 2): each engine's bank, the top 2 bits of its
+  // 10-bit image address ('H'). Host addressing state: reset sets 0, 'H' e 1 b
+  // sets it (in the packet cycle; 2 flip-flops each, no fan-out problem), and
+  // nothing else changes it (RUN, HALT, PC_FAULT do not).
+  reg [1:0] bank0, bank1;
+  wire [1:0] bank_e = pe[0] ? bank1 : bank0;  // the addressed engine's ('W' / 'w' / 'H')
+  // An engine read's 10-bit address. 'r' names engine sel - 1 (sel 1 or 2: an
+  // engine read; anything else is global or NAK'd), so sel's bit 1 picks the
+  // bank directly, without pe's subtract: this address goes to both engines'
+  // registered read address (ra) in every cycle, as the packet bytes did before.
+  wire [9:0] raddr = {a[1] ? bank1 : bank0, bb};
   wire all_halted = &halted;
   wire [3:0] drain_n = (bb < {4'd0, vf_count}) ? bb[3:0] : vf_count;  // min(max, FIFO level <= 8)
   // (crc_got_g / crc_got_e / h_rdata come from engine h_e)
-  wire [15:0] rd_word = (a == 8'd0) ? (bb[7] ? crc_got_g : h_grdata) : ((bb == E_CRC) ? crc_got_e : h_rdata);
+  wire [15:0] rd_word = (a == 8'd0) ? (bb[7] ? crc_got_g : h_grdata) : ((raddr == E_CRC) ? crc_got_e : h_rdata);
+  wire [9:0] waddr = {bank_e, a};  // 'W' / 'w': the image address
   wire [15:0] new_div = {a, bb};
 
   reg [7:0] st, dt;  // reply for this packet
@@ -250,14 +275,14 @@ module host_port #(
       end
       C_W, C_W1: begin
         dt = a;
-        if (!e_halted || a >= img_n) st = NAK;
+        if (!e_halted || waddr >= img_n) st = NAK;
       end
       C_RD: begin
         dt = c[0] ? rd_word[15:8] : rd_word[7:0];
         if (a > 8'd2) st = NAK;
         else if (a == 8'd0) begin  // global: words 0..7, computed CRCs 0x80 / 0x81
           if (!all_halted || (bb > 8'd7 && bb != 8'h80 && bb != 8'h81)) st = NAK;
-        end else if (!rd_ok || (bb >= img_n && bb != E_CRC)) st = NAK;
+        end else if (!rd_ok || (raddr >= img_n && raddr != E_CRC)) st = NAK;
       end
       C_CRC: begin
         dt = a;
@@ -301,6 +326,10 @@ module host_port #(
         dt = bb[1] ? {status[8], 7'd0} : bb[0] ? {overrun, 7'd0} : {status[6:0], ni};
         if (!e_ok || bb > 8'd2) st = NAK;
       end
+      C_BANK: begin  // 'H' e op bank: op 0 read, op 1 set (ACK data = the bank)
+        dt = bb[0] ? c : {6'd0, bank_e};
+        if (!e_ok || bb > 8'd1 || (bb[0] && c > 8'd3)) st = NAK;
+      end
       default: st = NAK;
     endcase
     // Every NAK carries the command byte as its data (0b, diff 23), so a
@@ -332,14 +361,14 @@ module host_port #(
   reg q_gwe, q_gcrc_we, q_we, q_crc_we, q_run, q_halt, q_in_push, q_out_pop, q_slatch, q_sclr;
   reg q_e;           // the engine the action is for
   reg [2:0] q_gwaddr;  // global word address ('G')
-  reg [7:0] q_addr;    // engine image address ('W' / 'w')
+  reg [9:0] q_addr;    // engine image address ('W' / 'w': {bank, A})
   reg [15:0] q_wdata;  // {B, C}
   always @(posedge clk) begin
     if (!rst_n) begin
       {q_gwe, q_gcrc_we, q_we, q_crc_we, q_run, q_halt, q_in_push, q_out_pop, q_slatch, q_sclr} <= 10'd0;
       q_e <= 1'b0;
       q_gwaddr <= 3'd0;
-      q_addr <= 8'd0;
+      q_addr <= 10'd0;
       q_wdata <= 16'd0;
     end else begin
       {q_gwe, q_gcrc_we, q_we, q_crc_we, q_run, q_halt, q_in_push, q_out_pop, q_slatch, q_sclr} <=
@@ -347,7 +376,7 @@ module host_port #(
       if (exec) begin
         q_e <= pe[0];
         q_gwaddr <= a[2:0];
-        q_addr <= a;
+        q_addr <= waddr;
         q_wdata <= {bb, c};
       end
     end
@@ -367,7 +396,7 @@ module host_port #(
   assign h_we = q_we;
   assign h_addr = q_addr;
   assign h_wdata = q_wdata;
-  assign h_raddr = bb;
+  assign h_raddr = raddr;
   assign h_crc_we = q_crc_we;
   assign h_crc = q_wdata;
   assign h_run = q_run;
@@ -402,6 +431,8 @@ module host_port #(
       baud_pend <= 1'b0;
       div_next <= DIV_RESET[15:0];
       div <= DIV_RESET[15:0];
+      bank0 <= 2'd0;
+      bank1 <= 2'd0;
     end else begin
       // Byte collection, timeout and framing-error resync.
       if (rx_ferr || (nbytes != 2'd0 && timed_out)) begin
@@ -434,6 +465,8 @@ module host_port #(
         rw_skip  <= d_run;
         r_e      <= pe[0];
         if (go && cmd == C_Q && bb[0]) overrun <= 1'b0;
+        if (go && cmd == C_BANK && bb[0] && !pe[0]) bank0 <= c[1:0];
+        if (go && cmd == C_BANK && bb[0] && pe[0]) bank1 <= c[1:0];
         if (go && cmd == C_BAUD) begin
           baud_pend <= 1'b1;
           div_next  <= new_div;
@@ -462,7 +495,7 @@ module host_port #(
     end
   end
 
-  wire _unused = &{1'b0, status[7], c[7:1], pe[7:1], bb[7:2]};
+  wire _unused = &{1'b0, status[7], c[7:2], pe[7:1], bb[7:2]};
 
 endmodule
 

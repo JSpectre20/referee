@@ -57,30 +57,33 @@ jobs:
       - name: GL test
         uses: TinyTapeout/tt-gds-action/gl_test@ttihp27a
 
-  # The same gate-level tests with the flip-flops powering up at DEFINED values
-  # (test/README.md, "Gate-level runs"): all 0, all 1, and random per flop from
-  # fixed seeds. gl_test above (every flop starts at X, the PDK's models) stays
-  # the required gate; these must pass as well. The steps are the gl_test
-  # action's own (TinyTapeout/tt-gds-action gl_test@ttihp27a: the netlist from
+  # Tiny Tapeout's own gl_test above runs every test in ONE job, X start. Since SRAM step 2
+  # (512-word programs) the whole chip suite needs ~9 hours at gate level, and GitHub stops a
+  # job at 6 hours (run 48928648703). So gl_test keeps only the short tests (the slow ones are
+  # skip=SLOW_GL in test/test.py), and every start, X included, runs ALL gate-level tests below.
+  # Every gate-level test from five starts (test/README.md, "Gate-level runs"): X (the
+  # PDK's own models, every flop at X, as in gl_test), and the flip-flops powering up at
+  # DEFINED values: all 0, all 1, and random per flop from fixed seeds. All must pass.
+  # The steps are the gl_test action's own (TinyTapeout/tt-gds-action gl_test@ttihp27a: the netlist from
   # tt_submission, the PDK from its pdk.json, Icarus 13), with GL_POWERUP and
   # GL_SEED added to the make call; the action takes no make arguments.
-  # Each start runs in four jobs (parts a-d of the chip tests, test/gl_parts.py): all
-  # tests take about 7 hours on a normal runner, some runners are ~2.5x slower, and
-  # GitHub stops a job at 6 hours; a part is ~110 minutes. Part d is every test not in
-  # a-c, so no test can be left out by the split.
-  gl_test_powerup:
+  # Each start runs in six jobs (parts a-f of the chip tests, test/gl_parts.py): all
+  # tests take about 9-13 hours at gate level, and GitHub stops a job at 6 hours; a part
+  # is ~100-160 minutes. Part f is every test not in a-e, so no test can be left out.
+  gl_test_parts:
     needs: gds
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        part: [a, b, c, d]
+        part: [a, b, c, d, e, f]
         start:
+          - { powerup: "x", seed: "" }
           - { powerup: "0", seed: "" }
           - { powerup: "1", seed: "" }
           - { powerup: "rand", seed: "1" }
           - { powerup: "rand", seed: "2026" }
-    name: gl_test (flops power up ${{ matrix.start.powerup }}${{ matrix.start.seed && format(', seed {0}', matrix.start.seed) || '' }}, part ${{ matrix.part }})
+    name: gl_test (${{ matrix.start.powerup == 'x' && 'X start' || format('flops power up {0}', matrix.start.powerup) }}${{ matrix.start.seed && format(', seed {0}', matrix.start.seed) || '' }}, part ${{ matrix.part }})
     steps:
       - name: checkout repo
         uses: actions/checkout@v6

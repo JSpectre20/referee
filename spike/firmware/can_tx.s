@@ -22,6 +22,7 @@
 idle:   pull hi              ; H0: a frame to send?
         je   idle
         bsc  sho, zeros, can ; L <- 0, run counter cleared, CAN stuffing on the bits sho sends
+.exact                           ; cycle-counted (the frame up to the CRC: one BIT per bit, stuff bits included): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark
         sho  0, stuff        ; SOF: the complement of the (recessive) idle bus = dominant. It counts
         waitd BIT            ; in the run like any bit; a 0 into a zeroed CRC leaves it 0
@@ -67,6 +68,7 @@ b4:     jnu  n4
 n4:     sho  0, crc
         waitd BIT
         loop b4
+.endexact
         jnu  delim           ; a stuff bit may follow the CRC's last bit
         sho  0, stuff
         waitd BIT

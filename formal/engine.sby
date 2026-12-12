@@ -2,6 +2,14 @@
 # RTL they talk about: src/engine.v and src/engine_sys.v (`ifdef FORMAL`),
 # src/snapshot.v (`ifdef SNAPSHOT_PROPS`).
 #
+# Sizes (formal/engine_formal.sv; SRAM step 2, post-tag diff 4): the Referee has the chip's 512
+# words (src/pmem.v's formal model: 512 free words), the Player 160 (two pages, PC_FAULT
+# reachable: a 512-word engine cannot fault). The next pc is checked against the spec's form
+# (JMP / LOOP: instr[8:0]; BR: {pc[8:7], instr[6:0]}), with covers of a taken BR in page 1+ and
+# a LOOP across pages. Not proved since step 2: an engine of 112 words (variants A / C, 7-bit pc);
+# the lockstep and chip suites still run 112 / 96 and 112 / 80, and the 160-word Player keeps
+# PC_FAULT and a non-power-of-two wrap in the proof.
+#
 #   prove        engine_sys with BOTH engines (the Referee and the Player), every
 #                input free, arbitrary programs: 1-cycle issue,
 #                WAITD = max(t+1, DL), DL/TO writers, event wins a tie, pads only
