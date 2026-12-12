@@ -81,6 +81,7 @@ ack:    ldsr 0x00, hi            ; SR[15] = 0: SDA driven low for one clock
         jmp  bits
 nack:   ldsr 0xFF, hi            ; SR[15] = 1: SDA released for one clock
         ldrc 0
+.exact                           ; cycle-counted (one clock per bit: tLOW / tHIGH from the marks): the assembler refuses an inserted jump or padding here (post-tag diff 4)
 bits:   sho  3, msb              ; SDA <- bit (SCL is low): tHD;DAT = a few cycles
         mark
         waitd TLOW               ; ... then tLOW of setup before SCL rises
@@ -91,6 +92,7 @@ bits:   sho  3, msb              ; SDA <- bit (SCL is low): tHD;DAT = a few cycl
         shi  3, msb              ; sample SDA near the end of the high phase
         set  2, 0
         loop bits
+.endexact
         push hi                  ; the samples, spread: 1 s7 1 s6 ... 1 s0
         push
         jmp  cmd

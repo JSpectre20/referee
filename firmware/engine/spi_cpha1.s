@@ -29,6 +29,7 @@ frame:  pull hi                  ; next byte (high half), or the end-of-frame ma
 lo:     pull                     ; low half (the host sends it right after)
         je   lo
         set  6, 0                ; CS low (already low after the first byte)
+.exact                           ; cycle-counted (one byte: every SCK half period is exactly HALF): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark
         ldrc 7
 bit:    waitd HALF               ; idle half (first bit: CS setup, and the gap between bytes)
@@ -38,6 +39,7 @@ bit:    waitd HALF               ; idle half (first bit: CS setup, and the gap b
         set  4, CPOL             ; trailing edge: both ends sample
         shi  7, msb              ; MISO (synchronized: its value just before the edge)
         loop bit                 ; before the waitd, so both SCK edges issue right after one
+.endexact
         push hi                  ; the byte received, spread: 1 r7 1 r6 ... 1 r0
         push
         jmp  frame

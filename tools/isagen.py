@@ -20,7 +20,7 @@ isa.yaml is the single source of truth. This script writes:
 
 It also validates the spec: unique opcodes, no use of reserved opcodes, every
 operand inside [10:0], no two operands of one instruction overlapping, and
-engine program sizes that the RTL and the 8-bit image address can hold.
+engine program sizes that the RTL and the 10-bit image address can hold (format 6).
 """
 
 import argparse
@@ -117,18 +117,18 @@ def load_engines(d):
         raise SpecError("engine indices must be 0, 1 (the owner code is 2 bits)")
     for e in engines:
         w = e["program_words"]
-        if w % 16 or not 64 <= w <= 128:
-            raise SpecError(f"engine {e['name']}: program_words {w} must be a multiple of 16 (fetch banks), 64..128")
-        if image_words(e) > 255:
-            raise SpecError(f"engine {e['name']}: image of {image_words(e)} words exceeds the 8-bit image address")
+        if w % 16 or not 64 <= w <= 512:
+            raise SpecError(f"engine {e['name']}: program_words {w} must be a multiple of 16, 64..512 (a 9-bit pc, one 512-word SRAM)")
+        if image_words(e) > 1023:
+            raise SpecError(f"engine {e['name']}: image of {image_words(e)} words reaches the CRC's image address 1023")
         if bool(e["bounds"]) != bool(e["referee_hardware"]):
             raise SpecError(f"engine {e['name']}: a bounds table exists exactly with the referee hardware")
     return engines
 
 
 def image_words(e):
-    """Image format 5 (ISA v1 section 5), both engines: program + 16 bounds x 2 words + the
-    claimed-pin mask + 6 configuration words."""
+    """Image format 6 (format 5 with P up to 512; post-tag diff 4), both engines: program + 16 bounds
+    x 2 words + the claimed-pin mask + 6 configuration words."""
     return e["program_words"] + 2 * 16 + 1 + 6
 
 

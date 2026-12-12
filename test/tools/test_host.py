@@ -160,18 +160,19 @@ def test_cli_parses():
 
 def test_two_engine_packets():
     """Engine numbers in the packets (src/host_port.v): 'W' writes the Referee's image and
-    'w' the Player's, with the 8-bit image address in A (format 5); r / C take sel 1 + e;
-    the engine CRC is read at 0xFF; loading the global config halts both engines first; an
-    engine-only load halts only that engine and leaves the config alone."""
+    'w' the Player's, with the low 8 bits of the 10-bit image address in A (format 6; the
+    bank 'H' gives the top 2); r / C take sel 1 + e; loading the global config halts both
+    engines first; an engine-only load halts only that engine and leaves the config alone."""
     assert host.pkt_write_engine(5, 0x1234, e=1) == bytes([0x77, 0x05, 0x12, 0x34])
     assert host.pkt_write_engine(150, 0xABCD, e=0) == bytes([0x57, 150, 0xAB, 0xCD])
-    assert host.pkt_read(1, host.ENGINE_CRC, 1) == bytes([0x72, 1, 0xFF, 1])
     with pytest.raises(host.HostError):
         host.pkt_write_engine(0, 0, e=2)
+    with pytest.raises(host.HostError, match="8 bits"):
+        host.pkt_write_engine(256, 0, e=0)  # a 10-bit address needs the bank
     assert host.pkt_run(True, host.PLAYER) == bytes([0x52, 1, 1, 0])
     assert host.engine_words(0) == host.refasm.program_words(0) + 39
     with pytest.raises(host.HostError):
-        host.load_packets(host.refasm.global_image(), [0] * host.engine_words(0), e=1)
+        host.load_packets(host.refasm.global_image(), [0] * (host.engine_words(0) + 1), e=1)
     img = [0] * host.engine_words(1)
     pk = host.load_packets(host.refasm.global_image(), img, e=1)
     assert pk[:2] == [host.pkt_run(False, 0), host.pkt_run(False, 1)], "the config needs both halted"
@@ -180,3 +181,76 @@ def test_two_engine_packets():
     assert pe[0] == host.pkt_run(False, 1) and not any(p[0] == 0x47 for p in pe), "no global writes"
     assert host.pin_config("2:od,3:od", 1) == {2: (2, 2), 3: (2, 2)}
     assert host.mux_config("0:uio3,1:uio2") == [4, 3, 0, 0]
+
+
+def test_bank_packets_and_banked_load():
+    """Post-tag diff 4 (SRAM step 2): 'H' e op bank; a banked load sets bank 0 first, the next
+    bank at every 256th word, and bank 0 again at the end; every image word is written exactly
+    once at its own 10-bit address; the engine CRC is read at 1023 = bank 3, 'r' 0xFF."""
+    assert host.pkt_bank(1) == bytes([0x48, 1, 0, 0])
+    assert host.pkt_bank(0, 3) == bytes([0x48, 0, 1, 3])
+    for e in (0, 1):
+        img = [(0x1000 * e + a) & 0xFFFF for a in range(551)]  # a 512-word engine's image
+        pk = host.engine_write_packets(e, 0, img)
+        banks = [p for p in pk if p[0] == 0x48]
+        assert banks == [host.pkt_bank(e, 0), host.pkt_bank(e, 1), host.pkt_bank(e, 2), host.pkt_bank(e, 0)]
+        bank, seen = None, {}
+        for p in pk:  # replay the packets as the chip would address them
+            if p[0] == 0x48:
+                bank = p[3]
+            else:
+                assert p[0] == (0x77 if e else 0x57)
+                seen[bank * 256 + p[1]] = p[2] << 8 | p[3]
+        assert seen == dict(enumerate(img)) and bank == 0
+        small = host.engine_write_packets(e, 0, img[:151])  # a 112-word image: bank 0 only
+        assert [p for p in small if p[0] == 0x48] == [host.pkt_bank(e, 0)] and len(small) == 152
+        b, lo, hi = host.engine_read_packets(e, host.ENGINE_CRC)
+        assert (b, lo, hi) == (host.pkt_bank(e, 3), bytes([0x72, 1 + e, 0xFF, 0]), bytes([0x72, 1 + e, 0xFF, 1]))
+        assert host.engine_read_packets(e, 300)[0] == host.pkt_bank(e, 1)
+        assert host.engine_read_packets(e, 300)[1] == bytes([0x72, 1 + e, 44, 0])
+
+
+class FakeBankedChip(host.Referee):
+    """The host port's banked image addressing (no serial port): 'H', 'W' / 'w', 'r'."""
+
+    def __init__(self, n):
+        self.e, self.n, self.bank = 0, n, [0, 0]
+        self.img = [[0] * n, [0] * n]
+        self.crc = [0x1234, 0xBEEF]
+
+    def transact(self, pkt, extra=0):
+        c, a, b, d = pkt
+        if c == 0x48:
+            if a > 1 or b > 1 or (b == 1 and d > 3):
+                return False, c, b""
+            if b == 1:
+                self.bank[a] = d
+            return True, self.bank[a], b""
+        if c in (0x57, 0x77):
+            e = int(c == 0x77)
+            addr = self.bank[e] * 256 + a
+            if addr >= self.n:
+                return False, c, b""
+            self.img[e][addr] = b << 8 | d
+            return True, a, b""
+        if c == 0x72:
+            e = a - 1
+            addr = self.bank[e] * 256 + b
+            w = self.crc[e] if addr == 1023 else self.img[e][addr] if addr < self.n else None
+            return (False, c, b"") if w is None else (True, (w >> 8) if d else (w & 0xFF), b"")
+        raise AssertionError(pkt.hex())
+
+
+def test_banked_readback_and_crc_read():
+    n = host.engine_words(1)  # (551 at the default 512 words: three banks)
+    chip = FakeBankedChip(n)
+    img = [(a * 7 + 3) & 0xFFFF for a in range(n)]
+    for p in host.engine_write_packets(1, 0, img):
+        chip.must(p)
+    assert chip.img[1] == img and chip.bank == [0, 0]
+    words, crc = chip.read_image(1)
+    assert words == img and crc == 0xBEEF and chip.bank == [0, 0]
+    assert chip.read_engine(n - 1, 1) == img[n - 1] and chip.read_engine(host.ENGINE_CRC, 0) == 0x1234
+    assert chip.bank == [0, 0], "the helpers leave the bank at 0"
+    with pytest.raises(host.HostError):
+        chip.must(host.pkt_bank(0, 4))  # bank 4 does not exist: NAK

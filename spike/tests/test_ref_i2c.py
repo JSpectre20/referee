@@ -264,7 +264,7 @@ def run_referee(sda, scl, fw=PK, depth=2, src=None, model=Model, words=None):  #
     md.set_crc(1, asm_v1.crc16(img))
     assert md.run()
     idle_in = (1 << (4 + SDA)) | (1 << (4 + SCL))
-    for _ in range(300):  # RUN check, then the bus idles high
+    for _ in range(max(300, md.check_cycles + 40)):  # RUN check (559 cycles at 512 words), then the bus idles high
         md.step(idle_in, 0)
     assert md.state == "running"
     slots = []  # (slot, index of the wave cycle it was popped in)

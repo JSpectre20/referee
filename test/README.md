@@ -2,14 +2,16 @@
 
 | What | Where | How to run (from `test/`) |
 | --- | --- | --- |
-| 21 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3, 20 with slice 10): host commands, every protocol program, two engines, pin ownership, two tests with an independent oracle that checks every verdict against the interval the test generated, and the I2C Fast-mode referee through the pins (`referee_i2c_fast_mode_through_the_pins`: its counters must equal the reference model's verdicts on the same waveform, each checked first by the spike's oracle) | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
-| The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle; also the ISA v1 referees (`spike/firmware`: I2C Fast-mode, SPI, UART) on the spike's traffic, with every verdict the RTL gives checked by the spike's independent oracle (`lockstep_referee_*`) | `engine/` | `pytest engine` |
-| Tools: ISA generator, assembler, host tool, the ILA checker, and a netlist check (`test_pc_reset.py`: reset reaches every pc flip-flop on synthesized gates; the fetch-address fanout check `test_fanout.py` went with the flip-flop program memory) | `tools/` | `pytest tools` |
+| 22 chip-level tests through the pins (cocotb, Icarus; 18 before slice 3, 20 with slice 10, 22 with SRAM step 2's `bank_command_and_pages`): host commands (incl. the bank command 'H' and banked 551-word loads), every protocol program, two engines, pin ownership, two tests with an independent oracle that checks every verdict against the interval the test generated, and the I2C Fast-mode referee through the pins (`referee_i2c_fast_mode_through_the_pins`: its counters must equal the reference model's verdicts on the same waveform, each checked first by the spike's oracle) | `test.py`, `tb.v`, `bus_models.py` | `make` (a few minutes) |
+| The engine RTL in lockstep with the reference model (`tools/refmodel.py`) on random programs, every cycle (512-word engines: BRs in every page; `lockstep_pages_512`: cross-page BRs as the assembler expands them, JMP / LOOP across pages, the 511 -> 0 wrap); also the ISA v1 referees (`spike/firmware`: I2C Fast-mode, SPI, UART) on the spike's traffic, with every verdict the RTL gives checked by the spike's independent oracle (`lockstep_referee_*`) | `engine/` | `pytest engine` |
+| Tools: ISA generator, assembler (`test_pages.py`: SRAM step 2's page layout, inserted jumps, padding, the fixpoint, `.exact`, the listing), host tool (banked load / readback), the ILA checker, and a netlist check (`test_pc_reset.py`: reset reaches every pc flip-flop on synthesized gates; the fetch-address fanout check `test_fanout.py` went with the flip-flop program memory) | `tools/` | `pytest tools` |
 | Unit tests of the edge-timestamp unit, the UART and the earlier sequencer | `edge_ts/`, `uart/`, `seq/` | `pytest edge_ts uart seq` |
 
-`pytest tools engine seq uart edge_ts -q` runs 79 tests with slice 3 (78 before it; 77 passed and
-1 skipped on 5 December 2026), in under a minute. The engine sizes are parameters: set `REFEREE_WORDS`, `PLAYER_WORDS` and
-`STATS_MINMAX` as environment variables to test another hardening variant. The proofs are in
+`pytest tools engine seq uart edge_ts -q` runs the tool tests and the lockstep suites. The engine sizes are parameters (default 512 / 512 since SRAM step 2): set `REFEREE_WORDS`,
+`PLAYER_WORDS` and `STATS_MINMAX` as environment variables to test another variant (112 96 1,
+112 80 0, 128 96 1; the PC_FAULT tests need an engine below 512 words, so they run there).
+With 512-word engines a full load is 551 words per engine and the RUN check 559 cycles, so the
+chip tests and the lockstep take longer than at 112 / 96. The proofs are in
 `../formal/`.
 
 ## How to run

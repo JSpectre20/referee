@@ -38,7 +38,7 @@ def test_branches_reach_128_words_and_all_14_conditions():
     a = asm_v1.Assembler(60e6)
     for name, code in T.ENUMS["c"].items():
         (w,) = a.assemble(f"br {name}, 127")
-        assert asm_v1.decode_word(w) == ("br", {"c": code, "a": 127})
+        assert asm_v1.decode_word(w) == ("br", {"c": code, "pa": 127})  # (post-tag diff 4: BR's field is pa)
 
 
 # ---------------------------------------------------------------- C2: CRC / parity

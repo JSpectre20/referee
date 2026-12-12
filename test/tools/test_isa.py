@@ -81,13 +81,13 @@ def test_timeouts_round_up_and_use_x16():
 
 def test_aliases_and_enums():
     _, w = asm("x: jnc x\njt x\ntsget Y, 3, last\njudge 5, raw, nonpass\ntrig CH2, fall\ntrig CH0|CH3, any\njnw x")
-    assert refasm.decode_word(w[0]) == ("br", {"c": T.ENUMS["c"]["nC"], "a": 0})
-    assert refasm.decode_word(w[1]) == ("br", {"c": T.ENUMS["c"]["T"], "a": 0})
+    assert refasm.decode_word(w[0]) == ("br", {"c": T.ENUMS["c"]["nC"], "pa": 0})
+    assert refasm.decode_word(w[1]) == ("br", {"c": T.ENUMS["c"]["T"], "pa": 0})
     assert refasm.decode_word(w[2]) == ("tsget", {"r": 1, "ch": 3, "e": 2})
     assert refasm.decode_word(w[3]) == ("judge", {"b": 5, "raw": 1, "push": 1})
     assert refasm.decode_word(w[4]) == ("trig", {"tm": 4, "e": 1})
     assert refasm.decode_word(w[5]) == ("trig", {"tm": 9, "e": 3})
-    assert refasm.decode_word(w[6]) == ("br", {"c": T.ENUMS["c"]["nW"], "a": 0})
+    assert refasm.decode_word(w[6]) == ("br", {"c": T.ENUMS["c"]["nW"], "pa": 0})
     # ISA v1 T (RTL v1 slice 9): `tnow X|Y` is TSGET with e = any, ch 0 (refused before slice 9)
     _, w = asm("tnow X\ntnow Y\ntsget Y, 0, any")
     assert [refasm.decode_word(x) for x in w] == [("tsget", {"r": 0, "ch": 0, "e": 3}), ("tsget", {"r": 1, "ch": 0, "e": 3}),
@@ -300,7 +300,7 @@ def test_model_spi_sck_half_periods_exact(cpha, cpol, half, cycles):
     data = [0xA5, 0x3C, 0x00]
     feed = [x for b in data for x in host.spread(b)] + [host.SPI_END]  # a host that keeps IN full
     edges, prev, cs_seen_low = [], None, False  # (cycle, SCK level after the edge) while CS low
-    for c in range(400 + len(data) * 20 * cycles):
+    for c in range(8 + refasm.image_words(0) + 250 + len(data) * 20 * cycles):  # the RUN check, then the frame
         if feed and md.in_push(feed[0]):
             feed.pop(0)
         md.out_pop()
@@ -386,7 +386,7 @@ def test_model_player_semantics():
         md.set_crc(1 + e, refasm.crc16(img))
         md.run(e)
         en, t, checking = md.eng[e], [], 0
-        for _ in range(500):  # the check, then two passes through the program
+        for _ in range(8 + refasm.image_words(e) + 2 * a.words_max + 80):  # the check, then two passes through the program
             md.step(0, 0)
             checking += en.state == "check"
             if en.state == "running":
@@ -424,6 +424,8 @@ def _random_v1_image(rng, words, bitstream):
             vals["n"] = rng.randrange(0, 12)
         if m in ("tmo", "tmon"):
             vals["t"], vals["x16"] = rng.randrange(0, 40), 0
+        if m in ("jmp", "loop"):  # (post-tag diff 4: a 9-bit field; a target past the size is diff 3's fault)
+            vals["a"] = rng.randrange(words)
         prog.append(refasm.encode_word(m, vals))
     img = a.image(prog)
     img[words + 32] &= 0xFF  # claim only pins 0..7 (the tests give them to engine 0)
@@ -472,7 +474,7 @@ def test_wrapper_jump_past_the_size_halts_with_pc_fault():
     (status bit 8); 'Q' e 2 (fault_clear) and a RUN clear it, the 'Q' e 0 clear does not. A jump
     that is not taken does nothing special."""
     enc = refasm.encode_word
-    for jump, rc in ((enc("jmp", {"a": 100}), 0), (enc("loop", {"a": 127}), 3), (enc("br", {"c": 1, "a": 96}), 0)):
+    for jump, rc in ((enc("jmp", {"a": 100}), 0), (enc("loop", {"a": 127}), 3), (enc("br", {"c": 1, "pa": 96}), 0)):
         en = refmodel.V1Engine(1, 96, False, refmodel.switches())
         en.img[:4] = [enc("ldrc", {"imm": rc}), jump, enc("halt", {}), enc("halt", {})]
         en.state = "running"
@@ -487,7 +489,7 @@ def test_wrapper_jump_past_the_size_halts_with_pc_fault():
         en.fault_clear()
         assert en.status() >> 8 == 0
     # not taken: LOOP with RC = 0 and BR on a false flag fall through
-    for jump in (enc("loop", {"a": 127}), enc("br", {"c": 0, "a": 96})):  # (c 0: T, which is 0)
+    for jump in (enc("loop", {"a": 127}), enc("br", {"c": 0, "pa": 96})):  # (c 0: T, which is 0)
         en = refmodel.V1Engine(1, 96, False, refmodel.switches())
         en.img[:3] = [enc("nop", {}), jump, enc("halt", {})]
         en.state = "running"

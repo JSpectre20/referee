@@ -107,8 +107,8 @@ def pc_next_in_reset(tmp_path, referee, words):
 
 
 @pytest.mark.skipif(shutil.which("yosys") is None, reason="needs yosys")
-@pytest.mark.parametrize("referee, words", [(1, 112), (0, 96)])
+@pytest.mark.parametrize("referee, words", [(1, 512), (0, 512), (1, 112), (0, 96)])  # (512: SRAM step 2, a 9-bit pc)
 def test_reset_decides_every_pc_bit_from_x(tmp_path, referee, words):
     nxt = pc_next_in_reset(tmp_path, referee, words)
-    assert len(nxt) == 7
+    assert len(nxt) == (words - 1).bit_length()
     assert all(v == 0 for v in nxt.values()), f"pc bits not forced to 0 by reset from X: {nxt}"

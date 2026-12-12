@@ -38,7 +38,7 @@ parameters:
 
 | Variant | Referee | Player | Statistics | Estimated core use |
 | --- | --- | --- | --- | --- |
-| A (the plan) | 112 words | 96 words | count and min / max | about 67-71% (64.4% hardened with slices 1-2) |
+| A (the plan until SRAM step 2) | 112 words | 96 words | count and min / max | about 67-71% (64.4% hardened with slices 1-2) |
 | B | 128 words | 96 words | count and min / max | about 69-74% |
 | C (safety valve) | 112 words | 80 words | counts only | a few % below A |
 

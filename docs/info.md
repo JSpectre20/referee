@@ -4,10 +4,9 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (6 December 2026): it describes the RTL v1 branch part-way through. Built and
-hardened: the memory sizes and image format 5 (slice 1) and the ISA v1 instruction decode (slice 2).
-Built, hardening in progress: the snapshot queue and poison (slice 3). Built, not yet hardened: the
-guard band and flag judge (slice 4), the snapshot tests and qualified trigger (slice 5).
+*Status of this page (11 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
+(each engine's program in an IHP 512x16 SRAM) is hardened; SRAM step 2 (512-word programs in
+128-word pages, image format 6) is built and simulated, hardening next.
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
 at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
 
@@ -19,15 +18,18 @@ tested for the others (`docs/verdict.md`), for traffic within a bus envelope the
 (ISA v1 will declare it in `.bus`).
 
 This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
-which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has a
-96-word program, no snapshot, verdict block, bounds or stats; its referee instructions are
-inert (`trig`, `rel`, `judge` do nothing, `tsget` gives 0, `waits` only times out). Words
-64 and up of either engine run by falling through from word 63 (jump targets are 0..63 until ISA v1).
+which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has
+no snapshot, verdict block, bounds or stats; its referee instructions are inert (`trig`, `rel`,
+`judge` do nothing, `tsget` gives 0, `waits` only times out). Each engine's program (512 words)
+is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (`br`, `jc`,
+...) reaches the words of its own 128-word page, and the assembler turns a branch to another
+page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
+and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
 bus the Player drives.
 
-- **A 24-instruction timing engine** (each engine) with a 112-word (Referee) or 96-word (Player)
-  program memory (chip parameters; image format 5 of ISA v1). Every instruction takes
+- **A 24-instruction timing engine** (each engine) with a 512-word program memory (chip
+  parameters; smaller test variants exist; image format 6). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is
@@ -60,16 +62,17 @@ bus the Player drives.
 | --- | --- | --- |
 | Identify | `49 00 00 00` | reply `06 52` |
 | Write global word | `47 addr hi lo` | addr 0..7; only while both engines are halted |
-| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image format 5, P = program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (Referee 0..150, Player 0..134); only while that engine is halted |
-| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; engine addr `FF` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
+| Engine bank | `48 e op bank` | op 1: set engine e's bank (0..3) = the top 2 bits of its 10-bit image address for the following `57` / `77` / `72`; op 0: read it. Reply data = the bank. Reset sets 0; RUN does **not** change it (host addressing state) |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image address = bank x 256 + addr; image format 6, P = 512 program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (0..550); only while that engine is halted |
+| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e (address = its bank x 256 + addr); engine image address 1023 (bank 3, addr `FF`) = that engine's computed CRC (global: addr `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
-| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 cycles): ACK only if it passed |
+| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 = 559 cycles, ~9.3 us at 60 MHz): ACK only if it passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
-| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear |
+| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants) |
 
 Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out[0..3]` and
 `uo_out[5..7]` are engine pins 8..14 (push-pull). `uo_out[4]` is the host UART TX, which no

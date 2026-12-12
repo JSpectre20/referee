@@ -3,8 +3,8 @@
 `timescale 1ns / 1ps
 
 module engine_tb #(
-    parameter integer REFEREE_WORDS = 112,  // the variant under test (test_engine.py sets all three)
-    parameter integer PLAYER_WORDS = 96,
+    parameter integer REFEREE_WORDS = 512,  // the variant under test (test_engine.py sets all three)
+    parameter integer PLAYER_WORDS = 512,
     parameter integer STATS_MINMAX = 1
 );
   reg clk = 1'b0;
@@ -17,7 +17,7 @@ module engine_tb #(
   reg h_e = 0;  // the engine a host strobe goes to (0 Referee, 1 Player)
   reg [2:0] h_gaddr = 0;
   reg [15:0] h_gwdata = 0, h_gcrc = 0, h_wdata = 0, h_crc = 0;
-  reg [7:0] h_addr = 0, h_raddr = 0;
+  reg [9:0] h_addr = 0, h_raddr = 0;  // (format 6: 10-bit image addresses)
   wire [15:0] h_grdata, h_rdata;
   reg h_in_push = 0, h_out_pop = 0, h_vf_pop = 0;
   reg [7:0] h_in_data = 0;

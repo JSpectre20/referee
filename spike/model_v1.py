@@ -32,9 +32,12 @@
   G  non-PASS pulse on a chosen output pin (global word 7)
   stats: count-only counters for all 16 bounds, min / max for bounds 0-3
 Not in the model: NRZI.
-Model(words=64|96|112|128): the engine's program size. The image (format 5) is that program, then
-16 bounds x 2 words, the claimed-pin mask and 6 configuration words (asm_v1.image_words: 167 words at 128, so the host's
-engine-image address is 8 bits); the pc wraps at the size; the RUN check takes 8 + image words cycles.
+Model(words=64..512, a multiple of 16): the engine's program size. The image (format 6) is that program,
+then 16 bounds x 2 words, the claimed-pin mask and 6 configuration words (asm_v1.image_words: 551 words at 512,
+so the host's engine-image address is 10 bits); the pc wraps at the size; the RUN check takes 8 + image words cycles.
+Post-tag diff 4 (ISA-V1-DIFF 7, SRAM step 2): any multiple of 16 up to 512 words (image format 6, up to 551 words, a
+10-bit image address); JMP / LOOP take a 9-bit absolute address, BR goes to {pc[8:7], pa}: a word of its own
+128-word page; pc + 1 runs across pages and wraps to 0 after the last word.
 
 Original docstring:
 
@@ -726,8 +729,8 @@ class Model:
         elif m == "br":
             flag = [self.T, self.C, self.E, self.S, int(self.bitstream and self.L == 0), int(self.bitstream and self._stuff_due()),
                     self.A, self._close()][f["c"] >> 1]
-            if flag ^ (f["c"] & 1):
-                nxt = f["a"]
+            if flag ^ (f["c"] & 1):  # post-tag diff 4: a word of the BR's own 128-word page
+                nxt = (self.pc & ~0x7F) | f["pa"]
         elif m == "loop":
             if self.RC[0]:
                 self.RC[0] -= 1

@@ -17,7 +17,7 @@ module engine_formal ();
   (* anyseq *) reg h_stats_latch, h_stats_clear, h_lost_clear, h_status_clear, h_fault_clear;
   (* anyseq *) reg h_e;  // the engine a host strobe goes to: any, in any cycle
   (* anyseq *) reg [2:0] h_gaddr, h_stats_idx;
-  (* anyseq *) reg [7:0] h_addr, h_raddr;
+  (* anyseq *) reg [9:0] h_addr, h_raddr;  // (format 6: 10-bit image addresses)
   (* anyseq *) reg [15:0] h_gwdata, h_gcrc, h_wdata, h_crc;
   (* anyseq *) reg [7:0] h_in_data;
   (* anyseq *) reg [3:0] h_stats_slot;  // all 16 bounds (review 11, V3: was 2 bits)
@@ -30,7 +30,13 @@ module engine_formal ();
   wire in_full, out_empty, ni;
   wire [1:0] halted, running, checking;
 
-  engine_sys dut (
+  // Sizes (post-tag diff 4, SRAM step 2): the Referee at the chip's 512 words (9-bit pc, four
+  // 128-word pages, a BR in any page; no PC_FAULT is possible there), the Player at 160 words
+  // (two pages, a wrap that is a compare, not a power of two, and PC_FAULT: a BR in page 1 or a
+  // JMP / LOOP can name a missing word). The chip's own default is 512 / 512 (src/project.v).
+  engine_sys #(
+      .REFEREE_WORDS(512), .PLAYER_WORDS(160), .STATS_MINMAX(1)
+  ) dut (
       .clk(clk), .rst_n(rst_n), .ui_in(ui_in), .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
       .uo_eng(uo_eng),
       .h_gwe(h_gwe), .h_gaddr(h_gaddr), .h_gwdata(h_gwdata), .h_grdata(h_grdata),

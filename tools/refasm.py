@@ -23,18 +23,45 @@ Source syntax, one instruction per line, `;` or `#` starts a comment:
 `waitd` longer than 2047 cycles is split into consecutive WAITDs (exact: each
 one adds to the deadline); the assembler reports how many words that costs.
 
+Pages (post-tag diff 4, SRAM step 2: 512-word engines). JMP and LOOP take any address
+(9 bits). BR (and its aliases jt, jnc, ...) reaches only the words of its own 128-word
+page: target = {pc[8:7] of the BR, pa}. A BR whose target is in another page is
+assembled as
+
+        br   !c, skip          ; 1 word: the inverted condition, to the next instruction
+        jmp  target            ; 1 word: the inserted jump
+skip:
+
+so its NOT-taken path still costs 1 cycle, but its TAKEN path costs 2 cycles, not 1.
+If that pair would straddle a page edge (the BR in a page's last two words, so `skip`
+would be in the next page), NOPs are inserted before it (before its labels) so the
+pair starts the next page; a NOP costs 1 cycle when execution falls through into it.
+Inserting words moves every later address, so the layout is repeated until no BR needs
+a new insertion (an exact fixpoint first; after MAX_PASSES passes a BR once expanded stays
+expanded, so it settles; more than 2 x MAX_PASSES passes is an error). Then a BR that ended in
+its target's own page after its padding loses its inserted jump (padding only), if the layout
+still holds. Labels move during the layout: an offset from a label (`b+1`) that names an
+expanded or padded BR points into the inserted words. Every inserted jump and every padding is reported
+(notes, and `--listing FILE`) with its address and cycle cost.
+
+    .exact                     the instructions up to .endexact are cycle-counted: the
+    ...                        assembler REFUSES the program if an inserted jump or
+    .endexact                  padding would land inside (move the code or the block)
+
 Two engines (isa.yaml `engines`, docs/isa-timing.md 0b, diffs 17-19 and 24): engine 0,
-the Referee (112 program words by default + 16 bounds), and engine 1, the Player (96 by
-default, no bounds table, no referee hardware). The sizes are chip parameters; the
-environment variables REFEREE_WORDS / PLAYER_WORDS select a hardening variant's
-(docs/fallback.md). Both images have ISA v1's format 5: program, 16 x 2 bound words, the
+the Referee (512 program words by default since SRAM step 2 + 16 bounds), and engine 1, the
+Player (512 by default, no bounds table, no referee hardware). The sizes are chip parameters;
+the environment variables REFEREE_WORDS / PLAYER_WORDS select a hardening or test variant's
+(docs/fallback.md). Both images have format 6 (ISA v1's format 5 with P up to 512; a 10-bit
+image address: the host's bank command 'H' gives its top 2 bits): program, 16 x 2 bound words, the
 claimed-pin mask, 6 configuration words (TWIN, SHORT: 0 until ISA v1's W and F), P + 39
 words in all; the Player's bound and configuration words are 0. On the Player, `.bound`
 is an error, the referee instructions assemble (they have defined, inert effects) but are
 reported.
 
-Encodings are ISA v1's (RTL v1 slice 2; isa.yaml): 7-bit address (a target must be below the
-engine's size: ISA-V1-DIFF 7, post-tag diff 3), 4-bit branch condition, `trig <mask>, e`, the
+Encodings are ISA v1's (RTL v1 slice 2; isa.yaml) with post-tag diff 4: a 9-bit JMP / LOOP
+address and a BR target in the BR's own page (a target must be below the engine's size:
+ISA-V1-DIFF 7, post-tag diff 3), 4-bit branch condition, `trig <mask>, e`, the
 new opcodes. Bounds are ISA v1's D (RTL v1 slice 4): {n_lo[19:4]}, {n_lo[3:0], 0, is_max,
 width[9:0]}, n_lo signed. `tnow X|Y` (ISA v1 T, RTL v1 slice 9) is TSGET
 with e = any. The v1-only directives (.bus, .line, .rx, .twin, .tshort) are spike/asm_v1.py's.
@@ -42,6 +69,8 @@ with e = any. The v1-only directives (.bus, .line, .rx, .twin, .tshort) are spik
     python3 tools/refasm.py prog.s [--clock-hz 60e6]          words, one per line (hex)
     python3 tools/refasm.py prog.s --image                    the engine image (P + 39 words) + CRC
     python3 tools/refasm.py prog.s --image --engine 1         ... for the Player
+    python3 tools/refasm.py prog.s --listing prog.lst         ... and a listing (addresses, words,
+                                                              source, inserted jumps and padding)
 """
 
 import argparse
@@ -63,12 +92,16 @@ CFG_WORDS = 6  # ISA v1 image configuration: TWIN (4 words), SHORT (2 words)
 SIZE_ENV = ("REFEREE_WORDS", "PLAYER_WORDS")  # a hardening variant's sizes (docs/fallback.md)
 
 
+PAGE = 128  # post-tag diff 4: a BR reaches the words of its own 128-word page
+MAX_PASSES = 16  # layout passes before the assembler gives up (each pass expands at least one more BR)
+
+
 def program_words(e):
     """Engine e's program size: isa.yaml's default, or the variant's from the environment
     (REFEREE_WORDS / PLAYER_WORDS, the same values as src/project.v's parameters)."""
     w = int(os.environ.get(SIZE_ENV[e]) or ENGINES[e]["program_words"])
-    if w % 16 or not 64 <= w <= 128:
-        raise ValueError(f"{SIZE_ENV[e]} = {w}: a multiple of 16, 64..128")
+    if w % 16 or not 64 <= w <= 512:
+        raise ValueError(f"{SIZE_ENV[e]} = {w}: a multiple of 16, 64..512")
     return w
 
 
@@ -78,8 +111,8 @@ def stats_minmax():
 
 
 def image_words(e):
-    """Engine e's image, format 5: program + 16 bounds x 2 words + the claimed-pin mask + the
-    6 configuration words (151 for the 112-word Referee, 135 for the 96-word Player)."""
+    """Engine e's image, format 6 (format 5 with P up to 512): program + 16 bounds x 2 words +
+    the claimed-pin mask + the 6 configuration words (551 for a 512-word engine, 151 for 112)."""
     return program_words(e) + 2 * BOUNDS + 1 + CFG_WORDS
 
 
@@ -147,7 +180,10 @@ class Assembler:
         self.has_bounds = ENGINES[engine]["bounds"] > 0
         self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # ISA v1 (E1): trig channel masks
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, width, is_max), ISA v1 D; Referee only
-        self.notes = []  # reports: splits, rounding
+        self.notes = []  # reports: splits, rounding, inserted jumps and padding
+        self.inserted = []  # post-tag diff 4: every inserted jump / padding (dicts, see layout())
+        self.listing = []  # (addr, word, lineno, text) for --listing
+        self._addr = 0  # the address of the instruction being encoded (BR's page)
 
     # -- values -------------------------------------------------------------
 
@@ -193,46 +229,185 @@ class Assembler:
         return lines
 
     def assemble(self, text):
-        items = []  # (lineno, mnemonic, args, size)
-        pc = 0
+        entries = self.read(text)
+        return self.layout(entries)
+
+    def read(self, text):
+        """Pass 1: directives, labels and instruction sizes, in source order -> entries:
+        ("label", name) or ("ins", lineno, mnemonic, args, size, exact, text). Labels are
+        given their addresses by layout(), so a .equ cannot use a label."""
+        entries = []
+        exact = None  # line of the open .exact
+        self._labels = set()
         for lineno, line in self.parse(text):
             try:
                 if line.startswith("."):
-                    self.directive(line)
+                    d = line.split()[0]
+                    if d == ".exact":
+                        if exact is not None:
+                            raise AsmError(f".exact inside the .exact of line {exact}")
+                        exact = lineno
+                    elif d == ".endexact":
+                        if exact is None:
+                            raise AsmError(".endexact without .exact")
+                        exact = None
+                    else:
+                        self.directive(line)
                     continue
                 m = re.match(r"^([A-Za-z_]\w*):\s*(.*)$", line)
                 if m:
                     label, line = m.groups()
-                    if label in self.names:
+                    if label in self.names or any(e[0] == "label" and e[1] == label for e in entries):
                         raise AsmError(f"{label!r} defined twice")
-                    self.names[label] = pc
+                    entries.append(("label", label))
+                    self._labels.add(label)
                     if not line:
                         continue
                 mnemonic, _, rest = line.partition(" ")
                 mnemonic = mnemonic.lower()
                 args = [a.strip() for a in rest.split(",")] if rest.strip() else []
-                size = self.size(mnemonic, args)
-                items.append((lineno, mnemonic, args, size))
-                pc += size
+                entries.append(("ins", lineno, mnemonic, args, self.size(mnemonic, args), exact is not None, line))
             except AsmError as e:
                 raise AsmError(f"line {lineno}: {e}") from None
-        if pc > self.words_max:
-            raise AsmError(f"program is {pc} words; engine {self.engine} ({ENGINES[self.engine]['name']}) "
+        if exact is not None:
+            raise AsmError(f"line {exact}: .exact without .endexact")
+        return entries
+
+    @staticmethod
+    def is_branch(mnemonic):
+        return mnemonic == "br" or mnemonic in T.ALIASES
+
+    def place(self, entries, expand, padonly=frozenset()):
+        """One layout pass: addresses with the BRs in `expand` expanded (2 words) and padded to
+        the next page if their pair would straddle a page edge. Sets every label (a label names
+        the instruction after any padding). -> (end address, [(entry index, addr, pad)])."""
+        addr, pending, placed = 0, [], []
+        for i, ent in enumerate(entries):
+            if ent[0] == "label":
+                pending.append(ent[1])
+                continue
+            pad = PAGE - addr % PAGE if (i in expand or i in padonly) and addr % PAGE >= PAGE - 2 else 0
+            addr += pad
+            for lb in pending:
+                self.names[lb] = addr
+            pending = []
+            placed.append((i, addr, pad))
+            addr += 2 if i in expand else ent[4]
+        for lb in pending:
+            self.names[lb] = addr
+        return addr, placed
+
+    def branch_target(self, ent, strict=True):
+        """The BR's target address (strict: inside the engine; during the layout passes any
+        integer, so an intermediate layout that runs past the end is not an error)."""
+        lineno, mnemonic, args = ent[1], ent[2], ent[3]
+        try:
+            if not args:
+                raise AsmError(f"{mnemonic} needs a target")
+            return self.integer(args[-1], 0, self.words_max - 1 if strict else 1 << 20, "address")
+        except AsmError as e:
+            raise AsmError(f"line {lineno}: {e}") from None
+
+    def layout(self, entries):
+        """Pass 2 (post-tag diff 4): place, expand every BR whose target is in another page,
+        re-place until nothing changes, check .exact, then encode."""
+        # Exact fixpoint first: the BRs to expand are exactly those that need it in the layout they
+        # produce. If that keeps changing for MAX_PASSES passes (oscillation), a BR once expanded
+        # stays expanded (monotone: it must settle; an expanded BR in its own page is still right,
+        # only 1 cycle slower when taken).
+        expand, monotone = set(), False
+        for npass in range(2 * MAX_PASSES):
+            end, placed = self.place(entries, expand)
+            need = {i for i, addr, _ in placed if self.is_branch(entries[i][2])
+                    and self.branch_target(entries[i], strict=False) // PAGE != addr // PAGE}
+            if need == expand or (monotone and need <= expand):
+                break
+            if npass == MAX_PASSES - 1:
+                monotone = True
+                self.notes.append(f"BR layout: no exact fixpoint in {MAX_PASSES} passes; expanded BRs stay expanded")
+            expand = (expand | need) if monotone else need
+        else:
+            raise AsmError(f"the BR layout did not settle in {2 * MAX_PASSES} passes (inserted jumps keep moving BRs "
+                           "across page edges): move code or shorten it")
+        # A BR expanded in a page's last 2 words can end, after its padding, in its target's own
+        # page (the exact fixpoint oscillates there). It needed only the padding: drop its inserted
+        # jump (taken: 1 cycle again) and keep the padding, if the rest of the layout still holds.
+        padonly = set()
+        for i in sorted(expand):
+            at = {j: a for j, a, _ in placed}
+            if self.branch_target(entries[i], strict=False) // PAGE != at[i] // PAGE:
+                continue
+            e2, p2 = expand - {i}, padonly | {i}
+            end2, placed2 = self.place(entries, e2, p2)
+            need2 = {j for j, a, _ in placed2 if self.is_branch(entries[j][2])
+                     and self.branch_target(entries[j], strict=False) // PAGE != a // PAGE}
+            if need2 == e2:
+                expand, padonly, end, placed = e2, p2, end2, placed2
+        end, placed = self.place(entries, expand, padonly)  # (sets the labels for the final layout)
+        if end > self.words_max:
+            raise AsmError(f"program is {end} words; engine {self.engine} ({ENGINES[self.engine]['name']}) "
                            f"holds {self.words_max}")
+        self.inserted, self.listing = [], []
         words = []
-        for lineno, mnemonic, args, size in items:
+        nop = encode_word("nop", {})
+        for i, addr, pad in placed:
+            _, lineno, mnemonic, args, size, exact, text = entries[i]
             try:
-                ws = self.encode(mnemonic, args)
-                assert len(ws) == size
+                if pad:
+                    if exact:
+                        raise AsmError(f"{pad} padding NOP(s) at {addr - pad:#05x} would land inside .exact "
+                                       "(a BR to another page needs its pair in one page)")
+                    self.inserted.append({"kind": "pad", "line": lineno, "addr": addr - pad, "words": pad,
+                                          "cycles": f"{pad} cycle(s) if execution falls through into it"})
+                    why = "moves the BR into its target's page" if i in padonly else "keeps the BR pair in one page"
+                    self.notes.append(f"line {lineno}: {pad} padding NOP(s) at {addr - pad:#05x} ({why}): "
+                                      f"{pad} cycle(s) if execution falls through into it")
+                    for k in range(pad):
+                        words.append(nop)
+                        self.listing.append((addr - pad + k, nop, lineno, "nop  ; inserted: padding"))
+                assert len(words) == addr
+                self._addr = addr
+                if i in expand:
+                    if exact:
+                        raise AsmError(f"the BR at {addr:#05x} targets another page: an inserted jump would land "
+                                       "inside .exact (it would cost a cycle on the taken path)")
+                    tgt = self.branch_target(entries[i])
+                    c = args[0] if mnemonic == "br" else T.ALIASES[mnemonic]
+                    cv = self.operand("br", "c", c) ^ 1  # the inverted condition (codes come in pairs)
+                    inv = [k for k, v in T.ENUMS["c"].items() if v == cv][0]
+                    ws = self.encode("br", [inv, str(addr + 2)]) + self.encode("jmp", [str(tgt)])
+                    self.inserted.append({"kind": "jump", "line": lineno, "addr": addr + 1, "br": addr, "target": tgt,
+                                          "cycles": "taken: 2 cycles (was 1); not taken: 1 cycle"})
+                    where = ("same page: kept expanded so the layout settles" if tgt // PAGE == addr // PAGE
+                             else "another page")
+                    self.notes.append(f"line {lineno}: BR at {addr:#05x} to {tgt:#05x} ({where}): inserted "
+                                      f"jump at {addr + 1:#05x}; taken: 2 cycles (was 1), not taken: 1 cycle")
+                    self.listing.append((addr, ws[0], lineno, f"br {inv}, {addr + 2:#05x}  ; was: {text}"))
+                    self.listing.append((addr + 1, ws[1], lineno, f"jmp {tgt:#05x}  ; inserted: taken path 2 cycles"))
+                else:
+                    ws = self.encode(mnemonic, args)
+                    assert len(ws) == size
+                    for k, w in enumerate(ws):
+                        self.listing.append((addr + k, w, lineno, text if k == 0 else "  (continued)"))
                 words += ws
             except AsmError as e:
                 raise AsmError(f"line {lineno}: {e}") from None
         return words
 
+    def listing_text(self):
+        """The listing: address, word, source line, text; inserted words are marked."""
+        out = [f"{a:03x}  {w:04x}  {ln:5d}  {tx}" for a, w, ln, tx in self.listing]
+        out.append(f"; {sum(1 for x in self.inserted if x['kind'] == 'jump')} inserted jump(s), "
+                   f"{sum(x['words'] for x in self.inserted if x['kind'] == 'pad')} padding word(s)")
+        out += [f"; {x}" for x in self.inserted]
+        return "\n".join(out) + "\n"
+
     def directive(self, line):
         name, _, rest = line.partition(" ")
         if name == ".equ":
             key, expr = rest.split(None, 1)
+            if key in getattr(self, "_labels", ()):
+                raise AsmError(f".equ {key}: {key!r} is already a label")
             self.names[key] = self.cycles(expr)
         elif name == ".clock_hz":
             self.clock = Fraction(str(float(rest)))
@@ -347,14 +522,19 @@ class Assembler:
             return 0  # filled in by encode (rounding, x16)
         if f == "imm":
             return self.integer(a, -128, 255, "immediate") & 0xFF
-        if f == "a":  # below the engine's size (ISA-V1-DIFF 7, post-tag diff 3: the hardware goes to 0)
+        if f == "a":  # JMP / LOOP: below the engine's size (ISA-V1-DIFF 7, post-tag diff 3: a fault)
             return self.integer(a, 0, self.words_max - 1, "address")
+        if f == "pa":  # BR (post-tag diff 4): a word of the BR's own page (layout() expands the others)
+            v = self.integer(a, 0, self.words_max - 1, "address")
+            if v // PAGE != self._addr // PAGE:
+                raise AsmError(f"BR at {self._addr:#05x}: target {v:#05x} is in another 128-word page")
+            return v % PAGE
         return self.integer(a, 0, (1 << width) - 1, f"operand {f}")
 
     # -- image --------------------------------------------------------------
 
     def image(self, words):
-        """Image format 5: program (unused words are HALT), 16 bounds x 2 words (the Player's
+        """Image format 6: program (unused words are HALT), 16 bounds x 2 words (the Player's
         are 0), the claimed-pin mask, 6 configuration words (0 until ISA v1's W and F)."""
         prog = list(words) + [HALT_WORD] * (self.words_max - len(words))
         bw = [0] * (2 * BOUNDS)
@@ -421,7 +601,7 @@ def global_image(pins=None, mux=None, engines=2, g=None):
     (ISA v1 G, RTL v1 slice 10) as (pin, length, viol_only), word 7 = {enable, viol_only, length - 1, pin}."""
     pins = pins or {}
     mux = mux or [0, 0, 0, 0]
-    w = [0x5246, (5 << 8) | engines, 0, 0, 0, 0, 0, 0]  # format 5 (ISA v1 section 5)
+    w = [0x5246, (6 << 8) | engines, 0, 0, 0, 0, 0, 0]  # format 6 (format 5 + 512-word programs: post-tag diff 4)
     if g is not None:
         gpin, glen, gvo = g
         w[7] = (1 << 15) | (int(bool(gvo)) << 14) | ((glen - 1) << 4) | gpin
@@ -440,6 +620,7 @@ def main(argv=None):
     ap.add_argument("--image", action="store_true", help="print the engine image and its CRC")
     ap.add_argument("--engine", type=int, choices=range(len(ENGINES)), default=REFEREE,
                     help="0 = the Referee (default), 1 = the Player")
+    ap.add_argument("--listing", help="write a listing (addresses, words, source, inserted jumps and padding)")
     args = ap.parse_args(argv)
     asm = Assembler(args.clock_hz, args.engine)
     try:
@@ -451,6 +632,8 @@ def main(argv=None):
         print(f"{w:04x}")
     if args.image:
         print(f"crc {crc16(out):04x}")
+    if args.listing:
+        Path(args.listing).write_text(asm.listing_text())
     for n in asm.notes:
         print(f"; {n}", file=sys.stderr)
     print(f"; {len(words)} of {asm.words_max} words", file=sys.stderr)
