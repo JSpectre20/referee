@@ -27,6 +27,7 @@
 idle:   tmon 1023, x16
         waitp 1, 0           ; SOF: the bus goes dominant (after EOF / intermission it is recessive)
         jt   idle
+.exact                           ; cycle-counted (the frame: one sample per BIT): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark
         waitd HALF           ; middle of SOF
         tstp 1
@@ -122,6 +123,7 @@ rc:     waitd BIT
         waitd BIT
 sc:     shi  1, msb
         loop rc
+.endexact
         jnu  cd              ; a stuff bit may follow the CRC's last bit
         waitd BIT
         shi  1, stuff

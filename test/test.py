@@ -56,6 +56,11 @@ U = 2  # the verdict rule's uncertainty, cycles
 BAUD = host.BAUD
 FAST_BAUD = CLOCK_HZ // host.FAST_DIV  # 3 Mbaud at 60 MHz
 GL = os.environ.get("REFEREE_GL") == "1"  # gate-level: fewer events, skip timing-only tests
+# skip=SLOW_GL: a test too slow for Tiny Tapeout's own gl_test job, which runs every test in ONE
+# job (GitHub stops a job at 6 hours; at 512-word programs the whole suite needs ~9 h there).
+# test/gl_parts.py names these, so they still run at gate level, from every start (X, 0, 1,
+# random), in the parted jobs of .github/workflows/gds.yaml. skip=GL tests never run at gate level.
+SLOW_GL = GL
 FW = ROOT / "firmware" / "engine"
 
 
@@ -129,6 +134,21 @@ class Host:
 
     async def word16(self, pkt_lo, pkt_hi):
         return (await self.must(pkt_hi)) << 8 | await self.must(pkt_lo)
+
+    async def read(self, sel, addr):
+        """A word: sel 0 global (8-bit address), sel 1 + e engine e's image at its 10-bit address
+        (format 6: the bank is set first with 'H', and set back to 0 afterwards)."""
+        if sel == 0:
+            return await self.word16(host.pkt_read(0, addr, 0), host.pkt_read(0, addr, 1))
+        bank, lo, hi = host.engine_read_packets(sel - 1, addr)
+        await self.must(bank)
+        w = await self.word16(lo, hi)
+        await self.must(host.pkt_bank(sel - 1, 0))
+        return w
+
+    async def write_engine(self, e, addr, word):
+        for p in host.engine_write_packets(e, addr, [word]):
+            await self.must(p)
 
     async def drain(self):
         status, n, extra = await self.transact(host.pkt_drain(8))
@@ -277,11 +297,11 @@ async def identify_and_fast_baud(dut):
     assert await h.must(host.pkt_status(port=True)) == 0x00, "no overrun"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def load_readback_and_run_check(dut):
     """Image writes, readback, the RUN check (CRC and pin claims), and write protection.
-    Image format 5 (docs/isa-timing.md 0b, diff 24): every address of both images, up to
-    P + 38 (150 for the 112-word Referee), is in range of the 8-bit 'W' / 'w' / 'r' address;
+    Image format 6 (post-tag diff 4): every address of both images, up to P + 38 (550 for a
+    512-word engine), is reached through the engine's bank ('H') and the 8-bit 'W' / 'w' / 'r' address;
     the Referee keeps 12 bits of a configuration word, the Player none of its bound and
     configuration words."""
     h = await start(dut)
@@ -290,14 +310,14 @@ async def load_readback_and_run_check(dut):
     pw, ca = host.refasm.program_words(0), host.refasm.claims_addr(0)
     for sel, addr, word in [(0, 0, glob[0]), (0, 2, glob[2]), (1, 0, img[0]), (1, 5, img[5]), (1, pw - 1, img[pw - 1]),
                             (1, ca, img[ca]), (1, len(img) - 1, img[-1])]:
-        got = await h.word16(host.pkt_read(sel, addr, 0), host.pkt_read(sel, addr, 1))
+        got = await h.read(sel, addr)
         assert got == word, f"readback sel {sel} addr {addr}: {got:#06x} != {word:#06x}"
     # the words past 127 and the configuration words: written, read back as kept
     for e, addr, word, kept in [(0, pw + 31, 0xBEEF, 0xBEEF), (0, ca + 1, 0xF5A3, 0x05A3), (0, len(img) - 1, 0x0ABC, 0x0ABC),
                                 (1, host.refasm.program_words(1), 0x1234, 0), (1, host.engine_words(1) - 1, 0x0123, 0),
                                 (1, host.refasm.program_words(1) - 1, 0xCAFE, 0xCAFE)]:
-        await h.must(host.pkt_write_engine(addr, word, e))
-        got = await h.word16(host.pkt_read(1 + e, addr, 0), host.pkt_read(1 + e, addr, 1))
+        await h.write_engine(e, addr, word)
+        got = await h.read(1 + e, addr)
         assert got == kept, f"engine {e} word {addr}: wrote {word:#06x}, read {got:#06x}, expected {kept:#06x}"
     await h.load(glob, img)
 
@@ -326,11 +346,11 @@ async def load_readback_and_run_check(dut):
     await h.must(host.pkt_run(False))
     for sel, words in ((0, glob), (1, img)):
         a = host.GLOBAL_CRC if sel == 0 else host.ENGINE_CRC
-        crc = await h.word16(host.pkt_read(sel, a, 0), host.pkt_read(sel, a, 1))
+        crc = await h.read(sel, a)
         assert crc == host.refasm.crc16(words), f"computed CRC sel {sel}: {crc:#06x}"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def no_image_writes_around_run(dut):
     """A13 at chip level: a RUN followed back to back by image and expected-CRC writes.
     A packet takes far longer than the 159-cycle check, so it can't land inside it (the
@@ -351,10 +371,10 @@ async def no_image_writes_around_run(dut):
         assert replies[i + 1] in {w[0] for w in writes}, f"a NAK's data must be its command byte (diff 23): {replies.hex()}"
     await h.must(host.pkt_run(False))
     for sel, addr, word in [(1, 0, img[0]), (0, 2, glob[2])]:
-        assert await h.word16(host.pkt_read(sel, addr, 0), host.pkt_read(sel, addr, 1)) == word
+        assert await h.read(sel, addr) == word
     for sel, words in ((0, glob), (1, img)):
         a = host.GLOBAL_CRC if sel == 0 else host.ENGINE_CRC
-        crc = await h.word16(host.pkt_read(sel, a, 0), host.pkt_read(sel, a, 1))
+        crc = await h.read(sel, a)
         assert crc == host.refasm.crc16(words)
     assert await h.run(), "the expected CRCs are still the original ones"
 
@@ -370,19 +390,29 @@ async def rejects_bad_commands(dut):
     h = await start(dut)
     assert (await h.transact(bytes([0x7A, 1, 2, 3])))[:2] == (host.NAK, 0x7A), "unknown command"
     n0, n1 = host.engine_words(0), host.engine_words(1)
-    assert (await h.transact(host.pkt_write_engine(n0, 0)))[0] == host.NAK, f"Referee address {n0} is out of range"
+    # (image format 6: an address past the image is reached through the engine's bank, 'H')
+    for e, n in ((0, n0), (1, n1), (0, host.ENGINE_CRC)):
+        await h.must(host.pkt_bank(e, n >> 8))
+        assert (await h.transact(host.pkt_write_engine(n & 0xFF, 0, e)))[0] == host.NAK, f"engine {e} address {n} is out of range"
+        await h.must(host.pkt_bank(e, 0))
     assert (await h.transact(host.pkt_write_global(8, 0)))[0] == host.NAK, "global address 8 is out of range"
     assert (await h.transact(host.pkt_run(True, e=2)))[0] == host.NAK, "there is no engine 2"
-    assert (await h.transact(host.pkt_write_engine(n1, 0, e=1)))[0] == host.NAK, f"Player address {n1} is out of range"
-    assert (await h.transact(bytes([0x57, 0xFF, 0, 0])))[0] == host.NAK, "Referee address 255 is out of range"
+    for p in (host.pkt_bank(2), host.pkt_bank(2, 0), host.pkt_bank(0, 4), host.pkt_bank(1, 0xFF), bytes([0x48, 0, 2, 0])):
+        assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: no engine 2, no bank 4, no 'H' op 2"
+    assert await h.must(host.pkt_bank(0)) == 0 and await h.must(host.pkt_bank(1)) == 0, "a refused 'H' changes nothing"
     for p in (host.pkt_drain(8, e=1), host.pkt_stats_latch(0, e=1), host.pkt_stats_read(0, 0, e=1),
               host.pkt_stats_clear(0, e=1), host.pkt_lost(e=1), host.pkt_read(3, 0, 0), host.pkt_crc(3, 0)):
         assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: the Player has no verdicts / stats / LOST; no sel 3"
     # reads refused for their address, in a fresh image (nothing written): the NAK must
     # not carry the addressed (unwritten) word: the first word past each image, global 8,
-    # an engine address between the image and the CRC (0xFF), a global CRC address past 0x81
-    for p in (host.pkt_read(1, n0, 0), host.pkt_read(2, n1, 1), host.pkt_read(0, 8, 0), host.pkt_read(1, 0xFE, 0),
-              host.pkt_read(0, 0x82, 0)):
+    # an engine address between the image and the CRC (1022, bank 3), a global CRC address past 0x81
+    for e, n in ((0, n0), (1, n1), (0, host.ENGINE_CRC - 1)):
+        bank, lo, hi = host.engine_read_packets(e, n)
+        await h.must(bank)
+        for p in (lo, hi):
+            assert (await h.transact(p))[0] == host.NAK, f"engine {e} address {n}: out of range"
+        await h.must(host.pkt_bank(e, 0))
+    for p in (host.pkt_read(0, 8, 0), host.pkt_read(0, 0x82, 0)):
         assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: address out of range"
     assert (await h.transact(host.pkt_pop()))[0] == host.NAK, "OUT is empty"
     assert (await h.transact(host.pkt_baud(5)))[0] == host.NAK, "bit period below 6"
@@ -405,7 +435,7 @@ async def engine_uart_tx(dut):
     assert bytes(out.read_nowait(out.count())) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def engine_uart_rx(dut):
     """firmware/engine/uart_rx.s: a 115200 8N1 stream on uio_in[1] arrives in OUT."""
     h = await start(dut)
@@ -424,7 +454,7 @@ async def engine_uart_rx(dut):
     assert bytes(got) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_oracle(dut):
     """Independent oracle for the referee (firmware/engine/setup_oracle.s).
 
@@ -585,7 +615,7 @@ async def referee_oracle(dut):
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at this pace"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def stats_slot15_through_the_host(dut):
     """Slice 10's counters reach the pins (review 11, H1): a program judges against bound
     slot 15 (firmware/engine/stats_slot15.s); the host latches slot 15 ('S'), reads all six
@@ -732,7 +762,7 @@ async def i2c_session(dut, stretch_ns):
     return t
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller(dut):
     """firmware/engine/i2c_controller.s at 400 kHz against an EEPROM target model: write,
     read back through a repeated START, NACK for a wrong address. The model checks every
@@ -742,7 +772,7 @@ async def i2c_controller(dut):
     dut._log.info("i2c: %d STARTs, %d events, no timing violations", starts, len(t.events))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller_clock_stretching(dut):
     """The same with a target that holds SCL low for 3 us after every byte: the firmware
     waits for SCL to be seen high, so every high phase still lasts tHIGH."""
@@ -750,7 +780,7 @@ async def i2c_controller_clock_stretching(dut):
     assert t.stretches > 5, "the target must actually stretch"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def spi_controller_modes(dut):
     """firmware/engine/spi_cpha0.s / spi_cpha1.s in all four modes (CPOL by .equ) against an
     SPI target model: multi-byte full-duplex frames with CS held low; the model checks the
@@ -797,7 +827,7 @@ async def engine_status(h, e):
     return host.decode_status(await h.must(host.pkt_status(e=e)))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def pin_ownership_two_engines(dut):
     """Two engines can never drive one pin (A17). The global config gives uio[0] to the
     Referee and uio[1] to the Player, both push-pull. RUN(e) is refused while e's image
@@ -855,7 +885,7 @@ async def pin_ownership_two_engines(dut):
     assert st["pin_fault"] and st["running"], st
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def player_referee_instructions(dut):
     """The Player has no referee hardware; its referee instructions do what
     docs/isa-timing.md 0b diff 17 says: TRIG, REL and JUDGE do nothing, WAITS can only
@@ -915,11 +945,12 @@ async def pc_fault_halts_and_the_host_reads_it(dut):
     engine's size halts the engine with the sticky PC_FAULT, never a silent restart. The image
     is made by hand (the assembler refuses such a target). The host reads PC_FAULT with 'Q' e 2,
     which clears it; the 'Q' e 0 status read (which clears the other sticky bits) leaves it set.
-    Both engines (the Referee only if it has fewer than 128 words: a 7-bit target cannot miss)."""
+    Both engines, if they have fewer than 512 words (post-tag diff 4: a 9-bit target cannot miss
+    a 512-word engine; the 112 / 96 variants run this test)."""
     h = await start(dut)
     for e in (0, 1):
         words = host.refasm.program_words(e)
-        if words >= 128:
+        if words >= 512:
             continue
         img = assemble("        ldsr 0x5A\n        push\nloop:   jmp  loop\n", e)
         img[2] = host.refasm.encode_word("jmp", {"a": words})  # the first word past the program
@@ -934,6 +965,46 @@ async def pc_fault_halts_and_the_host_reads_it(dut):
         assert await h.must(host.pkt_status(e=e, fault=True)) == 0x80, f"engine {e}: PC_FAULT set, kept by 'Q' e 0"
         assert await h.must(host.pkt_status(e=e, fault=True)) == 0x00, f"engine {e}: 'Q' e 2 cleared it"
         assert not (await engine_status(h, e))["running"], "still halted"
+
+
+
+@cocotb.test(skip=SLOW_GL)
+async def bank_command_and_pages(dut):
+    """Post-tag diff 4 (SRAM step 2) through the pins. 'H' e op bank: reset leaves both banks 0;
+    op 1 sets one engine's bank and its ACK data is the bank, op 0 reads it back; the other
+    engine's bank is separate; a RUN and the program's own HALT leave the bank as it was (host addressing state).
+    A full image (P + 39 words, banked) loads, reads back at the first and last word of every bank
+    and passes the RUN check, and the engine's computed CRC reads at image address 1023 (bank 3,
+    'r' 0xFF). The program runs across pages: word 0 jumps to page 2, a BR there goes back to
+    page 0 (the assembler inserts `br !c, skip; jmp`), and the two bytes it pushes come out."""
+    h = await start(dut)
+    for e in (0, 1):
+        assert await h.must(host.pkt_bank(e)) == 0, f"engine {e}: bank 0 after reset"
+    assert await h.must(host.pkt_bank(1, 2)) == 2
+    assert await h.must(host.pkt_bank(1)) == 2 and await h.must(host.pkt_bank(0)) == 0, "per engine"
+    await h.must(host.pkt_bank(1, 0))
+    for e in (0, 1):
+        words = host.refasm.program_words(e)
+        far = min(300, words - 20)
+        src = ("        jmp  far\n" + "back:   ldsr 0x99\n        push\n        halt\n" + "        nop\n" * (far - 4)
+               + "far:    ldsr 0x3C\n        push\n        jnt  back\n")
+        a = host.refasm.Assembler(host.CLOCK_HZ, e)
+        img = a.image(a.assemble(src))
+        assert (len([x for x in a.inserted if x["kind"] == "jump"]) == 1) == (words > 256), a.inserted
+        for p in host.load_packets(host.refasm.global_image(), img, e=e):
+            await h.must(p)
+        assert await h.must(host.pkt_bank(e)) == 0, "a banked load leaves the bank at 0"
+        for addr in sorted({0, 255, 256, 511, 512, len(img) - 1} & set(range(len(img)))):
+            assert await h.read(1 + e, addr) == img[addr], f"engine {e} word {addr}"
+        await h.must(host.pkt_bank(e, 3))  # the bank survives RUN and halt
+        assert await run_engine(h, e), f"engine {e}: RUN refused"
+        assert [await pop_out(h, e=e), await pop_out(h, e=e)] == [0x3C, 0x99], "page 0 -> 2 -> 0"
+        await ClockCycles(dut.clk, 20)
+        assert not (await engine_status(h, e))["running"], "halted at the end"
+        assert await h.must(host.pkt_bank(e)) == 3, "RUN and HALT leave the bank alone"
+        crc = await h.word16(host.pkt_read(1 + e, 0xFF, 0), host.pkt_read(1 + e, 0xFF, 1))  # bank 3: address 1023
+        assert crc == host.refasm.crc16(img), f"engine {e}: computed CRC {crc:#06x}"
+        await h.must(host.pkt_bank(e, 0))
 
 
 async def watch_i2c(dut, rises):
@@ -953,7 +1024,7 @@ async def watch_i2c(dut, rises):
         scl, sda = nscl, nsda
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_judges_player_i2c(dut):
     """The Player speaks a bus and the Referee judges it, on one chip.
 
@@ -1026,9 +1097,7 @@ loop:   tmon 1023, x16
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at 400 kHz"
 
 
-# skip=GL: not in Tiny Tapeout's X-start gl_test job (every test in one job, near GitHub's 6-hour
-# limit); test/gl_parts.py names it, so it runs at gate level in the four power-up starts.
-@cocotb.test(skip=GL)
+@cocotb.test(skip=SLOW_GL)
 async def referee_i2c_fast_mode_through_the_pins(dut):
     """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s as written: eight of the nine
     rules, STATELESS, every SCL edge plus START and STOP as events) on the chip, through its pins.

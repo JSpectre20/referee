@@ -230,8 +230,10 @@ def random_word(rng, referee_heavy=False, words=128):
     for f, _ in T.INSTR[m]["operands"]:
         hi, lo = T.FIELDS[f]
         vals[f] = rng.randrange(1 << (hi - lo + 1))
-    if m in ("jmp", "br", "loop") and rng.random() < 0.97:
-        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT
+    if m in ("jmp", "loop") and rng.random() < 0.97:
+        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT (9 bits since diff 4)
+    if m == "br" and rng.random() < 0.97:  # post-tag diff 4: a word of the BR's own 128-word page
+        vals["pa"] = rng.randrange(min(words, 128))
     if m == "waitd":
         vals["n"] = rng.randrange(0, 12)
     if m in ("tmo", "tmon"):
@@ -361,7 +363,11 @@ async def lockstep_random_programs(dut):
     hi = [sorted(p for p in pcs if p >= 64) for pcs in ls.pcs]
     dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, pcs >= 64: Referee %d, Player %d",
                   seeds, started, refused, ls.cycle, len(hi[0]), len(hi[1]))
-    assert min(started) > seeds // 2, "most random images should pass the RUN check"
+    # (a random image passes with probability ~2/3: 15% claim pins the engine doesn't own, ~7% have
+    # a misconfigured G pin, 10% a wrong CRC, 5% a nonzero word the engine does not keep. At 512
+    # words the image draws more random numbers, and seed 2026 then gives 12 / 25 Referee starts,
+    # the model and the RTL agreeing on every refusal: the bound is a third, not a half)
+    assert min(started) > seeds // 3, "many random images should pass the RUN check"
     for e in (0, 1):  # (a 64-word engine has no words above 63)
         assert len(hi[e]) >= (refasm.program_words(e) - 64) // 3, f"random programs must run in words 64.. of engine {e}"
 
@@ -519,7 +525,7 @@ ev:     tmon 1023, x16
     a = refasm.Assembler(60e6)
     prog = a.assemble(src)
     words = refasm.program_words(0)
-    if words < 128:
+    if words < 512:  # (post-tag diff 4: a 9-bit target can miss any engine below 512 words)
         k = max(i for i, w in enumerate(prog) if w == refasm.encode_word("halt", {}))
         prog[k] = refasm.encode_word("jmp", {"a": words})
     img = a.image(prog)
@@ -542,12 +548,12 @@ ev:     tmon 1023, x16
         seen["invalidated"] += md.tag["X"][0] == 1 and md.tag["X"][3] is not None
         seen["lost"] = md.lost
         seen["fault"] += md.pc_fault
-        if md.state == "halted" and not md.pc_fault and words < 128:
+        if md.state == "halted" and not md.pc_fault and words < 512:
             break
     dut._log.info("queue / poison / tags / PC_FAULT: %s, state %s, pc_fault %d", seen, ls.md.ref.state,
                   ls.md.ref.pc_fault)
     assert seen["queued"] and seen["invalidated"] and seen["lost"], seen
-    if words < 128:
+    if words < 512:
         assert ls.md.ref.state == "halted" and seen["fault"], "the jump past the program halted with PC_FAULT"
 
 
@@ -1541,7 +1547,7 @@ loop:   tmon 1023, x16
     await halt_all(ls)
     await ls.load(refasm.global_image({10: (1, 1)}, g=(10, 5, False)), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(400):
+    for _ in range(8 + refasm.image_words(0) + 40):  # (the whole check: 559 cycles at 512 words)
         await ls.tick()
         if md.state != "check":
             break
@@ -1585,7 +1591,7 @@ async def lockstep_player_alongside_referee(dut):
             await ls.tick(ops=[("halt", 1)])
         await ls.load(None, img, e=1)
         await ls.tick(ops=[("run", 1)])
-        for c in range(700):
+        for c in range(700 + 2 * refasm.program_words(1)):
             # the bus: SDA moves, then SCL rises 1..20 cycles later (ORD, PASS, VIOLATION)
             ph = c % 50
             if ph == 0:
@@ -1612,3 +1618,89 @@ async def lockstep_player_alongside_referee(dut):
     assert ls.md.ref.state == "running", "the Referee kept running"
     assert st[0] > 0 and st[1] > 0 and st[2] > 0, "the Referee judged the bus (all three verdicts)"
     assert len(hi) >= (refasm.program_words(1) - 64) // 2 and wraps > 0 and waits_to > 0, "the Player ran words 64.., wrapped and timed out WAITS"
+
+
+def _pages_source(words):
+    """A program that crosses pages every way (post-tag diff 4): BRs to other pages (the
+    assembler expands them: `br !c, skip; jmp t`), BRs inside page 1 and 3, JMP / LOOP across
+    pages, straight-line code across a page edge, and the wrap from word words - 1 to 0. Code
+    blocks are put at fixed word positions by NOP filling (the inserted jumps move them by a
+    few words). Conditions come from the inputs: C <- ui_in[0] / ui_in[1] (TSTP 8 / 9)."""
+    blocks = {
+        0: ["start: ldrc 6",
+            "loop0:  tstp 8",
+            "        jc   far3",             # page 0 -> page 3: expanded
+            "        jmp  mid2",             # page 0 -> page 2
+            "back:   tstp 9",
+            "        jnc  edge",             # page 0 -> page 0 (edge is at 120): in page
+            "        loop loop0",
+            "        jmp  tail"],
+        120: ["edge:   nop"],                # falls through 127 -> 128 (page 0 -> page 1)
+        130: ["        tstp 8",
+              "p1:     jc   p1x",            # inside page 1
+              "        jmp  back",           # page 1 -> page 0
+              "p1x:    jnc  back",           # page 1 -> page 0: expanded (never taken: C = 1 here)
+              "        jmp  back"],
+        260: ["mid2:   tstp 9",
+              "        jnc  back",           # page 2 -> page 0: expanded
+              "        jc   far3",           # page 2 -> page 3: expanded
+              "        jmp  back"],
+        390: ["far3:   tstp 8",
+              "f3:     jc   f3x",            # inside page 3
+              "        jmp  back",
+              "f3x:    loop f3",             # LOOP inside page 3 (RC from loop0)
+              "        jmp  mid2"],          # page 3 -> page 2
+        440: ["tail:   nop"],                # straight to the last word, then wrap to 0
+    }
+    lines, at = [], 0
+    for addr in sorted(blocks):
+        lines += ["        nop"] * (addr - at)
+        lines += blocks[addr]
+        at = addr + len(blocks[addr])
+    src = "\n".join(lines) + "\n"
+    a = refasm.Assembler(60e6, refasm.REFEREE)
+    n = len(a.assemble(src))  # (with the inserted jumps): fill up to the last word exactly
+    return src + "        nop\n" * (words - n)
+
+
+@cocotb.test()
+async def lockstep_pages_512(dut):
+    """Post-tag diff 4 in lockstep: a 512-word program on each engine with BRs inside pages 1 and
+    3, BRs to other pages (assembled as `br !c, skip; jmp t`), JMP and LOOP across pages, a fall
+    through from word 127 to 128 and the wrap from 511 to 0, with the conditions driven by the
+    inputs. RTL == model every cycle; every page is visited and the pc wraps. (Engines of 128
+    words or fewer have one page: the test needs a 512-word engine.)"""
+    rng = random.Random(512)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    for e in (0, 1):
+        words = refasm.program_words(e)
+        if words < 512:
+            dut._log.info("engine %d has %d words: the test is written for 512-word engines", e, words)
+            continue
+        await halt_all(ls)
+        a = refasm.Assembler(60e6, e)
+        img = a.image(a.assemble(_pages_source(words)))
+        jumps = [x for x in a.inserted if x["kind"] == "jump"]
+        assert len(jumps) >= 4, a.inserted
+        await ls.load(refasm.global_image(), img, e=e)
+        await ls.tick(ops=[("run", e)])
+        await run_check(ls, e)
+        assert ls.md.eng[e].state == "running"
+        ui = 0
+        wraps, pcs = 0, set()
+        for c in range(6000):
+            if rng.random() < 0.05:
+                ui ^= 1 << rng.randrange(2)
+            p0 = ls.md.eng[e].pc
+            await ls.tick(ui=ui)
+            p1 = ls.md.eng[e].pc
+            pcs.add(p1)
+            wraps += p0 == words - 1 and p1 == 0
+        pages = {p // 128 for p in pcs}
+        # the inserted jump words themselves ran (all but p1x's, never taken: C = 1 there)
+        ran = {x["addr"] for x in jumps if x["br"] != a.names["p1x"]}
+        dut._log.info("pages 512, engine %d: %d inserted jumps, pages %s, %d wraps, inserted jumps run %s of %s",
+                      e, len(jumps), sorted(pages), wraps, sorted(ran & pcs), sorted(ran))
+        assert pages == {0, 1, 2, 3} and wraps > 0 and len(ran) >= 3 and ran <= pcs
+        assert ls.md.eng[e].state == "running"

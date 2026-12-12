@@ -37,7 +37,7 @@ engines:
   unimplemented_opcodes: "an opcode an engine does not implement executes as NOP (v0.3: src/engine.v `default: ;`). On the Referee: CRCP, BSC are NOPs; SHO / SHI with sm = crc | stuff act as sm = data; flags Z and U read 0 (review 7, S5)"
 
 machine:                 # per engine
-  pc_bits: 7             # v1 (C1)
+  pc_bits: 7             # v1 (C1); 9 since post-tag diff 4 (ISA-V1-DIFF 7: 512-word engines, BR page-relative)
   program_words: "the engine's own size P: Referee 112 or 128, Player 96 (pc wraps at P; images of other sizes are refused by the assembler)"
   registers:
     X:    {bits: 16, doc: "general; first timestamp for JUDGE (+ tags, timestamp_tags)"}
@@ -225,7 +225,8 @@ fields:
   n:    {bits: [10, 0], doc: "unsigned cycles 0..2047; the assembler splits longer waits"}
   t:    {bits: [9, 0],  doc: "timeout count 0..1023, in units of 1 or 16 cycles (x16)"}
   x16:  {bits: [10, 10], doc: "1: t counts 16-cycle units (timeouts up to 16368 cycles)"}
-  a:    {bits: [6, 0],  doc: "v1: program address 0..127 (the engine's size: Referee 112 or 128, Player 96)"}
+  a:    {bits: [8, 0],  doc: "post-tag diff 4 (SRAM step 2): JMP / LOOP target, an absolute program address 0..511 (bits 8:7 were 0 before: old encodings keep their meaning); at or above the engine's size: PC_FAULT"}
+  pa:   {bits: [6, 0],  doc: "post-tag diff 4: BR target inside the BR's own 128-word page: target = {pc[8:7] of the BR's address, pa} (the tag's `a` of BR, same bits); the assembler turns a BR to another page into `br !c, skip; jmp target; skip:`"}
   c:    {bits: [10, 7], doc: "v1: branch condition, 4 bits: 0 T, 1 !T, 2 C, 3 !C, 4 E, 5 !E, 6 S, 7 !S, 8 Z, 9 !Z, 10 U, 11 !U, 12 A, 13 !A, 14 W, 15 !W (W: the head snapshot's trigger edge is CLOSE to an edge of another channel, before or after it: see TWIN)"}
   imm:  {bits: [7, 0],  doc: "8-bit immediate"}
   r:    {bits: [5, 5],  doc: "0: X, 1: Y"}
@@ -297,8 +298,8 @@ instructions:
   - {name: WAITS, opcode: 0x0A, syntax: "waits",          cycles: 1, waits: true,
      semantics: "until S (T <- 0) or NOW - TO >= 0 (T <- 1); snapshot wins a tie; DL and TO unchanged"}
   - {name: JMP,   opcode: 0x0B, syntax: "jmp a",          cycles: 1, semantics: "pc <- a"}
-  - {name: BR,    opcode: 0x0C, syntax: "br c, a",        cycles: 1,
-     semantics: "if condition c: pc <- a. Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W))"}
+  - {name: BR,    opcode: 0x0C, syntax: "br c, pa",       cycles: 1,
+     semantics: "if condition c: pc <- {pc[8:7], pa} (post-tag diff 4: the target is in the BR's own 128-word page). Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W))"}
   - {name: LOOP,  opcode: 0x0D, syntax: "loop a",         cycles: 1, semantics: "if RC != 0: RC <- RC - 1, pc <- a; else fall through (v1: one counter; B, a second one, dropped 18 Nov)"}
   - {name: LDRC,  opcode: 0x0E, syntax: "ldrc imm",       cycles: 1, semantics: "RC <- imm"}
   - {name: LDSR,  opcode: 0x0F, syntax: "ldsr imm[, hi]", cycles: 1, semantics: "v1 (A): SRO[7:0] (or SRO[15:8]) <- imm"}

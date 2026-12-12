@@ -17,6 +17,8 @@ engine), not a model of its own (docs/rtl-v1-plan.md, "Lockstep model"):
     is at or above the engine's size halts the engine as HALT does (the pc stays on the jump, RC is
     not decremented) and sets the sticky PC_FAULT: status bit 8, which the host reads and clears
     with 'Q' e 2 (fault_clear); a RUN clears it too, the 'Q' e 0 clear does not;
+  - post-tag diff 4 (SRAM step 2, in spike/model_v1.py itself): 9-bit JMP / LOOP targets, BR inside
+    its own 128-word page, sizes up to 512 words, image format 6;
   - the image as the chip stores it (format 5: the Player keeps only its program and the
     claimed-pin mask, the Referee 12 bits of each configuration word; ISA-V1-DIFF 7, diffs 1, 2),
     the engine sizes and STATS_MINMAX of the variant under test (tools/refasm.py: isa.yaml's
@@ -38,9 +40,9 @@ from refasm import BOUNDS, ENGINES, program_words, stats_minmax  # noqa: E402
 import asm_v1  # noqa: E402
 import model_v1  # noqa: E402
 
-# The engine sizes are a chip parameter (multiples of 16, 64..128); the tag's tools list the
-# sizes of its design (64, 96, 112, 128). Variant C's 80-word Player needs 80 as well.
-asm_v1.ENGINE_SIZES = model_v1.ENGINE_SIZES = tuple(range(64, 129, 16))
+# The engine sizes are a chip parameter (multiples of 16, 64..512 since SRAM step 2, post-tag diff 4:
+# 512 / 512 is the default; variant C's 80-word Player and the 112 / 128 variants stay supported).
+asm_v1.ENGINE_SIZES = model_v1.ENGINE_SIZES = tuple(range(64, 513, 16))
 
 M16 = 0xFFFF
 UO_PINS = model_v1.UO_PINS
