@@ -2,30 +2,35 @@
 
 **Referee is built never to give a wrong timing verdict: when the measurement cannot settle it,
 the chip answers CAN'T TELL.**
-Proved for two kinds of interval on the chip's own RTL (unbounded, under written assumptions);
-tested for the others. The ISA v1 referees (I2C Fast-mode, SPI, UART) run on the chip's RTL,
-and an independent oracle checks every PASS and VIOLATION they give against the true interval.
+Proved for every interval between two snapshot edges on the chip's own RTL (unbounded, under written
+assumptions). The ISA v1 referees (I2C Fast-mode, SPI, UART) run on the chip's RTL, and an independent
+oracle checks every PASS and VIOLATION they give against the true interval.
 
-- **Proved** (SymbiYosys, unbounded, `formal/verdict.sby`): for a rising edge on one pin to a
-  rising edge on another, captured through the snapshot, and for a high pulse on one pin, a PASS
-  or a VIOLATION is never wrong about the time between the moments the chip's pads switched. The
-  proof runs on the chip's `edge_ts.v`, `snapshot.v` and `verdict.v`. Outside edges sit on a grid
-  of 4 and of 8 steps per clock cycle, and any sample taken next to an edge may resolve either way.
-- **How the proof is set up:** 6-bit timestamps and 2 channels (the chip has 16 bits and 4
-  channels; the carry-over is not itself proved). The harness computes the interval from the
-  snapshot's two timestamps itself; the engine's `tsget` / `judge` path is covered by the
-  cycle-level proof (`formal/engine.sby`) and lockstep, not by this one. Bounds are exact in the
-  sequential proof; rounding of bounds written in nanoseconds is covered by the combinational
-  theorem `comb`.
-- **Assumed:** each level on a judged pin lasts at least 4 cycles plus the capture window
-  (4K + 2 steps in the proof: 4.5 cycles at K = 4); the judged pins have no skew between them; the
+- **Proved** (SymbiYosys, unbounded, `formal/interval.sby`, 15 December 2026): for any two edges a
+  program reads from a snapshot (`tsget`: a rise, a fall or the last edge, on the same pin or on two,
+  after any trigger), a PASS or a VIOLATION is never wrong about the time between the moments the
+  chip's pads switched. A verdict against `tnow` is never wrong that the level has lasted at least that
+  long. The proof runs on the chip's
+  `edge_ts.v`, `snapshot.v`, `verdict.v` and `engine.v`. Outside edges sit on a grid of 4 and of 8 steps
+  per clock cycle, and any sample taken next to an edge may resolve either way.
+- **How the proof is set up:** the chip's sizes (16-bit timestamps, 4 channels, its RUN check and
+  constants), in three steps: pins to snapshot entry; two entries to a verdict; and, in the engine,
+  snapshot entry through `tsget` and `judge` to the verdict block (plus `engine.sby`: `snap` for the
+  trigger bits and `prove` for the outputs). Each step's assumption is what
+  another step proves; that they fit together is an argument on paper
+  ([`docs/verdict.md`](docs/verdict.md#every-interval-kind-at-16-bits)), not one machine-checked model.
+  A verdict is right for a true bound anywhere in the programmed band.
+- **Assumed:** each level on a judged pin or a trigger pin lasts at least 4 cycles plus the capture
+  window (4K + 2 steps in the proof: 4.5 cycles at K = 4), also across a switch of a judge channel's
+  mux; those pins have no skew between them; the
   chip runs at the clock the program was assembled for; a metastable sample settles within one
-  cycle; no judged pin changes in the first 6 cycles after reset. "The time between the moments
+  cycle; no such pin changes, and no mux
+  switches, in the first 6 cycles after reset. "The time between the moments
   the pads switched" is the specification's interval only within a declared bus envelope (see the
   error budget below).
-- **Not proved:** every other interval kind (a falling trigger edge, "the latest edge", two edges
-  of one pin), including the I2C setup-time referee in this repo; and every ISA v1 referee (I2C
-  Fast-mode, SPI, UART), which is tested on the chip's RTL against an independent oracle. The
+- **Not proved:** that a referee *program* picks the right edges for its protocol rule. The I2C setup-time
+  referee and the ISA v1 referees (I2C Fast-mode, SPI, UART) are tested for that on the chip's RTL
+  against an independent oracle. The
   [claim ledger](#claim-ledger) says which evidence each claim has.
 
 **CAN'T TELL is a number, not a shrug.** On the chip today, the answer is CAN'T TELL when the
@@ -64,7 +69,8 @@ reference model, not in the RTL yet), **not done**.
 
 | Claim | Checked by | Rerun | Result | Tier |
 | --- | --- | --- | --- | --- |
-| PASS / VIOLATION never wrong, rise-to-rise through the snapshot and a high pulse, u = 2 | k-induction, 4 and 8 steps per cycle, both verdict rules | `cd formal && sby -f verdict.sby prove4 prove8 sharp4 sharp8` | pass (all four on 5 December; `prove4` again with slice 3, on every queue entry) | proved |
+| PASS / VIOLATION never wrong, for any two edges of a snapshot (rise, fall or last; the same pin or two; any trigger) and for a level judged against `tnow`, at the chip's 16 bits and 4 channels, u = 2 | three steps, k-induction at 4 and 8 edge positions per cycle plus a combinational theorem, joined on paper ([`docs/verdict.md`](docs/verdict.md#every-interval-kind-at-16-bits)); 144 covers; 12 controls | `cd formal && sby -f interval.sby` (about 50 minutes; the core is all eight of `e4_1` .. `e4_8`, with `pair4` and `path`: about 9 minutes) and `sby -f engine.sby snap prove` | 15 December: every proof passes, every control fails; in a smaller model (two pins, a 12-cycle RUN check) every kind pair reaches PASS, VIOLATION and CAN'T TELL from reset | proved, under the assumptions at the top |
+| The same, first proof: rise-to-rise through the snapshot and a high pulse, 6-bit timestamps | k-induction, 4 and 8 steps per cycle, both verdict rules | `cd formal && sby -f verdict.sby prove4 prove8 sharp4 sharp8` | pass (all four on 5 December; `prove4` again with slice 3, on every queue entry) | proved |
 | u = 1 is unsound | negative control `u1` | `cd formal && sby -f verdict.sby u1` | fails, as it must; counterexample kept | proved |
 | Some minimum level length is needed | negative control `glitch` | `cd formal && sby -f verdict.sby glitch` | fails, as it must | proved |
 | The verdict block alone, with rounded bounds, is sound for any interval measured within 2 cycles of the truth | combinational theorem `comb`; controls `comb_u1`, `comb_onesided` | `cd formal && sby -f verdict.sby comb comb_u1 comb_onesided` | pass; both controls fail | proved |
@@ -73,8 +79,8 @@ reference model, not in the RTL yet), **not done**.
 | Engine timing contract: one cycle per instruction, a pin changes one cycle after `set` and only if owned, the snapshot is the right cycle's state | `formal/engine.sby`, whole-cycle resolution; controls `snap_early`, `tie_timeout` | `cd formal && sby -f engine.sby` | pass; both controls fail | proved |
 | The RTL matches the reference model cycle for cycle, on random programs | lockstep at three engine sizes; unit tests of the tools | `cd test && pytest tools engine seq uart edge_ts -q` | 9 December (slices 1-10): tools 75 passed, 1 skipped; engine lockstep 15 of 15 at each of three sizes (17 of 17 on 10 December) | tested |
 | The chip works through its pins; in the two oracle tests every verdict agrees with the interval the test generated | 21 cocotb chip tests (slices 1-10) | `cd test && make` | 21 of 21 (10 December) | tested |
-| Verdicts on "the latest edge of one pin (rise or fall)" to a rise of another | the two chip-test oracles above | `cd test && make` | every verdict agrees | tested, not proved |
-| Verdicts with a falling trigger edge, or on two edges of one pin | falling-edge latency proved; snapshot proved at whole-cycle resolution; lockstep RTL = model | as above | no test checks these against the truth yet | component evidence only |
+| In whole programs on the chip, verdicts on "the latest edge of one pin (rise or fall)" to a rise of another agree with the truth | the two chip-test oracles above | `cd test && make` | every verdict agrees | tested (the verdicts themselves: proved, first row) |
+| In whole programs, verdicts with a falling trigger edge, or on two edges of one pin | the ISA v1 referees below (their triggers are any edge; the UART one judges two edges of one pin) | as below | as below | tested (the verdicts themselves: proved, first row) |
 | The hardened netlist works from five power-up starts (all X, all 0, all 1, two random seeds) | gate-level tests in CI | CI `gds` workflow (`gh workflow run gds.yaml --ref <branch>`) | run 47214949132 (slices 1-2): 16 passed, 2 skipped, from all five starts. Run 47568288745 (slices 1-3): incomplete (two starts cut by GitHub's 6-hour job limit; since then each start runs in two halves). Run 47642668828 (slices 1-6): all five starts pass. Run 47694769350 (slices 1-6 + a timing fix): all five starts pass (one half first hit the 6-hour limit on a slow runner and passed when re-run). Run 48285742617 (slices 1-10): all five starts pass (three halves first hit the 6-hour limit and passed when re-run; since 10 December each power-up start runs in four parts). SRAM program memory, step 1 (11 December): all five starts pass (run 48787363558: all X; the 0 / 1 / random starts in run 48803073709, whose netlist is byte-identical). SRAM step 2 (12 December, 512-word programs): all five starts pass in run 48974092481 (since 12 December every start, X included, runs in six parts, because at 512-word programs the suite needs ~9 hours; Tiny Tapeout's own gl_test job runs the 7 short tests) | tested |
 | 60 MHz with at least +1 ns of slack at the slow corner | Tiny Tapeout hardening (LibreLane), precheck | same CI runs | slices 1-2: +2.50 ns, 64.4% of the core, DRC / LVS / antenna clean, 83 max-slew warnings at the slow corner. Slices 1-3: +2.42 ns, 65.8%, precheck passes. Slices 1-6: +1.59 ns, 67.5% (run 47642668828). Slices 1-6 with the timing fix: +2.61 ns, 68.0%, antenna clean (run 47694769350). Slices 1-10: +2.03 ns, 80.2% (run 48285742617). With the program in an IHP SRAM (step 1, 11 December): +2.09 ns, 54.0% of the core, hold +0.02 ns at the fast corner, antenna clean, precheck passes (run 48787363558). 512-word programs in 128-word pages (step 2, 12 December): +2.25 ns, 53.8%, hold +0.065 ns, antenna clean, precheck passes (run 48974092481) | tested |
 | The guard band keeps verdicts sound on slow edges, against the spec's 30% / 70% levels | brute force on simulated waveforms, with negative controls | `python3 -m pytest spike/tests/test_v1_core.py -q -k guard` | 0 wrong in 12,000 trials | modelled |
@@ -119,13 +125,12 @@ Timing rules are firmware too: a new rule is a few lines
 | --- | --- |
 | Measurement uncertainty | 2 clock cycles (33 ns at 60 MHz); fixed in hardware |
 | Longest interval that can be judged | 273 µs exactly (16-bit timestamps). An older edge seen since RUN gives a one-sided answer (at least 8,192 cycles, slice 6), and a level still going on is judged against NOW on its long side (`tnow`, slice 9); any other case is flagged CAN'T TELL |
-| Assumed, not checked by the chip | each level on a judged pin lasts at least 4 clock cycles plus the capture window; the judged pins have no skew or pad-delay difference between them; the chip runs at the clock the firmware was assembled for; a sample that goes metastable settles within one cycle |
+| Assumed, not checked by the chip | each level on a judged pin or a trigger pin lasts at least 4 clock cycles plus the capture window; those pins have no skew or pad-delay difference between them; the chip runs at the clock the firmware was assembled for; a sample that goes metastable settles within one cycle |
 | The bus envelope (what "the true interval" means) | the proof is about the moments the chip's pads switched. That equals the specification's interval (I2C: 30% and 70% of the supply) only **within a declared bus envelope**: monotonic edges within the declared rise / fall time, levels that reach VIL / VIH. A runt or a bounce outside it can be misjudged with no flag ([write-up, section 3](docs/writeup.md#3-what-a-verdict-means-and-what-is-proved)) |
-| Proved at sub-cycle resolution | (1) a rising edge on one pin to a rising edge on another, captured through the snapshot; (2) a high pulse (rise to fall) on one pin, measured straight from the timestamp unit, which firmware cannot do today |
-| Not yet proved at sub-cycle resolution | every other interval firmware can judge: any interval with a falling edge, "the latest edge, whichever way", or two edges of one pin. The I2C setup-time referee in this repo uses "the latest edge", so its verdicts are not covered by the proof |
-| Evidence for the unproved cases | falling-edge timestamps have the same proved latency as rising ones (`formal/edge_ts.sby`); the snapshot's capture of falling edges and of which edge came last is proved at whole-cycle resolution (`formal/engine.sby`, task `snap`); `tsget`'s choice between them is checked in lockstep against the reference model; two chip-level tests check every verdict of a "latest edge" referee against the interval the test generated. A falling trigger edge and two edges of one pin have no end-to-end test yet |
+| Proved at sub-cycle resolution | every interval between two edges of one snapshot: each a rise, a fall or the last edge, on the same pin or on two pins, after any trigger, read by `tsget` and judged by `judge` (reporting or flag); and a level judged against `tnow`, on its long side |
+| Not proved | that a program judges the right pair of edges for its protocol rule (tested against the oracles); how often the chip answers CAN'T TELL; the engine and the pads in one model (the proof's three steps are joined on paper) |
 | Input threshold against the levels a spec measures at (I2C: 30% and 70% of the supply) | not accounted for in the RTL yet. On a slow edge the chip's pin switches at a different moment than the spec's reference level. The ISA v1 guard band covers it (modelled, brute-forced, not proved; RTL slice 4) |
-| Timestamp width in the proofs | the proofs run with 6-bit timestamps; that the result carries over to the chip's 16 bits is not itself proved |
+| Timestamp width in the proofs | 16 bits, the chip's, in `formal/interval.sby`; the older `formal/verdict.sby` tasks run with 6-bit timestamps |
 
 The full list of assumptions is in [`docs/isa-timing.md`](docs/isa-timing.md), section 11. With
 the ISA v1 guard band, the CAN'T TELL band widens by exactly what the declared bus's edges can
@@ -134,8 +139,8 @@ hide, so a slow bus gets more CAN'T TELL rather than a wrong verdict (modelled, 
 **Scope of the referee programs.** On the chip today there is one referee program, the I2C
 setup-time referee. The target scope of the ISA v1 referees (reference model today) is I2C
 Standard-mode and Fast-mode timing, SPI timing and UART bit timing (4800 baud and faster). Most of
-those rules involve a falling edge (an I2C START, a UART start bit), so until the proof for falling
-edges is done they rest on tests and the model, not on the proof. Rules with intervals over 273 µs
+those rules involve a falling edge (an I2C START, a UART start bit): the proof covers the verdict on any
+two edges a program picks, while the program's choice of edges rests on tests and the model. Rules with intervals over 273 µs
 (a 1-Wire reset pulse, infrared remote codes) wait for long-interval timestamps.
 
 ## Status (12 December 2026)

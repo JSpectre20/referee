@@ -16,14 +16,15 @@ language, with a machine check that both say the same thing.
 ## What it gives, and what it doesn't
 
 - **The formal proofs apply to the twin as far as they apply to the chip.**
-  The proofs in `formal/verdict.sby` and `formal/edge_ts.sby` were made on the
+  The proofs in `formal/verdict.sby`, `formal/edge_ts.sby` and (since 15 December, at 16-bit
+  timestamps) `formal/interval.sby` were made on the
   Verilog, some at the chip's sizes (the combinational verdict theorem `comb`)
   and most at smaller sizes (6-bit timestamps, 4 or 8 ticks per cycle). The
   twin is proved equivalent at the chip's sizes **and** at every size those
   proofs use, so each proof holds for the twin at exactly the sizes it holds
-  for the Verilog. (That the small-size proofs also cover the chip's 16-bit
-  timestamps is the same scaling argument the chip already relies on; the twin
-  does not add to it.)
+  for the Verilog. (The 6-bit proofs of `verdict.sby` cover
+  the chip's 16-bit timestamps only by a scaling argument; `interval.sby` is proved
+  at 16 bits and needs none.)
 - **A second description, not an independent design.** Each twin was written
   from the rule it implements, in Hardcaml's style (signed comparison
   operators instead of hand-built sign extension, a list of per-pin latches

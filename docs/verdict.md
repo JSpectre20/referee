@@ -8,6 +8,13 @@ at sub-cycle resolution:
 - **PASS** means the true interval really met it.
 - Anything the instrument can't decide is **INDETERMINATE**.
 
+**Which intervals.** Since 15 December 2026 this is proved for **every pair of held edges** a program
+can judge (`tsget X, chA, kA; tsget Y, chB, kB; judge b`, kinds `rise`, `fall`, `last`, the same pin or
+two pins, any trigger), at the chip's 16-bit timestamps and four channels, and for a level judged
+against `tnow`: see [Every interval kind, at 16 bits](#every-interval-kind-at-16-bits)
+(`formal/interval.sby`). The sections before it describe the first proof (`formal/verdict.sby`: 6-bit
+timestamps, two kinds of interval), which still runs.
+
 **Scope.** "The true interval" here is the interval between the moments the chip's input pads
 switched. A protocol specification measures between fixed levels of each edge (I2C: 30% and 70%
 of the supply). The two agree only within a **declared bus envelope**: every edge completes,
@@ -131,6 +138,106 @@ The cycle-level facts the lemma rests on (the capture equals the edge_ts state a
 cycle r + 1; ORD is exactly the reports in r - 1..r + 1 other than the trigger edge; the
 snapshot is constant while S) are proved separately with every input free (`formal/engine.sby`,
 task `snap`).
+
+## Every interval kind, at 16 bits
+
+`formal/interval.sby` (15 December 2026). **Claim:** for `tsget X, chA, kA; tsget Y, chB, kB; judge b`
+(or `judge b, flag`), with kA and kB any of `rise`, `fall`, `last`, on the same pin or two pins, any
+trigger, a minimum or a maximum bound: a PASS or a VIOLATION is right about the true time between the
+two edges those TSGETs name, for a true bound anywhere in the band [n_lo, n_lo + width]. Unbounded, at
+the chip's sizes: 16-bit timestamps, four channels, the 559-cycle RUN check, Q = 16,384 cycles,
+M_SPAN = 8,192, PRE_SPAN = 64. Also for `tnow` (Y = NOW): a verdict is right that the level X's edge
+began has lasted at least that long.
+
+**What "the edge a kind names" means.** The trigger edge itself, if the kind names it; otherwise the
+last edge of that kind that the pin's current source made at or before the trigger edge (`last`: the
+later of the two kinds). If several trigger edges were reported in one cycle, it holds measured from
+each of them.
+
+### The argument
+
+| Step | Statement | Where |
+| --- | --- | --- |
+| B. Pins to entry | For every channel and kind: the timestamp a snapshot entry holds is the named true edge's, K + 2 .. 2K + 4 ticks late and at most Q old; or it is stale and that edge is at least Q old; or ORD is set; and SEEN says whether it was reported since the RUN's start (a pre-RUN edge may belong to the mux's earlier source: then the true edge is older than the last mux change) | `edge_lemma.sv`, asserted by `interval_formal.sv` on `src/edge_ts.v` + `src/snapshot.v`; tasks `e4_*`, `e8_*` |
+| A. Two entries to a verdict | If X and Y each satisfy that lemma, every PASS / VIOLATION of the JUDGE rule (`judge_rule.sv`: exact, one-sided M, the SEEN rule, the pre-RUN order test) and `src/verdict.v` is right. No state: one step, every input free | `pair_comb.sv`, which **assumes** the same `edge_lemma.sv` twice; tasks `pair4`, `pair8` |
+| C. Entry to the verdict block | In the engine: a JUDGE that is not forced to CAN'T TELL had X and Y read from one capture, and the verdict block's inputs are exactly `judge_rule.sv` applied to the two edges of that entry that the TSGETs named. Any program, every input free | `src/engine.v` (`INTERVAL_PATH`); task `path` |
+| B'. The trigger bits | A snapshot entry's trigger bits are exactly the edges that were reported and armed in its trigger cycle. "The trigger edge" above is defined by them | `interval_formal.sv` layers 5 and 6 (four channels, against a ghost of the armed reports), and `engine.sby` `snap` on `src/snapshot.v` with every input free |
+| C'. The outputs | the pushed word, the counters and C / A are that block's output; the bound words are bound b's | `engine.sby` `prove`, as before |
+
+- **Induction never has to see a long time.** The ghosts are ages. Wrap, stale (2^14 cycles) and the RUN
+  check are handled by invariants that compare ages; the depth (8 ticks at K = 4, 12 at K = 8) depends
+  on K only.
+- **Layers.** Step B is proved in layers, one task each (`e4_1` .. `e4_8`): layer n asserts its own
+  invariants and assumes only those of the layers below, which their own tasks assert on the same
+  model. Layer 1 assumes none, so there is no circle. As a cross-check, task `all4` proves all layers at
+  once, with nothing assumed, for two pins at K = 4.
+- **The trigger is free.** In every cycle any set of reported edges may trigger, which includes whatever
+  TRIG and TRIGQ can arm: a rise, a fall, any, a mask, several edges at once.
+- **`tnow`**: layer 8 shows that a level whose edge is still its pin's latest reported one has lasted
+  longer than m - 2 cycles (its true length is computed from the pads' ghosts alone); `path` shows that the engine answers only then, with that m, one-sided;
+  task `comb` of `verdict.sby` shows that the one-sided rule is sound on that.
+
+### Kinds and pairs
+
+Each cell of the first three columns holds for the same pin and for two pins, for a rising and a falling
+trigger edge, for min and max bounds, and for reporting and flag JUDGEs. (The same kind on the same pin
+names one edge: its interval is 0.) The `tnow` column is about one pin: it says how long the level has
+lasted at the JUDGE, and answers on the long side only (a min PASS or a max VIOLATION).
+
+| X \ Y | rise | fall | last | `tnow` |
+| --- | --- | --- | --- | --- |
+| rise | proved | proved | proved | proved |
+| fall | proved | proved | proved | proved |
+| last | proved | proved | proved | proved |
+
+"Proved" means: never a wrong PASS or VIOLATION. An edge that cannot be ordered against the trigger, is
+too old or was not seen since RUN still gets CAN'T TELL, except where the M rule allows a one-sided answer.
+
+### Results
+
+Run on 15 December 2026 (one laptop core per task; bitwuzla). `cd formal && sby -f interval.sby <task>`.
+
+| Task | What | Result |
+| --- | --- | --- |
+| `e4_1` .. `e4_8` | step B, four channels, K = 4, unbounded (k-induction, depth 8) | all PASS (6 s to 3 min each) |
+| `e8_1` .. `e8_8` | the same, K = 8 (depth 12) | all PASS (5 s to 5 min each) |
+| `all4` | all layers of step B at once, nothing assumed, two pins, K = 4 | PASS (4 min) |
+| `pair4`, `pair8` | step A, every input | PASS |
+| `path` | step C, unbounded (k-induction, depth 6) | PASS |
+| `pair_cover` | exact PASS / VIOLATION, the 2-cycle band, M answers both ways, pre-RUN order answers, refused by the SEEN rule alone | 9 of 9 reached |
+| `path_cover` | in the engine: PASS, VIOLATION, a flag JUDGE's PASS, CAN'T TELL, a pre-RUN order answer, and for `tnow` PASS, VIOLATION and CAN'T TELL | all reached |
+| `v_cover` | from reset, 16-bit: 9 kind pairs x (same pin, two pins) x (rising, falling trigger edge) x (PASS, VIOLATION, the band, flagged) | 144 of 144 reached |
+| `v_bmc` | the verdicts checked directly, two pins, 76 ticks from reset | PASS |
+| `pair_u1`, `v_u1` | negative control: u = 1 | **FAIL**, as they must |
+| `pair_young`, `pair_seen`, `pair_jexact` | no Q / 2 margin for YOUNG; no SEEN rule; a pre-RUN end taken as exact | **FAIL**, as they must |
+| `v_ord`, `v_last`, `v_glitch` | ORD ignored; `last` reads the other kind; a level may last one tick | **FAIL**, as they must |
+| `v_early`, `v_fall` | RTL mutants: the snapshot one cycle early; falls stamped one cycle late | **FAIL**, as they must |
+| `path_last` | the rule reads the other edge than TSGET's `last` | **FAILS**, as it must |
+| `path_tnow` | RTL mutant: a `tnow` answer although the level may have ended | **FAILS**, as it must |
+
+The `v_*` tasks use the same model with two pins, a 12-cycle RUN check and PRE_SPAN 6 (16-bit timestamps),
+so that a JUDGE is reached within the bound. The `v_*` controls fail at tick 68 or 72 from reset; `v_bmc`
+is that model without the fault, checked past those ticks: it covers the first two JUDGE cycles only, so
+it is a cross-check, not the proof.
+
+### What it assumes, and what is not covered
+
+- The model of the next section: time in K = 4 or 8 ticks per cycle, either outcome for a sample next
+  to an edge, zero skew between pins, a metastable sample settles within one cycle, every level lasts at
+  least 4K + 2 ticks (on every channel, a trigger that is neither X nor Y included), no pin change and no
+  mux change in the first 6 cycles after reset. A judge channel's mux switch is
+  held to the same rule (the level it leaves and the level it makes last that long).
+- The mux changes only while the engines are halted (proved in `engine.sby`; the harness also allows the
+  first two check cycles, where a write in the RUN command's own cycle lands).
+- The wires between the pieces (`src/engine_sys.v` connects `edge_ts` straight to the Referee's snapshot,
+  and one start signal clears both) are read from the source, not proved in one model with ticks and
+  the engine together. The composition of A, B and C is the argument above, on paper.
+- "True" is the moment the pad switches, within the bus envelope, and bounds are in cycles of the clock
+  the program was assembled for.
+- It says nothing about whether a referee *program* picks the right edges for its protocol rule, nor
+  about completeness (how often it answers CAN'T TELL).
+- The M answer (m = +-8,192) is shown reachable for the rule (`pair_cover`) and at 6-bit timestamps
+  (`verdict.sby` `m4c`), not by a trace from reset at 16 bits: that trace is over 16,384 cycles long.
 
 ## Why the harness's 3-tick look-ahead doesn't bias intervals
 
