@@ -23,8 +23,8 @@ The third value is the point, because it makes a promise possible:
 
 **Referee is built never to give a wrong timing verdict: when the measurement cannot settle it,
 the chip answers CAN'T TELL.**
-Proved for two kinds of interval on the chip's own RTL (unbounded, under written assumptions);
-tested for the others. The ISA v1 referees (I2C Fast-mode, SPI, UART) run on the chip's RTL,
+Proved for every interval between two snapshot edges on the chip's own RTL (unbounded, under written
+assumptions). The ISA v1 referees (I2C Fast-mode, SPI, UART) run on the chip's RTL,
 and an independent oracle checks every PASS and VIOLATION they give against the true interval.
 
 A chip that samples pins with its own clock cannot know when an edge happened to better than about
@@ -34,9 +34,9 @@ with u = 1; section 3). Referee carries the uncertainty into the verdict instead
 
 CAN'T TELL is a bounded band, not a hedge. It covers measured intervals within u = 2 cycles (about
 33 ns at 60 MHz) of the limit, plus timestamps that a flag marks as untrustworthy. Today the promise
-is **proved** for two kinds of interval, under assumptions that are written down (section 3). For
-every other interval it is tested, and for the ISA v1 referees it is checked on the reference
-model; closing the proof for them is planned work. A tool that refuses to guess is what you want
+is **proved** for every interval between two edges of a snapshot, under assumptions that are written
+down (section 3). That a referee program judges the right edges for its protocol rule is tested, not
+proved. A tool that refuses to guess is what you want
 when the question is "does this part meet its datasheet?".
 
 The second idea is that **timing rules are firmware too**. A rule nobody planned for, on a
@@ -140,15 +140,16 @@ Bounds written in nanoseconds are rounded so that each side stays sound whicheve
 conversion rounds.
 
 **Proved (SymbiYosys, unbounded):** external edges are placed on a grid of 4 or 8 steps per clock
-cycle, and a sample taken next to an edge may resolve either way. Under that model, for a rising
-edge on one pin to a rising edge on another captured through the snapshot, and for a high pulse on
-one pin, a PASS or VIOLATION is never wrong about the interval between the moments the pads
-switched. The proof runs on the chip's own `edge_ts.v`, `snapshot.v` and `verdict.v`, with smaller
-parameters: 6-bit timestamps and 2 channels (the chip has 16 bits and 4 channels; that the result
-carries over is not itself proved). The harness computes the interval from the snapshot's two
-timestamps itself; the engine's `tsget` / `judge` path is covered by the cycle-level proof and by
-lockstep. Bounds are exact in this proof; the rounding of bounds written in nanoseconds is covered by
-the combinational theorem `comb`.
+cycle, and a sample taken next to an edge may resolve either way. Under that model, for any two edges
+a program reads from a snapshot (a rise, a fall or the last edge, on the same pin or on two pins, after
+any trigger), a PASS or VIOLATION is never wrong about the interval between the moments the pads
+switched; the same holds for a level judged against `tnow`. The proof runs on the chip's own
+`edge_ts.v`, `snapshot.v`, `verdict.v` and `engine.v` at the chip's sizes (16-bit timestamps, 4
+channels), in three steps: pins to snapshot entry, two entries to a verdict, and snapshot entry through
+`tsget` / `judge` to the verdict block. What one step assumes another proves; that they fit together is
+an argument on paper ([`verdict.md`](verdict.md#every-interval-kind-at-16-bits)). A verdict is right for
+a true bound anywhere in the programmed band, which covers the rounding of bounds written in
+nanoseconds. (The first proof, 6-bit timestamps and two kinds of interval, still runs.)
 
 **Why the third answer exists.** With u = 1 instead of 2 the proof fails, and the counterexample
 is kept ([`docs/results/verdict_u1_counterexample.md`](results/verdict_u1_counterexample.md)): a
@@ -164,7 +165,7 @@ uncertainty that is sound.
 
 **How wide CAN'T TELL is.** For a minimum bound N (in cycles), the chip says VIOLATION if m <= N - 2,
 PASS if m >= N + 2, and CAN'T TELL in between: in measured terms a band 4 cycles wide, centred on the
-bound, about ±33 ns at 60 MHz. For the proved interval kinds the measurement error is under 2 cycles
+bound, about ±33 ns at 60 MHz. For every interval between two edges of one snapshot the measurement error is under 2 cycles
 (at most 1 + 2/K, 1.5 at K = 4, in the proof's model), so a true interval at least 4 cycles (67 ns)
 from the bound always gets PASS or VIOLATION, unless a flag is set; in true terms the band can
 reach up to 4 cycles either side. The flags (a stale or missing reference edge, an edge missed by the
@@ -173,8 +174,8 @@ CAN'T TELL, and they claim nothing. ISA v1 adds more reasons (a lost event, a sh
 close at the pads) and a guard band that widens the band by exactly what a declared bus's edges can
 hide (section 5).
 
-**Assumed, and written down:** each level on a judged pin lasts at least 4 cycles plus the capture
-window (4K + 2 steps in the proof: 4.5 cycles at K = 4, 4.25 at K = 8); the judged pins
+**Assumed, and written down:** each level on a judged pin or a trigger pin lasts at least 4 cycles plus
+the capture window (4K + 2 steps in the proof: 4.5 cycles at K = 4, 4.25 at K = 8); those pins
 have no skew between them; the chip runs at the clock the program was assembled for; a metastable
 sample settles within a cycle; and the **bus envelope**: the proof is about the interval between
 the moments the pads switched, which is the specification's interval only if every edge completes,
@@ -183,8 +184,9 @@ never reaches VIH, or a bounce, is outside the envelope and can be misjudged wit
 row 24); no digital pad can detect a level that stops at 60% of the supply. ISA v1 declares the
 edge times in `.bus`, and the short-level flag's threshold is derived from them per channel, so
 that runts and bounces up to that length are flagged (row 24; in the model, RTL slice 7).
-**Not yet proved:** intervals involving a falling edge, "the latest edge, whichever way", or two
-edges of one pin, at sub-cycle resolution.
+**Not proved:** that a referee program picks the right edges for its protocol rule (tested against the
+oracles), how often the chip answers CAN'T TELL, and the engine and the pads in one model (the proof's
+steps are joined on paper, [`docs/verdict.md`](verdict.md#every-interval-kind-at-16-bits)).
 
 **Slow edges and the pad threshold (ISA v1: in the model; in the RTL since slice 4).** A specification measures an
 interval between fixed levels of an edge (I2C: 30% and 70% of the supply); the chip's pad switches
@@ -572,10 +574,9 @@ is where the AI's part is stated.
 - On the chip as built, the first START after RUN or after about 273 µs of idle bus is not
   judged, nor tHIGH / tSU;DAT after SDA has been constant that long (row 26): candidate M fixes it
   in the model (RTL slice 6).
-- The proofs cover two kinds of interval at sub-cycle resolution; the rest rests on cycle-level
-  proofs, simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced,
-  not proved. The proofs run with 6-bit timestamps; that they carry over to 16 bits is not itself
-  proved.
+- The proofs cover every interval between two snapshot edges at sub-cycle resolution, but in three
+  steps joined on paper, and not the choice of edges a referee program makes: that rests on
+  simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced, not proved.
 - The proofs assume every level on a judged pin lasts at least 4 clock cycles plus the capture
   window. In v1 the short-level taint flags levels of 5 cycles or less, so those give CAN'T TELL.
 - **On a slow bus some rules cannot be judged, and that is physics, not a defect.** On the example

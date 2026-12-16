@@ -700,7 +700,11 @@ module engine #(
   // Refused: FX = 1, FY = 0, m = Y - X. All of it from registers.
   wire        jn_any = NWX || NWY;
   wire        jn_lst = TKX ? et_fall_stale[TCX] : et_rise_stale[TCX];  // X's register's live stale bit
+`ifdef INTERVAL_TNOW_MUTANT  // negative control (formal/interval.sby path_tnow): X's level may have ended
+  wire        jn_base = !NWX && NWY && VX && (!FX || KX) && !OX && (EX == EY) && NX && !tnt_x && !FY;
+`else
   wire        jn_base = !NWX && NWY && VX && (!FX || KX) && !OX && (EX == EY) && NX && !tnt_x && !FY && TOX;
+`endif
   wire        jn_ok = jn_base && (jn_lst || (!jm_d[15] && jm_d != 16'd0));
   wire [15:0] jn_m = (jn_ok && jn_lst) ? 16'd8192 : jm_d;
   // what JUDGE cycle 1 latches: the NOW path, or M / the SEEN rule
@@ -997,6 +1001,9 @@ module engine #(
 
 `ifdef FORMAL
   wire [1:0] f_snap_stage, f_snap_n;
+  wire f_snap_to_q1;  // (formal/interval.sby `path`)
+  wire [179:0] f_snap_q1;
+  wire [3:0] f_snap_q1_open;
 `endif
   generate
     if (REFEREE != 0) begin : g_snap
@@ -1018,7 +1025,7 @@ module engine #(
           .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r),
           .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open), .sn_w(sn_w)
 `ifdef FORMAL
-          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
+          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(f_snap_to_q1), .f_q1(f_snap_q1), .f_hist(), .f_q1_open(f_snap_q1_open)
 `endif
       );
     end else begin : g_no_snap
@@ -1044,6 +1051,9 @@ module engine #(
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
+      assign f_snap_to_q1 = 1'b0;
+      assign f_snap_q1 = 180'd0;
+      assign f_snap_q1_open = 4'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, twin_r, twin_f, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
@@ -1673,12 +1683,14 @@ module engine #(
         assert (j_fx ? (!j_one && !j_fy) : (j_one && !j_fy && !j_m[15] && j_m != 16'd0));
         assert (!(v_pass && j_blo[10]) && !(v_viol && !j_blo[10]));
       end
+`ifndef INTERVAL_TNOW_MUTANT  // (so that path_tnow fails at the claim itself)
       if ($past(is_judge && (NWX || (NWY && (!TOX || FY))))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
       //    The converse, every condition of an answer (review 11, V2), from the tags:
       //    Y = NOW (valid: FY = 0) and X an edge from a valid snapshot, not missed
       //    (fresh, or OLD-OK), not ORD, of Y's epoch, SEEN, untainted, still OPEN.
       if ($past(is_judge && (NWX || NWY)) && !j_fx)
         assert ($past(!NWX && NWY && !FY && VX && (!FX || KX) && !OX && EX == EY && NX && !tnt_x && TOX));
+`endif
       //    T2 (one direction, what soundness needs): OPEN of a tag implies no edge of its
       //    channel was reported since TSGET loaded it (f_xo / f_yo: ghosts)
       if (TOX) assert (!f_xo);
@@ -1761,6 +1773,163 @@ module engine #(
       assert (!(v_pass && v_viol));
     end
   end
+
+`ifdef INTERVAL_PATH
+  // ===========================================================================
+  // The way from a snapshot entry to the verdict block (formal/interval.sby, tasks `path`,
+  // `path_cover`; the argument: docs/verdict.md, "Every interval kind"). Formal only.
+  //   fi_ent = the entry that capture number fi_c (any one, counted from the RUN) wrote, read in
+  //   the cycle after that capture: exactly the entry formal/interval_formal.sv judges.
+  // Claim: if X was read from capture fi_c, a JUDGE (no `tnow` tag) whose verdict block is not
+  // forced to CAN'T TELL by FX / FY / OX / OY / the epochs has Y from the SAME capture, and the
+  // block gets exactly formal/judge_rule.sv's m and one-sided bit, the rule itself not refusing,
+  // applied to the two edges of that entry which the two TSGETs named. fi_c is free: every capture.
+  // ===========================================================================
+  generate
+    if (REFEREE != 0) begin : g_ipath
+      (* anyconst *) reg [7:0] fi_c;
+      reg fi_new, fi_q1, fi_have;
+      reg [179:0] fi_reg;
+      reg [1:0] fi_chx, fi_chy, fi_kx, fi_ky;  // what the TSGETs named: channel, kind (f_e)
+      wire [179:0] fi_hd = {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f,
+                            sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f, sn_rseen, sn_fseen};
+      wire fi_hit = fi_new && f_cnt == fi_c;  // the cycle after capture fi_c
+      wire [179:0] fi_ent = fi_hit ? (fi_q1 ? f_snap_q1 : fi_hd) : fi_reg;
+      wire fi_ok = fi_hit || fi_have;
+      always @(posedge clk) begin
+        fi_new <= rst_n && !start && inv_v;
+        fi_q1 <= f_snap_to_q1;
+        fi_have <= rst_n && !start && fi_ok;
+        fi_reg <= fi_ent;
+        if (tg_x) {fi_chx, fi_kx} <= {f_ch, f_e};
+        if (tg_y) {fi_chy, fi_ky} <= {f_ch, f_e};
+      end
+      wire [63:0] fe_rts, fe_fts;
+      wire [3:0] fe_rst, fe_fst, fe_mis, fe_last, fe_or, fe_of, fe_lev, fe_tr, fe_tf, fe_ar, fe_af, fe_rn, fe_fn;
+      assign {fe_rts, fe_fts, fe_rst, fe_fst, fe_mis, fe_last, fe_or, fe_of, fe_lev, fe_tr, fe_tf, fe_ar, fe_af, fe_rn, fe_fn} = fi_ent;
+      reg [15:0] fi_r;  // the entry's trigger report cycle
+      integer fii;
+      always @(*) begin
+        fi_r = 16'd0;
+        for (fii = 0; fii < 4; fii = fii + 1)
+          fi_r = fi_r | (fe_rts[fii*16+:16] & {16{fe_tr[fii]}}) | (fe_fts[fii*16+:16] & {16{fe_tf[fii]}});
+      end
+`ifdef INTERVAL_PATH_MUTANT
+      localparam FI_MUT = 1'b1;  // negative control (task path_last): `last` of the entry read as the other kind
+`else
+      localparam FI_MUT = 1'b0;
+`endif
+      wire fi_ex = (fi_kx == E_LAST) ? (fe_last[fi_chx] ^ FI_MUT) : fi_kx[0], fi_ey = (fi_ky == E_LAST) ? fe_last[fi_chy] : fi_ky[0];
+      wire [15:0] fi_x = fi_ex ? fe_fts[fi_chx*16+:16] : fe_rts[fi_chx*16+:16];
+      wire [15:0] fi_y = fi_ey ? fe_fts[fi_chy*16+:16] : fe_rts[fi_chy*16+:16];
+      wire fi_xs = fi_ex ? fe_fst[fi_chx] : fe_rst[fi_chx], fi_ys = fi_ey ? fe_fst[fi_chy] : fe_rst[fi_chy];
+      wire fi_xo = fi_ex ? fe_of[fi_chx] : fe_or[fi_chx], fi_yo = fi_ey ? fe_of[fi_chy] : fe_or[fi_chy];
+      wire fi_xn = fi_ex ? fe_fn[fi_chx] : fe_rn[fi_chx], fi_yn = fi_ey ? fe_fn[fi_chy] : fe_rn[fi_chy];
+      wire [15:0] fi_m;
+      wire fi_one, fi_inv;
+      judge_rule fi_rule (
+          .flagj(jm_flag), .r(fi_r), .x(fi_x), .y(fi_y), .xs(fi_xs), .xm(fe_mis[fi_chx]), .xo(fi_xo), .xn(fi_xn),
+          .ys(fi_ys), .ym(fe_mis[fi_chy]), .yo(fi_yo), .yn(fi_yn), .m(fi_m), .one(fi_one), .inv(fi_inv)
+      );
+      // the same for the JUDGE now in its cycle 2 (the verdict block's inputs are registers)
+      reg fi_j;
+      reg [15:0] fi_jm;
+      reg fi_jone, fi_jinv, fi_jsame;
+      always @(posedge clk) begin
+        fi_j <= rst_n && is_judge && !NWX && !NWY && f_ix == fi_c;
+        {fi_jm, fi_jone, fi_jinv, fi_jsame} <= {fi_m, fi_one, fi_inv, f_iy == fi_c && fi_ok};
+      end
+      wire fi_tx = !NWX && f_ix == fi_c && (!FX || KX), fi_ty = !NWY && f_iy == fi_c && (!FY || KY);  // usable tags
+      // `tnow` (Y = NOW): an answer only while X is still its channel's latest reported edge. Claim: a
+      // JUDGE with a NOW tag (X read from capture fi_c) that is not refused has m one-sided and positive, X = edge_ts's own
+      // register in the issue cycle, of the kind latched last and SEEN, and either that register is
+      // stale and m = 8,192, or it is fresh and 1 <= m = Y - X <= (issue cycle - 1) - X.
+      // (formal/interval_formal.sv layer 8: then the level that X began lasts longer than m - 2 cycles.)
+      wire [15:0] fn_ts = TKX ? et_fall_ts[TCX*16+:16] : et_rise_ts[TCX*16+:16];
+      wire fn_st = TKX ? et_fall_stale[TCX] : et_rise_stale[TCX], fn_sn = TKX ? et_fall_seen[TCX] : et_rise_seen[TCX];
+      reg fn_j, fn_live, fn_jst;
+      reg [15:0] fn_jd, fn_jmax;
+      always @(posedge clk) begin
+        fn_j <= rst_n && is_judge && (NWX || NWY) && f_ix == fi_c;
+        fn_live <= !NWX && NWY && X == fn_ts && et_last_fall[TCX] == TKX && fn_sn;
+        fn_jst <= fn_st;
+        fn_jd <= Y - X;
+        fn_jmax <= now - 16'd1 - X;
+      end
+      // ages in cycles, saturating (a 16-bit difference alone could wrap): since each channel's last
+      // reported edge, since capture fi_c, since Y's `tnow`
+      reg [16:0] fn_xa[0:3], fn_ca, fn_ya;
+      wire [16:0] fn_caw = fi_hit ? 17'd1 : fn_ca;
+      genvar fng;
+      for (fng = 0; fng < 4; fng = fng + 1) begin : g_xa
+        wire fl = et_last_fall[fng];
+        wire [15:0] fng_ts = fl ? et_fall_ts[fng*16+:16] : et_rise_ts[fng*16+:16];
+        always @(posedge clk) begin
+          fn_xa[fng] <= !rst_n ? 17'h1ffff : ev_ch[fng] ? 17'd1 : (&fn_xa[fng]) ? fn_xa[fng] : fn_xa[fng] + 17'd1;
+          if (f_ok && !(fl ? et_fall_stale[fng] : et_rise_stale[fng])) assert (fn_xa[fng] == {1'b0, now - fng_ts} && fn_xa[fng] <= 17'd16384);
+          if (f_ok && valid && f_hidx == fi_c && sn_open[fng]) assert (fn_xa[fng] >= fn_caw);
+          if (f_ok && f_snap_n == 2'd2 && f_cnt == fi_c && f_snap_q1_open[fng]) assert (fn_xa[fng] >= fn_caw);
+          if (f_ok && TOX && TCX == fng && !NWX && f_ix == fi_c && (!FX || KX)) assert (fn_xa[fng] >= fn_caw);
+        end
+      end
+      always @(posedge clk) begin
+        fn_ca <= (&fn_caw) ? fn_caw : fn_caw + 17'd1;
+        fn_ya <= (tg_y && tnow_now) ? 17'd1 : (&fn_ya) ? fn_ya : fn_ya + 17'd1;
+      end
+      integer fnc;
+      always @(posedge clk) if (f_ok) begin
+        if (fn_j && !j_inv_tags) assert (j_one && fn_live && (fn_jst ? m == 16'd8192 : (m == fn_jd && !m[15] && m != 16'd0 && m <= fn_jmax)));
+        // (strengthening) an entry whose level is still OPEN holds edge_ts's live registers
+        for (fnc = 0; fnc < 4; fnc = fnc + 1) begin
+          if (valid && sn_open[fnc]) assert (sn_rts[fnc*16+:16] == et_rise_ts[fnc*16+:16] && sn_fts[fnc*16+:16] == et_fall_ts[fnc*16+:16] &&
+              sn_last[fnc] == et_last_fall[fnc] && !(sn_rseen[fnc] && !et_rise_seen[fnc]) && !(sn_fseen[fnc] && !et_fall_seen[fnc]));
+          if (f_snap_n == 2'd2 && f_snap_q1_open[fnc]) assert (f_snap_q1[116+fnc*16+:16] == et_rise_ts[fnc*16+:16] &&
+              f_snap_q1[52+fnc*16+:16] == et_fall_ts[fnc*16+:16] && f_snap_q1[36+fnc] == et_last_fall[fnc] &&
+              !(f_snap_q1[4+fnc] && !et_rise_seen[fnc]) && !(f_snap_q1[fnc] && !et_fall_seen[fnc]));
+        end
+        if (TOX && VX && !NWX) assert (X == fn_ts && et_last_fall[TCX] == TKX && (!NX || fn_sn));
+        if (NWY) assert (fn_ya != 17'd0 && ((&fn_ya) || {1'b0, now - Y} == fn_ya || fn_ya[16]));
+        if (NWY && !FY && f_iy == fi_c) assert (fn_ya <= fn_caw);
+      end
+      always @(posedge clk) if (f_ok) begin
+        cover (fn_j && !j_inv_tags && !fn_jst && v_viol);
+        cover (fn_j && !j_inv_tags && !fn_jst && v_pass);
+        cover (fn_j && !j_inv_tags && !fn_jst && !v_viol && !v_pass);
+      end
+      reg [9:0] fi_n;  // cycles since the last cycle this engine was not in a RUN check
+      always @(posedge clk) begin
+        fi_n <= (!rst_n || !checking) ? 10'd0 : fi_n + 10'd1;
+        if (f_ok) begin
+          // THE CLAIM, at the verdict block's own inputs
+          if (fi_j && !j_inv_tags) assert (fi_jsame && !fi_jinv && m == fi_jm && j_one == fi_jone);
+          assert (f_snap_n != 2'd3 && (valid || f_snap_n == 2'd0));  // (strengthening; as in src/snapshot.v)
+          // (strengthening) the queue still holds that entry wherever its number is
+          if (valid && f_hidx == fi_c) assert (fi_ok && fi_hd == fi_ent);
+          if (f_snap_n == 2'd2 && f_cnt == fi_c) assert (fi_ok && f_snap_q1 == fi_ent);
+`ifndef INTERVAL_PATH_MUTANT  // (so that path_last fails at the claim itself)
+          // (strengthening) a usable tag is that entry's edge
+          if (fi_tx) assert (VX && fi_ok && X == fi_x && FX == (fi_xs || fe_mis[fi_chx]) && OX == fi_xo && NX == fi_xn &&
+                             KX == (fi_xs && !fe_mis[fi_chx]) && GX == (!FX && (fi_r + 16'd1 - fi_x) < 16'd8192));
+          if (fi_ty) assert (VY && fi_ok && Y == fi_y && FY == (fi_ys || fe_mis[fi_chy]) && OY == fi_yo && NY == fi_yn &&
+                             KY == (fi_ys && !fe_mis[fi_chy]) && GY == (!FY && (fi_r + 16'd1 - fi_y) < 16'd8192));
+`endif
+          // the RUN check: the start is its cycle CHECK_LAST + 1 = 8 + P + 39 (formal/interval_formal.sv, CHK)
+          if (checking) assert (fi_n == chk_idx);
+          if (start) assert (checking && fi_n == CHECK_LAST);
+        end
+      end
+      always @(posedge clk) if (f_ok) begin
+        cover (fi_j && !j_invalid && v_pass && !j_flag && !fi_jone);
+        cover (fi_j && !j_invalid && v_viol && !j_flag && !fi_jone);
+        cover (fi_j && !j_inv_tags && v_pass && j_flag);
+        cover (fi_j && !j_invalid && !v_pass && !v_viol);
+        cover (fi_j && j_inv_tags && !fi_jinv);  // CAN'T TELL although the entry could answer (an epoch reuse, the taint)
+        // (an M answer, m = +-8,192, needs an edge 16,384 cycles old: too long for a cover from the start)
+        cover (fi_j && fi_jone && !j_inv_tags && m == 16'hFFC0);  // a pre-RUN order answer
+      end
+    end
+  endgenerate
+`endif
 
 `ifdef ENGINE_FORMAL_START_RUNNING
   // Fast start = exactly the post-RUN state: in the first cycle out of reset

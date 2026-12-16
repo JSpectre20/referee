@@ -14,8 +14,7 @@ at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on 
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under
-stated assumptions for two kinds of interval (rise-to-rise through the snapshot, a high pulse) and
-tested for the others (`docs/verdict.md`), for traffic within a bus envelope the user must assume
+stated assumptions for every interval between two edges of a snapshot (`docs/verdict.md`), for traffic within a bus envelope the user must assume
 (ISA v1 will declare it in `.bus`).
 
 This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
@@ -41,9 +40,9 @@ bus the Player drives.
   at one instant. The trigger edge sets that instant, and edges too close to it to order are
   flagged (ORD).
 - **A three-valued verdict block**: `judge` compares a measured interval with a bound written
-  in ns and answers PASS, VIOLATION or INDETERMINATE. For two kinds of interval (a rising edge
-  to a rising edge through the snapshot, a high pulse) the rule is proved sound by formal proofs
-  (`formal/verdict.sby`); other intervals are tested, not proved. A PASS means the true interval between the pads' switching
+  in ns and answers PASS, VIOLATION or INDETERMINATE. For any two edges of one snapshot (rise, fall
+  or last, the same pin or two pins) the answer is proved sound by formal proofs
+  (`formal/interval.sby`), under the assumptions in `docs/verdict.md`. A PASS means the true interval between the pads' switching
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
   only within the bus envelope (edges complete within the assumed rise / fall time, levels reach
   VIL / VIH); see `docs/writeup.md` section 3.
