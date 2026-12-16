@@ -8,7 +8,7 @@ start:  pull                 ; non-blocking
         je   idle
 cts:    tmon 250us           ; CTS timeout
         waitp 8, 0           ; CTS low ...
-        jt   cts             ; ... timed out: retry; the byte stays in SR
+        jt   cts             ; ... timed out: retry; the byte stays in SRO
 .exact                           ; cycle-counted (the frame: start bit, 8 data bits (one BIT each, scheduled from the mark)): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark                 ; the frame's schedule starts here
         set  0, 0            ; start bit

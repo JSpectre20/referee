@@ -701,19 +701,17 @@ async def pop_out(h, timeout_us=2000, e=0):
     raise AssertionError("no byte in OUT")
 
 
-async def serial_byte(h, byte, cmd=None, e=0):
-    """One byte through i2c_controller.s ('X') or an SPI controller: spread in, gather out."""
-    if cmd is not None:
-        await push_in(h, cmd, e)
-    for b in host.spread(byte):
-        await push_in(h, b, e)
-    return host.gather(await pop_out(h, e=e), await pop_out(h, e=e))
+async def serial_byte(h, byte, cmd=host.SPI_DATA, e=0):
+    """One byte through i2c_controller.s ('X') or an SPI controller (SPI_DATA): its marker and
+    the byte in, the 8 samples out (ISA v1 A: SRO and SRI, one plain byte each way)."""
+    await push_in(h, cmd, e)
+    await push_in(h, byte, e)
+    return await pop_out(h, e=e)
 
 
 async def i2c_bit(h, cmd, e=0):
     """'A' (SDA released, sampled) or 'K' (SDA low): one clock; returns the SDA sample."""
     await push_in(h, cmd, e)
-    await pop_out(h, e=e)
     return (await pop_out(h, e=e)) & 1
 
 
@@ -904,17 +902,17 @@ async def player_referee_instructions(dut):
         waits                ; S never comes: ends by the timeout
         jnt  bad
         js   bad
-        push                 ; 0x11: WAITS timed out, S = 0
+        push o               ; 0x11: WAITS timed out, S = 0
         jmp  far
 bad:    ldsr 0xEE
-        push
+        push o               ; (o: from SRO, where ldsr put it; ISA v1 A)
         halt
 far:    nop
 """ + "        nop\n" * 47 + """        ldsr 0x22           ; word 63
-        push                 ; word 64: reached by falling through
+        push o               ; word 64: reached by falling through
         judge 1
         ldsr 0x33
-        push
+        push o
         halt
 """
     img = assemble(src, 1)
@@ -939,6 +937,71 @@ far:    nop
         assert (await h.transact(p))[0] == host.NAK
 
 
+@cocotb.test(skip=SLOW_GL)
+async def player_full_duplex_with_crc(dut):
+    """RTL v1 slice 11 (ISA v1 A and C2) through the pins and the host port: for each byte the host
+    pushes, the Player sends it on uio[0], MSB first, while it samples another byte from uio_in[1]
+    (SRO and SRI at once), then sends the CRC-8 (x^8 + x^2 + x + 1) of the byte it sent (`sho 0,
+    crc`). OUT gets the byte received (SRI) and then 0x5A (SRO: `push o`) if Z = 1, i.e. the CRC
+    register is empty once its 8 bits are out. The CRC expected is a polynomial division done here."""
+    h = await start(dut)
+    src = """
+        set  0, 1
+        crcp 0x07, hi        ; CRC-8, left-aligned
+wait:   pull hi
+        je   wait
+        bsc  sho, zeros      ; L follows the bits SHO sends
+        mark
+        set  0, 0            ; the sync the test waits for
+        waitd 120            ; 2 us per bit
+        ldrc 7
+data:   sho  0, msb
+        waitd 60
+        shi  1, msb          ; the other way, in mid-bit
+        waitd 60
+        loop data
+        push                 ; the byte received
+        ldrc 7
+crc:    sho  0, crc
+        waitd 120
+        loop crc
+        ldsr 0x5A
+        jnz  bad
+        push o
+        set  0, 1
+        jmp  wait
+bad:    halt
+"""
+    for p in host.load_packets(host.refasm.global_image({0: (2, 1)}), assemble(src, 1), e=1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    rng = random.Random(11)
+    bit_ns = 120 * P_NS
+
+    async def far_end(rx):
+        """The other end of the two wires: from the sync on, drive rx and sample the 16 bits sent."""
+        await FallingEdge(dut.eng_pin0)
+        await Timer(round(bit_ns), unit="ns")
+        bits = []
+        for k in range(16):
+            dut.uio_rx1.value = rx >> (7 - k) & 1 if k < 8 else 1
+            await Timer(round(0.75 * bit_ns), unit="ns")
+            bits.append(int(dut.eng_pin0.value))
+            await Timer(round(0.25 * bit_ns), unit="ns")
+        return int("".join(map(str, bits)), 2)
+
+    for tx in (0xA5, 0x01) if GL else (0xA5, 0x00, 0xFF, 0x01, 0x80, rng.randrange(256)):
+        rx, rem = rng.randrange(256), tx << 8
+        for k in range(15, 7, -1):  # the remainder of tx * x^8 divided by x^8 + x^2 + x + 1
+            rem ^= (0x107 << (k - 8)) if rem >> k & 1 else 0
+        wire = cocotb.start_soon(far_end(rx))
+        await push_in(h, tx, 1)
+        sent = await wire
+        assert sent == (tx << 8 | rem), f"sent {sent:#06x}, want {tx:#04x} and its CRC-8 {rem:#04x}"
+        got = [await pop_out(h, e=1), await pop_out(h, e=1)]
+        assert got == [rx, 0x5A], f"OUT {got}, want the byte received {rx:#04x} and 0x5a (Z = 1)"
+
+
 @cocotb.test()
 async def pc_fault_halts_and_the_host_reads_it(dut):
     """ISA-V1-DIFF 7, post-tag diff 3 (owner, 2 Dec): a taken jump to a word at or above the
@@ -952,7 +1015,7 @@ async def pc_fault_halts_and_the_host_reads_it(dut):
         words = host.refasm.program_words(e)
         if words >= 512:
             continue
-        img = assemble("        ldsr 0x5A\n        push\nloop:   jmp  loop\n", e)
+        img = assemble("        ldsr 0x5A\n        push o\nloop:   jmp  loop\n", e)
         img[2] = host.refasm.encode_word("jmp", {"a": words})  # the first word past the program
         for p in host.load_packets(host.refasm.global_image(), img, e=e):
             await h.must(p)
@@ -986,8 +1049,8 @@ async def bank_command_and_pages(dut):
     for e in (0, 1):
         words = host.refasm.program_words(e)
         far = min(300, words - 20)
-        src = ("        jmp  far\n" + "back:   ldsr 0x99\n        push\n        halt\n" + "        nop\n" * (far - 4)
-               + "far:    ldsr 0x3C\n        push\n        jnt  back\n")
+        src = ("        jmp  far\n" + "back:   ldsr 0x99\n        push o\n        halt\n" + "        nop\n" * (far - 4)
+               + "far:    ldsr 0x3C\n        push o\n        jnt  back\n")
         a = host.refasm.Assembler(host.CLOCK_HZ, e)
         img = a.image(a.assemble(src))
         assert (len([x for x in a.inserted if x["kind"] == "jump"]) == 1) == (words > 256), a.inserted

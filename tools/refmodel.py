@@ -65,9 +65,11 @@ SLICES = {
     "STATS": 10,  # count-only stats for all 16 bounds + the poisoned counter (off: bounds 0-3)
     "G": 10,     # non-PASS pulse (off: global word 7 is ignored)
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
-    "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
+    "C2": 11,    # the Player's CRC / parity unit (off: CRCP / BSC NOP, Z / U read 0)
+    "C3": 99,    # bit stuffing: DROPPED (2 Dec), no slice builds it. Off: SHO / SHI with sm = stuff act as
+                 # data (as on the Referee, and as the reserved sm = 3), BSC's `st` is ignored, U reads 0
 }
-BUILT = 10  # the last RTL v1 slice built
+BUILT = 11  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -138,6 +140,11 @@ class V1Engine(model_v1.Model):
         if (m in ("resync", "desync") and not sw["QP"]) or (m == "tsts" and not sw["E2"]) \
                 or (m == "trigq" and not sw["K"]):
             return _NOP
+        if not sw["C3"]:
+            if m in ("sho", "shi") and f["sm"] == E["sm"]["stuff"]:
+                return _field(w, "sm", 0)
+            if m == "bsc":
+                return _field(w, "st", 0)
         if m == "tsget" and f["e"] == E["e"]["any"] and not sw["T"]:
             return _field(w, "e", 1)  # v0.3: e & 1, the fall
         return w
@@ -306,6 +313,8 @@ class V1Engine(model_v1.Model):
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:
             o["SR"] = self.SR
+        if self.sw["C2"] and not self.referee:  # the CRC / parity unit (slice 11); Z: the flag a BR reads
+            o.update(L=self.L, POLY=self.POLY, tap=self.tap, inv=self.inv, Z=int(self.L == 0))
         return o
 
 

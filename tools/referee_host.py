@@ -230,27 +230,13 @@ def split_verdicts(slots):
 # ----------------------------------------------------------------------------
 # Bit-serial firmware (i2c_controller.s, spi_cpha0.s, spi_cpha1.s)
 # ----------------------------------------------------------------------------
-# SR is the engine's only shift register and each bit needs a shift out (sho) and a
-# shift in (shi). The host spreads each data byte over 16 bits with a 0 after every
-# data bit, so two shifts per bit bring the next data bit to SR[15]; the 8 samples
-# collect at the bottom as 1 s7 1 s6 ... 1 s0 and come back as two OUT bytes.
+# ISA v1 A (RTL v1 slice 11): the firmware sends from SRO and samples into SRI, so a byte
+# goes in and comes out as itself. Each byte to send follows a marker: 'X' for the I2C
+# controller, SPI_DATA for the SPI ones (whose frame ends with SPI_END); the 8 samples come
+# back as one OUT byte.
 
 I2C_START, I2C_STOP, I2C_XFER, I2C_ACK, I2C_NACK = 0x53, 0x50, 0x58, 0x4B, 0x41  # 'S' 'P' 'X' 'K' 'A'
-SPI_END = 0xFF  # end of frame: CS high (a spread byte never has bit 6 set)
-
-
-def spread(byte):
-    """Data byte -> the two IN bytes (high, low): t7 0 t6 0 t5 0 t4 0, t3 0 t2 0 t1 0 t0 0."""
-    w = 0
-    for k in range(8):
-        w |= (byte >> k & 1) << (2 * k + 1)
-    return w >> 8, w & 0xFF
-
-
-def gather(hi, lo):
-    """The two OUT bytes after 8 bits -> the byte sampled (bits 14, 12, ..., 0 of SR)."""
-    w = hi << 8 | lo
-    return sum((w >> (2 * k) & 1) << k for k in range(8))
+SPI_DATA, SPI_END = 0x00, 0xFF  # a data byte follows / end of frame: CS high
 
 
 def pin_config(spec, e=REFEREE):
@@ -421,18 +407,16 @@ class Referee:
                 raise HostError("no byte in OUT: is the firmware running?")
             time.sleep(0.001)
 
-    def serial_byte(self, byte, cmd=None):
-        """One byte through the firmware: spread in, gather the 8 samples out."""
-        if cmd is not None:
-            self.push_in(cmd)
-        for b in spread(byte):
-            self.push_in(b)
-        return gather(self.pop_out(), self.pop_out())
+    def serial_byte(self, byte, cmd=SPI_DATA):
+        """One byte through the firmware: its marker (SPI_DATA or I2C_XFER) and the byte in,
+        the 8 samples out."""
+        self.push_in(cmd)
+        self.push_in(byte)
+        return self.pop_out()
 
     def i2c_bit(self, cmd):
         """I2C_NACK (SDA released, sampled) or I2C_ACK (SDA low): one clock; the SDA sample."""
         self.push_in(cmd)
-        self.pop_out()
         return self.pop_out() & 1
 
     def i2c_write(self, addr, ptr, data):
