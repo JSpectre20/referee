@@ -49,8 +49,8 @@ of edges, phases and metastable outcomes, including across counter wrap:
 - `mutant`: falling edges stamped one cycle late. The proof must fail, and it does.
 
 This is the first step of the verdict-soundness proof: on top of these timestamp bounds,
-`formal/verdict.sby` proves PASS and VIOLATION sound for two kinds of interval (rise-to-rise through
-the snapshot, a high pulse), with a precondition of 4 cycles plus the capture window per level
+`formal/interval.sby` proves PASS and VIOLATION sound for every pair of edges a snapshot holds, at
+16-bit timestamps, with a precondition of 4 cycles plus the capture window per level
 (`docs/verdict.md`).
 
 **Simulation** (`test/edge_ts`, cocotb). 800 edges on two pins at random picosecond times

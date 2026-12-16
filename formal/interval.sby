@@ -1,0 +1,156 @@
+# Every interval kind at the chip's sizes (TS_W 16, RUN check 559 cycles). The argument, the table of
+# kinds and the assumptions: docs/verdict.md, "Every interval kind, at 16 bits".
+#
+#   e4_1 .. e4_8      pins -> snapshot entry (interval_formal.sv, four channels, K = 4 ticks per cycle):
+#   e8_1 .. e8_8      the same at K = 8. One task per LAYER (the list is in interval_formal.sv): each
+#                     asserts its own layer and assumes the layers below, which their tasks assert.
+#                     Layer 7 is the edge lemma (edge_lemma.sv), layer 8 the `tnow` lemma.
+#                     Unbounded (k-induction). All of e4_* (e8_*) must pass for the lemma to hold
+#   all4              cross-check: all layers asserted at once, nothing assumed, two pins, K = 4
+#   pair4 / pair8     two entries -> verdict (pair_comb.sv): the lemma for X and for Y (the same text)
+#                     gives a right PASS / VIOLATION for every band, rule and kind. Combinational
+#   pair_cover        each answer of the rule is reachable there (exact, M, pre-RUN order, refused)
+#   path              entry -> verdict block (src/engine.v, INTERVAL_PATH): any program; unbounded
+#   path_cover        PASS, VIOLATION, flag JUDGE, CAN'T TELL, pre-RUN order, `tnow` reached in the engine
+#   v_bmc             the verdicts checked directly against the true edges, 2 pins, 76 ticks from reset,
+#                     nothing assumed but the model; a 12-cycle RUN check and PRE 6, so that it is reached
+#   v_cover           the same model: every kind pair x (same pin, two pins) x (rising, falling trigger
+#                     edge) reaches PASS, VIOLATION, the 2-cycle band and a flagged CAN'T TELL
+# Negative controls, EXPECTED TO FAIL:
+#   pair_u1           u = 1                         v_u1      u = 1
+#   pair_young        YOUNG = fresh                 v_ord     ORD ignored
+#   pair_seen         no SEEN rule                  v_last    `last` reads the other kind
+#   pair_jexact       a pre-RUN end taken as exact  v_glitch  a level may last one tick
+#   path_tnow         a `tnow` answer after the level ended (RTL mutant)
+#   path_last         the rule reads another edge   v_early   the snapshot taken one cycle early (RTL mutant)
+#                     than TSGET                    v_fall    falls stamped one cycle late (RTL mutant)
+[tasks]
+e4_1 edge eprove k4 l1
+e4_2 edge eprove k4 l2
+e4_3 edge eprove k4 l3
+e4_4 edge eprove k4 l4
+e4_5 edge eprove k4 l5
+e4_6 edge eprove k4 l6
+e4_7 edge eprove k4 l7
+e4_8 edge eprove k4 l8
+all4 edge eprove k4
+e8_1 edge eprove k8 l1
+e8_2 edge eprove k8 l2
+e8_3 edge eprove k8 l3
+e8_4 edge eprove k8 l4
+e8_5 edge eprove k8 l5
+e8_6 edge eprove k8 l6
+e8_7 edge eprove k8 l7
+e8_8 edge eprove k8 l8
+pair4 pair pprove
+pair8 pair pprove
+pair_cover pair
+pair_u1 pair pctl
+pair_young pair pctl
+pair_seen pair pctl
+pair_jexact pair pctl
+v_cover edge vd
+v_bmc edge vd vok
+v_u1 edge vd vctl
+v_ord edge vd vctl
+v_last edge vd vctl
+v_glitch edge vd vctl
+v_early edge vd vctl
+v_fall edge vd vctl
+path eng
+path_cover eng fast
+path_last eng fast
+path_tnow eng fast
+
+[options]
+edge: multiclock on
+eprove: mode prove
+k4: depth 8
+k8: depth 12
+pprove: mode prove
+pprove: depth 1
+pair_cover: mode cover
+pair_cover: depth 1
+pctl: mode bmc
+pctl: depth 1
+pctl: expect fail
+v_cover: mode cover
+v_cover: depth 140
+v_bmc: mode bmc
+v_bmc: depth 76
+vctl: mode bmc
+vctl: depth 140
+vctl: expect fail
+path: mode prove
+path: depth 6
+path_last: mode bmc
+path_last: depth 24
+path_last: expect fail
+path_tnow: mode bmc
+path_tnow: depth 24
+path_tnow: expect fail
+path_cover: mode cover
+path_cover: depth 24
+
+[engines]
+edge: smtbmc bitwuzla
+pair: smtbmc bitwuzla
+eng: smtbmc bitwuzla
+
+[script]
+edge: read_verilog -formal -DFORMAL edge_ts.v
+edge: read_verilog -formal -DFORMAL snapshot.v
+v_early: read_verilog -overwrite -formal -DFORMAL -DSNAPSHOT_MUTANT_EARLY snapshot.v
+v_fall: read_verilog -overwrite -formal -DFORMAL -DEDGE_TS_MUTANT_FALL_LATE edge_ts.v
+edge: read_verilog -formal verdict.v
+edge: read_verilog -formal -sv judge_rule.sv edge_lemma.sv
+eprove: read_verilog -formal -sv interval_formal.sv
+v_cover: read_verilog -formal -sv -DNO_INVARIANTS -DVERDICTS -DCOVERS interval_formal.sv
+vok: read_verilog -formal -sv -DNO_INVARIANTS -DVERDICTS interval_formal.sv
+vctl: read_verilog -formal -sv -DNO_INVARIANTS -DVERDICTS interval_formal.sv
+vd: chparam -set CHK 12 -set PRE 6 interval_formal
+v_u1: chparam -set U_CYC 1 interval_formal
+v_ord: chparam -set NC 4 interval_formal
+v_last: chparam -set NC 5 interval_formal
+v_glitch: chparam -set HOLD 1 interval_formal
+k8: chparam -set K_W 3 interval_formal
+eprove: chparam -set NP 4 interval_formal
+all4: chparam -set NP 2 interval_formal
+l1: chparam -set LAYER 1 interval_formal
+l2: chparam -set LAYER 2 interval_formal
+l3: chparam -set LAYER 3 interval_formal
+l4: chparam -set LAYER 4 interval_formal
+l5: chparam -set LAYER 5 interval_formal
+l6: chparam -set LAYER 6 interval_formal
+l7: chparam -set LAYER 7 interval_formal
+l8: chparam -set LAYER 8 interval_formal
+edge: prep -top interval_formal
+pair: read_verilog -formal verdict.v
+pair: read_verilog -formal -sv judge_rule.sv edge_lemma.sv pair_comb.sv
+pair8: chparam -set K_W 3 pair_comb
+pair_u1: chparam -set U_CYC 1 pair_comb
+pair_young: chparam -set NC 1 pair_comb
+pair_seen: chparam -set NC 2 pair_comb
+pair_jexact: chparam -set NC 3 pair_comb
+pair: prep -top pair_comb
+eng: read_verilog -formal -sv judge_rule.sv
+path: read_verilog -formal -DFORMAL -DINTERVAL_PATH edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+fast: read_verilog -formal -DFORMAL -DINTERVAL_PATH -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+path_last: read_verilog -overwrite -formal -DFORMAL -DINTERVAL_PATH -DINTERVAL_PATH_MUTANT -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+path_tnow: read_verilog -overwrite -formal -DFORMAL -DINTERVAL_PATH -DINTERVAL_TNOW_MUTANT -DENGINE_FORMAL_START_RUNNING edge_ts.v snapshot.v verdict.v pmem.v engine.v engine_sys.v
+eng: read_verilog -formal -sv engine_formal.sv
+eng: prep -top engine_formal
+
+[files]
+../src/edge_ts.v
+../src/snapshot.v
+../src/verdict.v
+../src/pmem.v
+../src/engine.v
+../src/engine_sys.v
+engine_formal.sv
+judge_rule.sv
+edge_lemma.sv
+pair_comb.sv
+interval_formal.sv
+interval_covers.vh

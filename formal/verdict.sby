@@ -1,5 +1,6 @@
 # Verdict soundness: src/verdict.v on top of src/edge_ts.v, against the true
 # interval at sub-cycle (tick) resolution. Harness: verdict_formal.sv.
+# (The first proof: 6-bit timestamps, two kinds of interval. Every kind, at 16 bits: interval.sby.)
 #
 #   bmc4              bounded cross-check, 96 ticks (24 cycles), K = 4, u = 2
 #   prove4 / prove8   unbounded proof (k-induction), K = 4 / 8 ticks per cycle, u = 2
