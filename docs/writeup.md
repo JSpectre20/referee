@@ -633,6 +633,7 @@ is where the AI's part is stated.
 | 10 December | the ISA v1 referees on the chip's RTL: the I2C Fast-mode, SPI and UART programs run in the engine lockstep on the spike's traffic, and its independent oracle checks every verdict the RTL gives (2,372 verdicts: the 1,662 that claim something each match the true interval, the other 710 are flagged or poisoned CAN'T TELLs); the I2C Fast-mode referee also through the chip's pins (its counters equal 810 oracle-checked verdicts of the model on the same waveform); four mutants caught. Gate-level power-up starts split into four parts of about 110 minutes |
 | 11 December | program memory moved into an IHP 512 x 16 SRAM per engine (step 1, same programs and timing): 60 MHz with +2.09 ns, the core from 80.2% to 54.0%, gate level from all five starts (runs 48787363558, 48803073709); a Hardcaml twin of the verdict block and the timestamp unit, proved equivalent; the held-out round sealed (drand round 35434612 draws 8 of 24 protocols on 5 January) |
 | 12 December | 512-word programs in 128-word pages (SRAM step 2; image format 6, host bank command `H`): the assembler inserts a jump for a branch to another page, lists its cycle cost and refuses it inside `.exact`; 60 MHz with +2.25 ns, 53.8% of the core, gate level from all five starts, each now in six parts (run 48974092481) |
+| 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).
@@ -723,7 +724,7 @@ Everything in this section is planned, not a result.
 term), 6 (idle-safe judging), 7 (the per-channel short-level flag), 8 (close-edge windows), 9
 (`tnow`), 10 (count-only statistics for every bound and a pin that pulses on every non-PASS
 verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Slice 11 (15 December), separate
-shift registers and the Player's CRC / parity unit, is built and tested, not yet hardened. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
+shift registers and the Player's CRC / parity unit, hardened green on 16-17 December (run 49918900436: +2.34 ns, 56.8%, hold +0.099 ns). A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
 **Hardening.** Three variants that differ only in parameters: A (Referee 112 / Player 96, the plan),
