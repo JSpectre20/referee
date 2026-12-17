@@ -8,7 +8,7 @@ This file is used to generate your project datasheet.
 (each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
 pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
 gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
-Player's CRC / parity unit; 15 December) is built and tested, not yet hardened.
+Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
 at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
 
