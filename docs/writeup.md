@@ -430,13 +430,16 @@ The **two-program rule** keeps the primitives general: an instruction that fewer
 programs use is dropped. In the model today the I2C, SPI and UART timing referees share them (the
 UART referee was 23 words on 17 November; the SPI referee is 50).
 
-**Planned (not built): a rule-table front end.** Each stateless rule becomes one row of a table:
-trigger edge, optional level qualifier, reference edge, minimum or maximum, the bound in
-nanoseconds, and the specification level at each end. The assembler generates the stateless referee
-and its guard bands from the table. The I2C and SPI referees are to be re-expressed as tables, and
-the generated programs must pass the same tests; rules that need state stay hand-written and are
-labelled as such. The time-boxed firmware proof is to target the generated template (sound for any
-channels and bound), not one hand-written program; a bounded proof is the honest fallback.
+**A rule-table front end: the contract compiler** (built 16 December; [`contracts.md`](contracts.md)).
+Each rule is one row of a table: the edge an interval starts at, the edge that ends it, a minimum or a
+maximum, levels that must hold, and conditions on the order of edges. `tools/contract.py` generates the
+stateless referee and its guard bands, and a certificate: which true intervals are sure to be answered
+on the declared bus, and which rules cannot be judged, with the reason. The SPI and UART tables pass the
+hand-written referees' own tests: on UART with the same counts of PASS and VIOLATION, on SPI with fewer violations found
+(1,554 against 2,164 of 9,288 events), because the generated program has guard bands and the hand-written
+one assumes perfect edges, and because it is slower (about 1.5 MHz of SCK against 2.1). What it cannot
+express: a clock period (the chip keeps one timestamp per line and direction) and rules that need state.
+All of this is tested, not proved; a proof for the generated template is not done.
 
 **Planned (after the 30 December RTL freeze): 4-5 new referees written from datasheets as tables**,
 on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
@@ -741,8 +744,8 @@ precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the
 **A sealed held-out round** (from 5 January). The pool of 24 protocols is public and was fixed on
 11 December; a public randomness beacon draws 8 of them on 5 January
 ([`heldout/README.md`](../heldout/README.md)). Every drawn protocol gets a speaking program and a referee, written against the
-frozen chip, and every miss is reported. Also in that window: the rule-table front end (section 7)
-and the time-boxed firmware proof.
+frozen chip, and every miss is reported. The contract compiler (section 7) is
+the tool for it. Also in that window: the time-boxed firmware proof.
 
 **A head-to-head sweep** (software, planned). One interval is swept across a limit in sub-cycle
 steps, at random sampling phases, and judged two ways: by the Referee model, and by a naive

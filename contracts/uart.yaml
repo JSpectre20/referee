@@ -1,0 +1,11 @@
+# UART bit timing at 115200 baud, +-2%: the rules of spike/firmware/uart_referee.s, less the stuck-line
+# watchdog. A run is the time between two consecutive edges.
+name: UART 115200 baud, 2% tolerance
+source: 8N1 or any frame format; the tolerance is this example's
+const: {BIT: 1s/115200}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  RX: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  run_min: {from: RX any, to: RX any, min: BIT*98/100, doc: every run is at least one bit}
+  bit_max: {from: RX fall, to: RX rise, max: BIT*102/100, when: [RX fall -> RX rise at most BIT*3/2], doc: a one-bit low run}
