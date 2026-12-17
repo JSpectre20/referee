@@ -73,13 +73,13 @@ contract's parser with the compiler. The traffic is made of real-valued edges wi
 thresholds, delays and clock error; the reference model sees the sampled pads. The check is strict: it
 reads out of the model which two edges each verdict was about.
 
-- **No wrong verdict** on random traffic made to provoke wrong pairs, for the three contracts in
-  [`contracts/`](../contracts) (SPI, UART, I2C Fast-mode) and for random contracts: two to four lines,
+- **No wrong verdict** on random traffic made to provoke wrong pairs, for the contracts in
+  [`contracts/`](../contracts) (SPI, UART, I2C Fast-mode and Standard-mode) and for random contracts: two to four lines,
   up to four rules with any mix of `at`, `while` and `when` (57 of them in the test file; 566 more on
   17 December: 55,810 PASS and VIOLATION verdicts, none wrong, and all 40,864 promised answers given).
 - **Every certain answer arrived**, for every rule and both answers.
 - **The speed promise:** no event lost at the stated rate, some lost at twice that.
-- **On the RTL,** in lockstep with the model, for the three contracts.
+- **On the RTL,** in lockstep with the model, for the same contracts.
 - **Negative controls:** without flag W, the conditions or the guard bands, or with pads that switch
   outside the declared range, verdicts do go wrong and the oracle sees it.
 
@@ -96,6 +96,6 @@ This is testing, not proof. What is proved is the verdict on a pair of edges
 - At most 16 bounds: one for each rule and one for each different condition (an `at` rule has one).
 - A condition's own time limit must be below 136 us: of an older edge the chip knows only that it is older.
 
-An independent review (17 December) found two ways in which a contract unlike the three shipped ones got
+An independent review (17 December) found two ways in which a contract unlike the shipped ones got
 wrong verdicts: a `from` that was the event itself, and a level taken as checked on a path that had not
 checked it. Both are fixed, with tests that fail without the fix; the random contracts come from that review.

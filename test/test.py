@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import referee_host as host  # noqa: E402
+import shmoo  # noqa: E402
 from bus_models import I2CTarget, SPITarget  # noqa: E402
 
 CLOCK_HZ = host.CLOCK_HZ
@@ -1158,6 +1159,85 @@ loop:   tmon 1023, x16
     if host.refasm.stats_minmax():  # (variant C has no min / max counters)
         assert abs(to_s(s1["min"]) * P_NS - min(true)) < U * P_NS and abs(to_s(s1["max"]) * P_NS - max(true)) < U * P_NS, s1
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at 400 kHz"
+
+
+@cocotb.test(skip=GL)  # (two more image loads, no hardware the other tests don't reach)
+async def timing_sweep_finds_a_devices_limit(dut):
+    """tools/shmoo.py on the chip: the Player sweeps a pulse width, a device on the wires accepts pulses
+    longer than a limit only it knows, the Referee measures what reached the pin. The bracket the tool
+    reports must hold the device's true limit, and its word on a claim must be right: for a claim well
+    above the limit, one well below, and one so close that nothing can be said."""
+    h = await start(dut)
+    dut.uio_rx1.value = 0
+    rng = random.Random(4)
+    limit = {"ns": 0.0}
+
+    async def device():
+        while True:
+            await FallingEdge(dut.eng_pin0)
+            t = get_sim_time("ns")
+            await RisingEdge(dut.eng_pin0)
+            ok = get_sim_time("ns") - t >= limit["ns"]
+            await Timer(50, unit="ns")
+            dut.uio_rx1.value = int(ok)
+            await Timer(1500, unit="ns")
+            dut.uio_rx1.value = 0
+
+    async def sweep(widths, claim):
+        s, answer = shmoo.session(widths, claim), None
+        try:
+            while True:
+                answer = (await h.transact(s.send(answer)))[:2]
+                answer = (answer[0] == host.ACK, answer[1])
+        except StopIteration as done:
+            return done.value
+
+    async def pad():  # the pin's own level comes back to the chip's input, as on a real bidirectional pad
+        while True:
+            await Edge(dut.eng_pin0)
+            dut.uio_in_pins.value = int(dut.eng_pin0.value)
+
+    if not host.refasm.stats_minmax():  # variant C: the tool must refuse, not read zeros
+        try:
+            next(shmoo.session([20], 320.0))
+        except host.HostError as e:
+            dut._log.info("refused: %s", e)
+            return
+        raise AssertionError("a sweep without min / max counters")
+    tasks = [cocotb.start_soon(device()), cocotb.start_soon(pad())]
+    # What an interrupted run leaves behind: answers nobody read, and a byte the Player never took
+    for p in host.load_packets(host.refasm.global_image(), assemble("        ldsr 0x77\n        push o\n        push o\n        halt\n", 1), e=1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    await ClockCycles(dut.clk, 20)
+    await h.must(host.pkt_push(0xEE, 1))
+    limit["ns"] = rng.uniform(235, 285)
+    mid = round(limit["ns"] / P_NS)
+    rows = await sweep(list(range(mid - 3, mid + 4)), 250.0)
+    low, high = shmoo.bracket(rows)
+    assert low * P_NS < limit["ns"] <= high * P_NS, (low, high, limit)
+    assert high - low <= 2 * shmoo.U + 1, "one step, and the uncertainty on both sides"
+    assert all(r["min"] == r["max"] == r["w"] for r in rows), "the Player's pulses are exact, and read exactly"
+    for r in rows:  # the Referee's own verdicts on these pulses, against the 250 ns bound it was given
+        assert not (r["viol"] and r["w"] * P_NS >= 250) and not (r["pass"] and r["w"] * P_NS < 250), r
+    for claim, want in ((320.0, "holds"), (200.0, "is broken"), (limit["ns"] + 3, "CAN'T TELL")):
+        text = shmoo.report(rows, claim)
+        assert want in text.splitlines()[-1], text
+    dut._log.info("device limit %.1f ns\n%s", limit["ns"], shmoo.report(rows, 320.0))
+    for t in tasks:
+        t.cancel()
+    # Nothing connected: an answer line stuck high is an error, one stuck low supports no claim
+    tasks = [cocotb.start_soon(pad())]
+    dut.uio_rx1.value = 1
+    try:
+        await sweep([mid, mid + 1], 250.0)
+        raise AssertionError("a stuck answer line was taken for a device")
+    except host.HostError as e:
+        assert "before a pulse" in str(e), e
+    dut.uio_rx1.value = 0
+    rows = await sweep([mid, mid + 1], 250.0)
+    assert "CAN'T TELL" in shmoo.report(rows, 250.0).splitlines()[-1] and "check the wiring" in shmoo.report(rows, 250.0)
+    tasks[0].cancel()
 
 
 @cocotb.test(skip=SLOW_GL)
