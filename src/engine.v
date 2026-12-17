@@ -67,6 +67,11 @@
  *     first instruction issues 8 + P + 40 cycles after the RUN strobe. The
  *     pass / fail decision is made one cycle ahead and registered (start_r), so
  *     the RUN start that clears ~700 registers comes from a flip-flop.
+ *   - SHO / PULL / LDSR use the output shift register SRO, SHI the input one SRI;
+ *     CMP / PUSH read SRI, or SRO with `o` (ISA v1 A, both engines). The CRC /
+ *     parity unit (ISA v1 C2: CRCP, BSC, `sho p, crc`, flag Z) is the Player's
+ *     only; on the Referee CRCP and BSC do nothing, `sho p, crc` sends plain
+ *     data and Z reads 0.
  *   - JUDGE (Referee) takes two pipeline cycles but issues in one, back to
  *     back: cycle 1 (the issue cycle) latches m = Y - X, the tags and both
  *     bound words; cycle 2 computes the verdict and does the push,
@@ -413,7 +418,19 @@ module engine #(
   // 16-word bank of the flip-flop program, to split its fanout into the fetch
   // muxes; the SRAM takes the next pc on its address pins instead.)
   reg [PC_W-1:0] pc;
-  reg [15:0] X, Y, SR, DL, TO;
+  reg [15:0] X, Y, DL, TO;
+  // ISA v1 A (slice 11): two shift registers. SRO, the output one: SHO shifts it
+  // out, PULL and LDSR load it. SRI, the input one: SHI shifts it in. CMP and
+  // PUSH read SRI, or SRO with their `o` flag (a host byte, a constant).
+  reg [15:0] SRO, SRI;
+  // ISA v1 C2 (slice 11), the Player's CRC / parity unit (next state: "CRC /
+  // parity unit" below): L the CRC register, POLY the polynomial without its top
+  // term, left-aligned, bs_tap the stream L follows (0 off, 1 the bits SHO
+  // sends, 2 the bits SHI samples), bs_inv, and flag Z = (L == 0), a flip-flop
+  // of its own. All constant 0 in the Referee, which has no such unit.
+  reg [15:0] L, POLY;
+  reg [1:0] bs_tap;
+  reg bs_inv, Z;
   reg [7:0] RC;
   reg T, C, E;
   reg A;  // ISA v1 flag A: the last flag JUDGE (J) or TSTS (E2) could not tell
@@ -528,6 +545,11 @@ module engine #(
   wire [ 3:0] f_b = instr[F_B_HI:F_B_LO];
   wire        f_lv = instr[F_LV_HI];
   wire [ 1:0] f_w = instr[F_W_HI:F_W_LO];
+  wire        f_o = instr[F_O_HI];
+  wire [ 1:0] f_sm = instr[F_SM_HI:F_SM_LO];
+  wire [ 1:0] f_tap = instr[F_TAP_HI:F_TAP_LO];
+  wire [ 1:0] f_init = instr[F_INIT_HI:F_INIT_LO];
+  wire        f_inv = instr[F_INV_HI];
 
   wire        issue = running && !(wd_stall && $signed(now - DL) < 0);
   wire        in_bit = in_sync[f_q];
@@ -556,15 +578,23 @@ module engine #(
   wire [PC_W-1:0] tgt_b = tgt_b_bad ? pc : tgt_b9[PC_W-1:0];
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
-  wire        sho_bit = f_msb ? SR[15] : SR[0];
-  wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z and U read
-  // 0 (Z until slice 11; U is the dropped bit stuffing's), so !Z, !U are always
-  // taken. W (slice 8) is the head snapshot's flag W: a flip-flop in
-  // src/snapshot.v, so the branch mux only gains an input from a register (the
-  // fetch -> branch -> next pc loop is the chip's tightest path)
+  // SHO: the data bit is SRO's end bit; `sho p, crc` (Player only) sends L's top
+  // bit instead and leaves SRO alone. sm = 2 (the dropped bit stuffing, C3) and
+  // 3 are reserved and act as data; so does sm = 1 on the Referee.
+  wire        sro_bit = f_msb ? SRO[15] : SRO[0];
+  wire        sho_crc = (REFEREE == 0) && (f_sm == SM_CRC);
+  wire        sho_bit = sho_crc ? (L[15] ^ bs_inv) : sro_bit;
+  // the byte CMP and PUSH read: SRI's, or SRO's with `o` (ISA v1 A)
+  wire [15:0] sr_src = f_o ? SRO : SRI;
+  wire [ 7:0] sr_byte = f_hi ? sr_src[15:8] : sr_src[7:0];
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W. Z (slice 11) is
+  // the Player's "the CRC register is 0" (0 in the Referee); U, the dropped bit
+  // stuffing's flag, reads 0, so !U is always taken. W (slice 8) is the head
+  // snapshot's flag W. Z and W are flip-flops, so the branch mux only gains
+  // inputs from registers (the fetch -> branch -> next pc loop is the chip's
+  // tightest path)
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
-                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
+                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd4) ? Z : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
   // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
   wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
                            ((op == OP_LOOP) && (RC != 8'd0));
@@ -930,6 +960,41 @@ module engine #(
   wire A_d = j_flag_wr ? (!v_pass && !v_viol) : tsts_now ? tsts_a : A;
   always @(posedge clk) A <= rst_n && !start && A_d;
 
+  // ---------------------------------------------------------------------------
+  // CRC / parity unit (ISA v1 C2, slice 11; Player only)
+  // ---------------------------------------------------------------------------
+  // CRCP loads a byte of POLY. BSC sets the tap and inv, and can set L to zeros
+  // or ones (ones: only the CRC's own bits, bit 15 down to POLY's lowest set
+  // bit, so a CRC narrower than 16 bits starts right; POLY = 0, never loaded:
+  // all 16, as the model). Each DATA bit b of the tapped stream (SHO data bits,
+  // or SHI samples) does fb = L[15] ^ b ^ inv, L <- (L << 1) ^ (fb ? POLY : 0);
+  // `sho p, crc` sends L[15] ^ inv and shifts L left (0 in), whatever the tap.
+  // BSC's `st` (bit stuffing, C3: dropped) is ignored.
+  // Timing: everything that can be worked out from registers is (L << 1, the
+  // "ones" mask, and whether L << 1 is 0 or POLY, which is what decides the next
+  // Z); the fetched instruction and the sampled pin only select. So Z needs no
+  // 16-bit zero test after the fetch, and a BR reads it from a flip-flop.
+  wire        is_sho = issue && (op == OP_SHO), is_shi = issue && (op == OP_SHI);
+  wire        is_crcp = issue && (op == OP_CRCP), is_bsc = issue && (op == OP_BSC);
+  wire        l_send = is_sho && sho_crc;
+  wire        l_feed = (is_sho && !sho_crc && bs_tap == TAP_SHO) || (is_shi && bs_tap == TAP_SHI);
+  wire        l_fb = L[15] ^ bs_inv ^ ((bs_tap == TAP_SHO) ? sro_bit : in_bit);
+  wire [15:0] l_shl = {L[14:0], 1'b0};
+  wire [15:0] l_ones = (POLY == 16'd0) ? 16'hFFFF : (POLY | (16'd0 - POLY));  // bit 15 .. POLY's lowest set bit
+  wire        z_shl = (l_shl == 16'd0), z_fb = (l_shl == POLY);
+  // (BSC: init 1 and the reserved 3 clear L, 2 = ones, never 0)
+  wire [15:0] L_d = (l_feed || l_send) ? (l_shl ^ ((l_feed && l_fb) ? POLY : 16'd0)) :
+                    (is_bsc && f_init != INIT_KEEP) ? ((f_init == INIT_ONES) ? l_ones : 16'd0) : L;
+  wire        Z_d = (l_feed || l_send) ? ((l_feed && l_fb) ? z_fb : z_shl) :
+                    (is_bsc && f_init != INIT_KEEP) ? (f_init != INIT_ONES) : Z;
+  wire [15:0] POLY_d = !is_crcp ? POLY : f_hi ? {f_imm, POLY[7:0]} : {POLY[15:8], f_imm};
+  wire [ 2:0] bs_d = is_bsc ? {f_tap, f_inv} : {bs_tap, bs_inv};
+  // reset and RUN as the last step (as the pc): everything 0, so Z is 1
+  always @(posedge clk) begin
+    {L, POLY, bs_tap, bs_inv} <= {35{rst_n && !start && (REFEREE == 0)}} & {L_d, POLY_d, bs_d};
+    Z <= (REFEREE == 0) && (Z_d || !rst_n || start);
+  end
+
   // The M tags of X and Y (ISA v1 M): TSGET loads them; a capture that takes
   // the tag's epoch (review 9 F7) clears OLD-OK and YOUNG with F (a TSGET of
   // that register in the same cycle wins, as for F). One next-state
@@ -1084,7 +1149,7 @@ module engine #(
       // (crc_got_g / crc_got_e: their own block below)
       crc_fail <= 1'b0;
       start_r <= 1'b0;
-      {X, Y, SR, DL, TO} <= 80'd0;
+      {X, Y, SRO, SRI, DL, TO} <= 96'd0;
       RC <= 8'd0;
       {T, C, E, wd_stall} <= 4'd0;
       {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2: no timestamp loaded yet (F = 1)
@@ -1150,12 +1215,12 @@ module engine #(
           end
           OP_SET: if (pin_ok) out_val[f_p] <= f_v; else pin_fault <= 1'b1;
           OP_SHO: begin
-            SR <= f_msb ? {SR[14:0], 1'b1} : {1'b1, SR[15:1]};
+            if (!sho_crc) SRO <= f_msb ? {SRO[14:0], 1'b1} : {1'b1, SRO[15:1]};  // (refill with 1; crc: L shifts, above)
             if (pin_ok) out_val[f_p] <= sho_bit; else pin_fault <= 1'b1;
           end
           OP_SHI: begin
-            C  <= in_bit;
-            SR <= f_msb ? {SR[14:0], in_bit} : {in_bit, SR[15:1]};
+            C <= in_bit;
+            SRI <= f_msb ? {SRI[14:0], in_bit} : {in_bit, SRI[15:1]};
           end
           OP_TSTP: C <= in_bit;
           OP_MARK: DL <= now;
@@ -1179,11 +1244,11 @@ module engine #(
           end
           OP_LOOP: if (RC != 8'd0 && !tgt_j_bad) RC <= RC - 8'd1;  // (a bad target: PC_FAULT below)
           OP_LDRC: RC <= f_imm;
-          OP_LDSR: if (f_hi) SR[15:8] <= f_imm; else SR[7:0] <= f_imm;
-          OP_CMP: C <= (sr_byte == f_imm);
+          OP_LDSR: if (f_hi) SRO[15:8] <= f_imm; else SRO[7:0] <= f_imm;
+          OP_CMP: C <= (sr_byte == f_imm);  // (SRI, or SRO with `o`)
           OP_PULL:
           if (pull_ok) begin
-            if (f_hi) SR[15:8] <= fin[fin_rp]; else SR[7:0] <= fin[fin_rp];
+            if (f_hi) SRO[15:8] <= fin[fin_rp]; else SRO[7:0] <= fin[fin_rp];
             E <= 1'b0;
           end else begin
             E <= 1'b1;
@@ -1202,7 +1267,7 @@ module engine #(
             X <= tnow_now ? now : ts_val; FX <= !tnow_now && ts_f; OX <= !tnow_now && ts_o; EX <= epoch;
           end
           OP_TSTS: C <= tsts_c;  // (A: A_d above)
-          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), JUDGE (below), reserved opcodes
+          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), CRCP / BSC (the CRC unit), JUDGE (below), reserved opcodes
         endcase
       end
       // ---- PC_FAULT: a taken jump to a missing word halts as HALT does ---------
@@ -1314,7 +1379,7 @@ module engine #(
       if (start) begin
         st <= ST_RUN;
         // (crc_got_e takes crc_e_next in this cycle too: start is the last check cycle)
-        {X, Y, SR} <= 48'd0;  // (pc: pc_d = 0)
+        {X, Y, SRO, SRI} <= 64'd0;  // (pc: pc_d = 0; the CRC unit: its own block)
         RC <= 8'd0;
         DL <= now + 16'd1;
         TO <= now + 16'd1;
@@ -1354,12 +1419,13 @@ module engine #(
   wire f_ok = rst_n && f_cyc != 3'd0;  // this cycle and the last were out of reset
 
   // The state a successful RUN leaves, in the cycle of the first issue
-  // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SR, RC, flags,
+  // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SRO, SRI, RC, flags,
   // trigger, sticky bits 0; tags F = 1 (review 9 F2); DL = TO = NOW; no
   // snapshot, epoch 0, no capture pending, an empty queue, poisoned; both CRCs matched; every claimed pin owned in a driving
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
-  wire f_post_run = running && pc == {PC_W{1'b0}} && f_pm_raddr == 9'd0 && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
+  wire f_post_run = running && pc == {PC_W{1'b0}} && f_pm_raddr == 9'd0 && X == 16'd0 && Y == 16'd0 && {SRO, SRI} == 32'd0 && RC == 8'd0 &&
+      {L, POLY, bs_tap, bs_inv} == 35'd0 && Z == (REFEREE == 0) &&
       DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
       EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && {tq_m, tq_k, tq_ch, tq_lv} == 9'd0 &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
@@ -1382,6 +1448,7 @@ module engine #(
   wire        f_jump = (op == OP_JMP) || (op == OP_BR && (br_flag ^ f_c[0])) || (op == OP_LOOP && RC != 8'd0);
   wire [ 9:0] f_next = f_jump ? f_tgt : f_seq10;
   wire f_set = issue && (op == OP_SET || op == OP_SHO);
+  wire [ 7:0] f_src_byte = instr[9] ? (instr[8] ? SRO[15:8] : SRO[7:0]) : (instr[8] ? SRI[15:8] : SRI[7:0]);
   assign f_drive = (f_set && pin_ok) ? (15'd1 << f_p) : 15'd0;
   assign f_halting = f_halting_now;
 
@@ -1391,6 +1458,7 @@ module engine #(
   (* anyconst *) reg [2:0] f_cidx;  // any configuration word (0..5)
   wire [9:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
   (* anyconst *) reg [3:0] f_pin;  // any output pin
+  integer f_i;
   (* anyconst *) reg [3:0] f_slot;  // any stats slot (16 since slice 10)
 
   // the push a JUDGE asked for, from its issue-cycle fields (2 cycles ago) and
@@ -1478,6 +1546,64 @@ module engine #(
       if ($past(issue) && $past(op) == OP_WAITS && $past(S)) assert (!T && pc == $past(pc_inc));
       if ($past(issue) && $past(op) == OP_WAITP && $past(in_bit) != $past(f_v) && $past(timed_out)) assert (T);
       if ($past(issue) && $past(op) == OP_WAITS && !$past(S) && $past(timed_out)) assert (T);
+
+      // -- A (slice 11). SRO changes only by a data SHO, PULL, LDSR, SRI only by
+      //       SHI (or a RUN starting); CMP and PUSH take the byte of the register
+      //       their `o` flag names (instr[9]: 0 SRI, 1 SRO; instr[8]: the high byte)
+      if (SRO != $past(SRO))
+        assert ($past(start) || ($past(issue) && ($past(op) == OP_SHO || $past(op) == OP_PULL || $past(op) == OP_LDSR)));
+      if (SRI != $past(SRI)) assert ($past(start) || ($past(issue) && $past(op) == OP_SHI));
+      if ($past(issue && op == OP_CMP && !start && !j_flag_wr)) assert (C == ($past(f_src_byte) == $past(instr[7:0])));
+      if ($past(push_ok)) assert (fout[$past(fout_wp)] == $past(f_src_byte));
+      // -- C2 (slice 11). Z is exactly "L == 0" (the flip-flop a BR reads), and L
+      //       follows the spec's one-bit step; the Referee has no unit (all 0)
+      if (REFEREE == 0) begin
+        assert (Z == (L == 16'd0));
+        if ($past(issue && op == OP_SHO && instr[6:5] != 2'd1 && bs_tap == 2'd1 && !start))
+          assert (L == ($past({L[14:0], 1'b0}) ^ ($past(L[15] ^ bs_inv ^ (instr[4] ? SRO[15] : SRO[0])) ? $past(POLY) : 16'd0)));
+        if ($past(issue && op == OP_SHI && bs_tap == 2'd2 && !start))
+          assert (L == ($past({L[14:0], 1'b0}) ^ ($past(L[15] ^ bs_inv ^ in_bit) ? $past(POLY) : 16'd0)));
+        if ($past(issue && op == OP_SHO && instr[6:5] == 2'd1 && !start)) assert (L == $past({L[14:0], 1'b0}) && SRO == $past(SRO));
+        if (L != $past(L)) assert ($past(start) || ($past(issue) && ($past(op) == OP_SHO || $past(op) == OP_SHI || $past(op) == OP_BSC)));
+        if (POLY != $past(POLY)) assert ($past(start) || ($past(issue) && $past(op) == OP_CRCP));
+      end else assert ({L, POLY, bs_tap, bs_inv, Z} == 36'd0);
+      //       The rest of A and C2, from the spec's text and the raw instruction bits:
+      //       the next value of each register, the bit on the pin, what must stand
+      //       still, and what a BR reads
+      if ($past(issue && !start && !f_halting_now)) begin
+        if ($past(op) == OP_BSC && REFEREE == 0) begin
+          assert (bs_tap == $past(instr[1:0]) && bs_inv == $past(instr[6]) && POLY == $past(POLY));
+          if ($past(instr[3:2]) == 2'd0) assert (L == $past(L));             // keep
+          if ($past(instr[3:2]) == 2'd1) assert (L == 16'd0 && Z);           // zeros
+          if ($past(instr[3:2]) == 2'd2 && $past(POLY) != 16'd0)             // ones: from POLY's lowest set bit up
+            for (f_i = 0; f_i < 16; f_i = f_i + 1) assert (L[f_i] == |(($past(POLY) << (15 - f_i)) & 16'hFFFF));
+        end
+        if ($past(op) == OP_CRCP && REFEREE == 0)
+          assert (L == $past(L) && POLY == ($past(instr[8]) ? {$past(instr[7:0]), $past(POLY[7:0])}
+                                                             : {$past(POLY[15:8]), $past(instr[7:0])}));
+        if ($past(op) == OP_SHO) begin
+          assert (SRI == $past(SRI));
+          if (REFEREE == 0 && $past(instr[6:5]) == 2'd1) begin               // sho p, crc
+            if ($past(pin_ok)) assert (out_val[$past(instr[3:0])] == ($past(L[15]) ^ $past(bs_inv)));
+          end else begin                                                     // a data bit, refilled with 1
+            if ($past(pin_ok)) assert (out_val[$past(instr[3:0])] == ($past(instr[4]) ? $past(SRO[15]) : $past(SRO[0])));
+            assert (SRO == ($past(instr[4]) ? {$past(SRO[14:0]), 1'b1} : {1'b1, $past(SRO[15:1])}));
+            if ($past(bs_tap) != 2'd1) assert (L == $past(L));
+          end
+        end
+        if ($past(op) == OP_SHI) begin
+          assert (SRO == $past(SRO));
+          assert (SRI == ($past(instr[4]) ? {$past(SRI[14:0]), $past(in_bit)} : {$past(in_bit), $past(SRI[15:1])}));
+          if ($past(bs_tap) != 2'd2) assert (L == $past(L));
+        end
+        if ($past(op) == OP_LDSR)
+          assert (SRO == ($past(instr[8]) ? {$past(instr[7:0]), $past(SRO[7:0])} : {$past(SRO[15:8]), $past(instr[7:0])}));
+        if ($past(op) == OP_PULL && $past(fin_n) == 0) assert (SRO == $past(SRO) && E);
+      end
+      if (issue && op == OP_BR) begin                                        // codes 8, 9: Z, !Z; 10, 11: U, !U
+        if (instr[10:8] == 3'd4) assert (br_flag == (REFEREE == 0 && L == 16'd0));
+        if (instr[10:8] == 3'd5) assert (!br_flag);
+      end
 
       // -- 5. an output value changes only one cycle after a SET / SHO to an
       //       owned pin, or when a halt releases an open-drain pin
@@ -1960,6 +2086,7 @@ module engine #(
       // both engines run past word 63 by falling through; the Player wraps after its
       // last word (the 112-word Referee's wrap needs about 50 steps, past the cover
       // depth of 40: the engine lockstep covers it)
+      if (REFEREE == 0) cover ($past(issue && op == OP_BSC && instr[3:2] == 2'd2 && POLY == 16'h2800) && L == 16'hF800);  // the ones init of a narrow polynomial
       cover (issue && pc == 7'd64);
       // post-tag diff 4: a taken BR in page 1 or above goes to its own page; a JMP / LOOP across pages
       if (PROG_WORDS > 128) cover ($past(issue && op == OP_BR && (br_flag ^ f_c[0]) && pc >= 128) && pc >= 128);

@@ -8,7 +8,7 @@ the board-level simulation passes its checks, and the ILA checker confirms all 2
 the simulated capture; the script's final step still fails, because the image CRC written into its
 run record was not updated for image format 5 (a stale constant in the script, not a chip
 result). The resource numbers below were estimated for the one-engine chip and will be larger.
-The first board run is planned before or during the held-out round (25 December - 5 January).*
+The first board run is planned before or during the held-out round (from 5 January).*
 
 The Referee chip (`src/`, unchanged, the RTL that hardens for Tiny Tapeout) runs at
 **60 MHz** in the programmable logic of a Zynq-7020 and judges a **real I2C bus** driven by the

@@ -1,8 +1,8 @@
 # RTL v1: slices from ISA v0.3 to ISA v1.0
 
 Written 2 December 2026. The spec is the tag `isa-v1.0` (`spike/ISA-V1-DIFF.md`, `spike/isa_v1.yaml`,
-`spike/model_v1.py`). Dates (moved 5 December): feature complete 21 December, release candidate 23 December, RTL
-freeze 24 December (`docs/fallback.md`). The first v1 hardening ran on 3-4 December (slices 1-2,
+`spike/model_v1.py`). Dates (moved 5 and 11 December): feature complete 21 December, release candidate 23 December, RTL
+freeze 30 December (`docs/fallback.md`). The first v1 hardening ran on 3-4 December (slices 1-2,
 run 47214949132, green), the second on 5 December (slices 1-3, run 47568288745), the third on 6 December
 (slices 1-6, run 47642668828, green: +1.59 ns, gate-level tests from all five starts). Then the slowest path ran from the program counter through fetch and decode into slice 6's 16-bit age subtract; that subtract now runs for all eight timestamps in parallel before the instruction picks one (same result, same cycle), which raised the slack to +2.61 ns
 (run 47694769350, 68.0% of the core, antenna clean; 6-7 December).
@@ -37,7 +37,7 @@ it). Model switches that do not exist yet are added in the wrapper, never in `sp
 | 8 | **Close-edge windows (built 8 December):** TWIN from image words P + 33..36, per-entry age / channel mask / W, before and after side, flag W | W (image configuration) | snapshot.v, engine.v | W1 / W2 (P-W1, P-W2 two-cycle properties) and their negative controls; test_review5_wtiming_* in lockstep | 1.5 |
 | 9 | **`tnow` (built 8 December):** TSGET e = 3, NOW tags, the NOW rule (X still its channel's latest via OPEN, live stale bit, Y's NOW tag valid: review 10 N1) | T | engine.v | T1, T2 (T3 tested in the model and the lockstep); test_f1_*, test_n1_*; SPI / UART referees in lockstep | 1 |
 | 10 | **MUST (since 5 December), built 9 December:** count-only stats for bounds 4..15 and the poisoned counter; non-PASS pulse pin | stats (section 5), G | engine.v, engine_sys.v | test_stats_count_every_bound_*, G pin tests (pulse, viol_only, length, refused config) | 1 |
-| 11 | **SHOULD, cut first:** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
+| 11 | **SHOULD, cut first (built 15 December):** separate SRO / SRI with `o` (A); CRC / parity unit on the Player (C2) | A, C2 | engine.v | lockstep with the SPI controller / target, UART 8E1 TX / RX | 0.5 + 1 |
 
 Total about 16 days. Slices 1-5 (about 7.5 days) were planned for a first hardening run on about 10
 December: they carry the decode, the queue (the largest area item, about 14,000 um2) and the verdict
@@ -468,6 +468,64 @@ I, L, the symmetric option (owner).
   passes the lockstep and fails engine `prove`; min / max kept for every bound (bounds 4-15 sharing bounds
   0-3's registers) passed both until the directed test gave bounds 4-15 the mirrored pair (m = -gap) and a
   property said a min / max changes only by a JUDGE of its own bound; both now fail it.
+
+## Slice 11 as built
+
+Built 15 December, the last feature before the freeze (now 30 December). Hardened green in run 49918900436
+(16-17 December): +2.34 ns at the slow corner, hold +0.099 ns at the fast corner (+0.065 before, the margins
+in `src/config.json` raised), 56.8% of the core (53.8% before), DRC / LVS / antenna clean, precheck, and
+gate-level tests from all five starts.
+
+- **A, both engines** (`src/engine.v`): SRO (SHO, PULL, LDSR) and SRI (SHI), 16 bits each, 0 at RUN. CMP and
+  PUSH read SRI, or SRO with `o`: one 2:1 mux in front of the byte select.
+- **C2, the Player only:** L, POLY, the tap, inv and flag Z. Nothing of it is in the Referee (constant 0): there
+  CRCP and BSC do nothing, `sho p, crc` sends data and Z reads 0. `bsc .., ones` sets bit 15 down to POLY's lowest
+  set bit (POLY | -POLY); with POLY = 0, which the spec does not define ("load POLY first"), all 16, as the model.
+- **Timing:** Z is a flip-flop (the branch mux gains one register input, as W did). Its next value needs no 16-bit
+  zero test after the fetch: "L << 1 is 0" and "L << 1 equals POLY" come from registers and the fetched
+  instruction only selects. A small static estimate on the synthesized netlist (typical corner, no wires; a
+  comparison, not a sign-off), from the fetch to the SRAM address: the Player 2.14 -> 2.15 ns, the Referee
+  2.16 -> 2.37 ns. No CRC or shift-register cell is on the Referee's path (its Z is constant 0): the 0.21 ns
+  comes from a different mapping of the same logic and more load on the shared instruction bits. CMP's C is
+  at 1.4 ns, L / Z at 1.7 ns. The hardening run decides.
+- **C3 (bit stuffing) is not built** (dropped 2 December). Its encodings stay reserved: `sm` = 2 and 3 act as
+  data (the tap included), BSC's `st` is ignored, U reads 0. The wrapper's new switch `C3` says so; no slice turns
+  it on.
+- Model: `BUILT = 11`. The lockstep compares SRO, SRI, L, POLY, the tap, inv and Z in every cycle.
+- **Firmware that relied on one shared register,** found and ported: `i2c_controller.s` (the command dispatch is
+  `cmp .., o`), `spi_cpha0.s` and `spi_cpha1.s` (the end marker is `cmp 0xFF, o`). All three had the host spread a
+  byte over two FIFO bytes; now a byte goes in after a marker and comes back as itself, so `referee_host.spread` /
+  `gather` are gone. `uart_tx.s`, `uart_rx.s` and the referee programs were not affected. Five test
+  programs that pushed or compared an LDSR constant got the `o`.
+- Lockstep (23 tests): `lockstep_shift_and_crc_random_programs`; `lockstep_crc_against_long_division`
+  (CRC-15/CAN, three CRC-16s, CRC-5/USB, CRC-8, both parities, sent and received, against a polynomial division
+  that is itself checked on the published check values; a frame with one flipped bit gives Z = 0);
+  `lockstep_uart_8e1_tx_and_rx` (the spike's programs as written, wrong parity and low stop bits included);
+  `lockstep_spi_full_duplex_engine_to_engine` (the spike's SPI controller on the Referee against its target on the
+  Player, four modes); `lockstep_source_flag_and_no_crc_unit_on_the_referee`. Chip test
+  `player_full_duplex_with_crc` (gate-level part e). 23 chip tests.
+- Formal: engine `prove` gained which instructions write SRO / SRI and their next values, the byte CMP and PUSH
+  read, L's one-bit step, CRCP, BSC's tap / init / inv, the bit `sho p, crc` puts on the pin, when L stands still,
+  Z == (L == 0) and what a BR on Z or U reads. `formal/interval.sby` is unchanged and behaves as before (`path` and
+  `pair4` pass, the negative control `path_last` fails as it must): the judging path was not touched.
+- The assembler (`tools/refasm.py`) refuses what the chip does not have (added after the independent review):
+  bit stuffing on both engines, the CRC unit on the Referee.
+- X-start reset check: 82 control registers (the new ones included), 0 X.
+- Mutants (19, in a copy of the tree, each restored and compared after): `o` ignored or inverted, SHI taking
+  SRO's bits, SRO refilled with 0, `sho .., crc` shifting SRO or feeding the tap, L shifted the other way,
+  `inv` ignored into L or on the pin, the ones init wrong (two ways), Z read as 0 or wrong when POLY comes in,
+  the reserved sm and tap values acting, the Referee sending L, RUN not clearing L: all fail the lockstep. Two
+  of the 19 make the same mistake in the RTL and in the model (`ones` = 0xFFFF, `inv` not applied into L), and
+  only the polynomial division catches those. Four were also run through engine `prove`, which no longer
+  proves: each stops at one of the new assertions.
+- **Area** (Yosys, IHP typical, before place and route, without the SRAMs): +12,770 um2 for the whole chip in
+  the flow used for the slices above (446,240 -> 459,010), +6,856 without its delay buffering (378,003 ->
+  384,859: Player +5,157, Referee +1,533); +68 flip-flops (SRO / SRI 16 in each engine, the CRC unit 36).
+  Scaled as before (x1.39), about 0.8-1.5% of the core. The spec estimated 4,600 um2 for A, C1, C2 and C3
+  together.
+- **Hold margin:** `PL_RESIZER_HOLD_SLACK_MARGIN` 0.1 -> 0.2, `GRT_RESIZER_HOLD_SLACK_MARGIN` 0.05 -> 0.15 in
+  `src/config.json` (SRAM step 2 met hold with +0.065 ns at the fast corner). Its effect shows in the next
+  hardening run.
 
 ## Review 11 fixes and the REL timing path (9 December)
 

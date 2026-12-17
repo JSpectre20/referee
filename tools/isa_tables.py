@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Encoding tables for the Referee engine ISA (see isa.yaml)."""
 
-VERSION = '1.0-rtl-v1-sram2'
+VERSION = '1.0-rtl-v1-slice11'
 OPCODE_SHIFT = 11
 
 # field name -> (msb, lsb)
