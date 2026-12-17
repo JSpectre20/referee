@@ -471,7 +471,10 @@ I, L, the symmetric option (owner).
 
 ## Slice 11 as built
 
-Built 15 December, the last feature before the freeze (now 30 December). Not yet hardened.
+Built 15 December, the last feature before the freeze (now 30 December). Hardened green in run 49918900436
+(16-17 December): +2.34 ns at the slow corner, hold +0.099 ns at the fast corner (+0.065 before, the margins
+in `src/config.json` raised), 56.8% of the core (53.8% before), DRC / LVS / antenna clean, precheck, and
+gate-level tests from all five starts.
 
 - **A, both engines** (`src/engine.v`): SRO (SHO, PULL, LDSR) and SRI (SHI), 16 bits each, 0 at RUN. CMP and
   PUSH read SRI, or SRO with `o`: one 2:1 mux in front of the byte select.
