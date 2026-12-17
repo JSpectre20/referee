@@ -13,13 +13,14 @@
 # stats for all 16 bounds and the poisoned counter; G: the non-PASS pulse pin, global word 7), SRAM step 1
 # (each program in an IHP 512x16 SRAM macro, same timing) and SRAM step 2 (post-tag diff 4: 512-word
 # programs: 9-bit JMP / LOOP targets, BR inside its own 128-word page, image format 6 with a 10-bit
-# image address, the host's bank command 'H').
-# Not built (slice 11, a "should"): A and C2. Until then, on the v0.3 machine's behaviour:
-#   - opcodes CRCP, BSC (and reserved 0x1A, 0x1B) execute as NOP;
-#   - branch conditions Z, U (codes 8..11) read their flag as 0 (so !Z, !U are taken);
-#   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR).
-# The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off
-# (BUILT = 10: only slice 11's switches are off).
+# image address, the host's bank command 'H'), slice 11 (A: separate shift registers SRO / SRI and the
+# `o` flag of CMP / PUSH, both engines; C2: the Player's CRC / parity unit: CRCP, BSC, `sho p, crc`, flag Z).
+# Not built: C3, bit stuffing (dropped, 2 Dec). Its encodings stay reserved, on both engines:
+#   - SHO / SHI with sm = 2 (stuff), and the reserved sm = 3, act as plain data (the tap included);
+#   - BSC ignores `st`; branch conditions U, !U (codes 10, 11) read U as 0 (so !U is taken).
+# On the Referee, which has no CRC unit, CRCP and BSC execute as NOP (as the reserved 0x1A, 0x1B do on
+# both engines), `sho p, crc` sends plain data and Z reads 0 (ISA-V1-DIFF 2.C2).
+# The lockstep model is tools/refmodel.py: spike/model_v1.py with only C3 switched off (BUILT = 11).
 #
 # Single source of truth. In step 2 a generator (tools/isagen.py) produces from
 # this file: the opcode include for the RTL (src/isa_defs.vh), the assembler,
@@ -35,7 +36,7 @@
 #   - Timing contract and assumption ledger: docs/isa-timing.md.
 
 isa: referee-engine
-version: "1.0-rtl-v1-sram2"   # encodings: ISA v1.0 + post-tag diff 4 (SRAM step 2); machine: v0.3 + docs/isa-timing.md section 0b + RTL v1 slices 1-10 + SRAM steps 1-2
+version: "1.0-rtl-v1-slice11"   # encodings: ISA v1.0 + post-tag diff 4 (SRAM step 2); machine: v0.3 + docs/isa-timing.md section 0b + RTL v1 slices 1-11 + SRAM steps 1-2
 word_bits: 16
 opcode_bits: [15, 11]
 
@@ -68,15 +69,20 @@ machine:                 # per engine
   registers:
     X:   {bits: 16, doc: "general; first timestamp for JUDGE (+ 2-bit epoch tag EX, flag FX)"}
     Y:   {bits: 16, doc: "general; second timestamp for JUDGE (+ EY, FY)"}
-    SR:  {bits: 16, doc: "shift register (SHO/SHI/PULL/PUSH/LDSR/CMP)"}
+    SRO: {bits: 16, doc: "v1 (A, slice 11): output shift register (SHO, PULL, LDSR; CMP / PUSH with o)"}
+    SRI: {bits: 16, doc: "v1 (A, slice 11): input shift register (SHI; CMP, PUSH)"}
     RC:  {bits: 8,  doc: "repeat counter for LOOP; one level, no nesting in v0"}
     DL:  {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
     TO:  {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
-  flags:                 # all testable with BR (4-bit condition c; Z, U read 0 until slice 11; W since slice 8)
+    L:    {bits: 16, doc: "v1 (C2, slice 11; Player only): CRC / parity register; 0 at RUN"}
+    POLY: {bits: 16, doc: "v1 (C2; Player only): polynomial without its top term, left-aligned; 0 at RUN"}
+    BSC:  {bits: 3,  doc: "v1 (C2; Player only): tap (2; 3 is off) and inv (1); 0 at RUN"}
+  flags:                 # all testable with BR (4-bit condition c; U, the dropped bit stuffing's, reads 0)
     T:  "1 if the last WAITP/WAITS ended by its timeout, 0 if by its event"
     C:  "last bit sampled by SHI or TSTP, or the result of CMP"
-    E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
+    E:  "1 if the last PULL found the IN FIFO empty (SRO unchanged)"
     S:  "a snapshot is pending (taken, not yet released by REL); always 0 on the Player"
+    Z:  "v1 (C2, slice 11): L == 0, kept in its own flip-flop (Player: 1 at RUN; Referee: always 0)"
     A:  "v1 (J, E2; RTL v1 slices 4, 5): the last flag JUDGE answered CAN'T TELL (written at the end of the cycle after issue), or the last TSTS was ambiguous; 0 at RUN"
   timestamp_tags:        # copied by TSGET
     FX: "X's timestamp is unusable: stale | missed | no valid snapshot yet"
@@ -137,7 +143,7 @@ edge_ts_snapshot:        # one edge_ts; one snapshot + trigger per engine
   formal: "after an accepted trigger, snapshot == edge_ts state as of the end of cycle r+1; every edge truly before the trigger edge is in it; ORD marks exactly the edges latched in cycles r-1..r+1 other than the trigger edge itself; any edge latched at r-2 or earlier is truly before the trigger; snapshot and epoch constant while S; LOST increments iff a trigger arrives while S or a capture is pending, and saturates"
 
 fifos:                   # per engine
-  IN:      {width: 8,  depth: 4, dir: host_to_engine, engine_side: "PULL: never stalls; empty -> E <- 1, SR unchanged, IN_UNDERRUN"}
+  IN:      {width: 8,  depth: 4, dir: host_to_engine, engine_side: "PULL: never stalls; empty -> E <- 1, SRO unchanged, IN_UNDERRUN"}
   OUT:     {width: 8,  depth: 4, dir: engine_to_host, engine_side: "PUSH: never stalls; full -> drop, OUT_OVF"}
   VERDICT: {width: 16, depth: 8, dir: engine_to_host, engine_side: "JUDGE: never stalls; 1 slot, or 2 with raw; full -> drop all, VERDICT_OVF"}
 
@@ -238,10 +244,10 @@ fields:
   e:    {bits: [3, 2],  doc: "0: rising edge, 1: falling edge, 2: last edge (whichever was latched later; TSGET only), 3: v1: any edge (TRIG, TRIGQ); in TSGET v1 (T): NOW (`tnow r`; ch must be 0)"}
   b:    {bits: [3, 0],  doc: "bounds-table entry 0..15 (stats for 0..3)"}
   # v1 candidates
-  sm:   {bits: [6, 5],  doc: "C2/C3: SHO / SHI mode: 0 data, 1 crc (SHO only), 2 stuff; other values reserved (as data)"}
+  sm:   {bits: [6, 5],  doc: "C2/C3: SHO / SHI mode: 0 data, 1 crc (SHO only), 2 stuff (C3: not built, acts as data); other values reserved (as data)"}
   tap:  {bits: [1, 0],  doc: "C2: bit stream the CRC register and the run counter follow: 0 off, 1 the bits SHO sends, 2 the bits SHI samples"}
   init: {bits: [3, 2],  doc: "C2: 0 keep L, 1 L <- 0, 2 L <- all ones in the CRC's own bits (bit 15 down to POLY's lowest set bit; load POLY first); 1 and 2 also clear the run counter"}
-  st:   {bits: [5, 4],  doc: "C3: stuffing rule: 0 none, 1 can (after 5 equal bits), 2 usb (after 6 ones). Only while tap is sho or shi: with tap off the run counter stands still and U is 0"}
+  st:   {bits: [5, 4],  doc: "C3, NOT BUILT (ignored): stuffing rule: 0 none, 1 can (after 5 equal bits), 2 usb (after 6 ones). Only while tap is sho or shi: with tap off the run counter stands still and U is 0"}
   inv:  {bits: [6, 6],  doc: "C2: for CRCs sent inverted (USB): invert the CRC bits `sho p, crc` sends, and the tapped bits on their way into L. Firmware sets it (with init keep) only for the CRC field, never for the data"}
   tm:   {bits: [7, 4],  doc: "E1: judge-channel mask (bit i = channel i)"}
   lv:   {bits: [8, 8],  doc: "K: the level the qualifying channel must have"}
@@ -289,9 +295,9 @@ instructions:
   - {name: SET,   opcode: 0x02, syntax: "set p, v",       cycles: 1, pad_latency: 1,
      semantics: "pin p <- v if this engine owns p (else no effect, PIN_FAULT). Push-pull: drive v. Open-drain: v=0 drives low, v=1 releases."}
   - {name: SHO,   opcode: 0x03, syntax: "sho p[, msb][, sm]",   cycles: 1, pad_latency: 1,
-     semantics: "v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts"}
+     semantics: "v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3, NOT BUILT: acts as data) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts"}
   - {name: SHI,   opcode: 0x04, syntax: "shi q[, msb][, sm]",   cycles: 1,
-     semantics: "v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts"}
+     semantics: "v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3, NOT BUILT: acts as data) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts"}
   - {name: TSTP,  opcode: 0x05, syntax: "tstp q",         cycles: 1, semantics: "C <- in[q]"}
   - {name: MARK,  opcode: 0x06, syntax: "mark",           cycles: 1, semantics: "DL <- NOW"}
   - {name: TMO,   opcode: 0x07, syntax: "tmo t[, x16]",   cycles: 1, semantics: "TO <- DL + t * (x16 ? 16 : 1) (timeout relative to the schedule)"}
@@ -328,7 +334,7 @@ instructions:
   - {name: CRCP,  opcode: 0x18, syntax: "crcp imm[, hi]", cycles: 1,
      semantics: "C2: POLY[7:0] (or POLY[15:8]) <- imm. POLY is the generator polynomial without its top term, left-aligned in 16 bits (CRC-15 0x4599 -> 0x8B32; parity -> 0x8000)"}
   - {name: BSC,   opcode: 0x19, syntax: "bsc tap[, init][, st][, inv]", cycles: 1,
-     semantics: "C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule. Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due)"}
+     semantics: "C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule (C3, NOT BUILT: ignored, and U reads 0). Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due)"}
   - {name: TRIGQ, opcode: 0x1F, syntax: "trigq tm, e, ch, lv", cycles: 1,
      semantics: "K: a second trigger term, level-qualified: any channel in the mask tm, edge e (rise, fall or any), but only if channel ch is at level lv in the cycle the edge is reported. TRIG clears this term. (I2C: `trig CH1, any` + `trigq CH0, any, 1, 1` = every SCL edge, and SDA edges only while SCL is high: START and STOP. Data edges never trigger.) An edge within a cycle of a change on the qualifying channel is only reported as ambiguous if that channel's edges are armed too, or the program tests `tsts ch, level`: arm the qualifying channel"}
   - {name: RESYNC, opcode: 0x1D, syntax: "resync",        cycles: 1,

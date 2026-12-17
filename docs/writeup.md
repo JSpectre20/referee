@@ -240,9 +240,8 @@ dropped**, where a real program passes a bus-level test against an independent d
 Soundness mechanisms are not instructions and are decided by the owner, not by the count. The diff,
 with the evidence for each item, is `spike/ISA-V1-DIFF.md`, tagged `isa-v1.0` on 1 December after
 the tenth independent review (the planned 21 November date was missed). **Everything in this section
-is specified and checked on the reference model.** In the RTL (branch `rtl-v1`, slices 1-10, 9 December):
-everything in this section except slice 11's separate shift registers and the Player's CRC / parity unit (A, C2);
-section 14 has the remaining work.
+is specified and checked on the reference model.** In the RTL (slices 1-10 on 9 December, slice 11
+on 15 December): everything in this section except what was dropped (bit stuffing, CAN); section 14 has the remaining work.
 
 - **Separate input and output shift registers** (an SPI controller for all four modes drops from
   29 + 28 words in two files to 26 in one; an SPI target becomes possible), a source flag `o` on
@@ -439,7 +438,7 @@ the generated programs must pass the same tests; rules that need state stay hand
 labelled as such. The time-boxed firmware proof is to target the generated template (sound for any
 channels and bound), not one hand-written program; a bounded proof is the honest fallback.
 
-**Planned (after the 24 December RTL freeze): 4-5 new referees written from datasheets as tables**,
+**Planned (after the 30 December RTL freeze): 4-5 new referees written from datasheets as tables**,
 on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
 lines each took logged. That is the test of the thesis: rules written after the hardware was fixed.
 
@@ -552,9 +551,10 @@ is where the AI's part is stated.
 ## 11. Limits (plainly)
 
 - No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
-  Vivado or onto a board. The held-out round has not run yet (25 December - 5 January).
-- Since 10 December the chip on `main` is RTL v1 variant A, slices 1-10 (run 48285742617, below); the
-  fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
+  Vivado or onto a board. The held-out round has not run yet (the draw is on 5 January).
+- The chip on `main` is RTL v1 slices 1-10 (since 10 December, run 48285742617, below) with its programs
+  in two SRAM macros (since 11 and 12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run
+  48974092481); the fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
   44425384876). Slices 1-10 were built in turn: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
@@ -567,13 +567,19 @@ is where the AI's part is stated.
   T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
   verdict in 16 million cycles) and in the RTL lockstep.
   Variants B and C have not been built.
+- **Power to the SRAM macros: one metric in the reports looks bad, and is not the final state.** Both SRAM
+  builds report `design__power_grid_violation__count` = 12,346 (0 without SRAM). LibreLane counts it when
+  it generates the power grid, before our own step (`librelane_plugin_sram_pdn.py`) extends the power
+  stripes over the macros' supply pins. The later checks on the finished layout are clean: the IR-drop
+  report of run 48974092481 says all shapes on VPWR and VGND are connected (worst drop 0.42 mV), and LVS
+  finds no difference. Those are tool checks; no silicon has confirmed them.
 - **Soundness holds within the declared bus envelope only**: every edge completes, monotonically,
   within the declared rise / fall time, and every level reaches VIL / VIH. A runt or a bounce outside
   it can be misjudged with no flag (row 24); no digital pad can see a level stopping at 60% of the
   supply.
-- On the chip as built, the first START after RUN or after about 273 µs of idle bus is not
-  judged, nor tHIGH / tSU;DAT after SDA has been constant that long (row 26): candidate M fixes it
-  in the model (RTL slice 6).
+- On the fallback chip (ISA v0.3), the first START after RUN or after about 273 µs of idle bus is not
+  judged, nor tHIGH / tSU;DAT after SDA has been constant that long (row 26). Idle-safe judging (M, RTL
+  slice 6, on `main`) fixes it.
 - The proofs cover every interval between two snapshot edges at sub-cycle resolution, but in three
   steps joined on paper, and not the choice of edges a referee program makes: that rests on
   simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced, not proved.
@@ -624,6 +630,7 @@ is where the AI's part is stated.
 | 10 December | the ISA v1 referees on the chip's RTL: the I2C Fast-mode, SPI and UART programs run in the engine lockstep on the spike's traffic, and its independent oracle checks every verdict the RTL gives (2,372 verdicts: the 1,662 that claim something each match the true interval, the other 710 are flagged or poisoned CAN'T TELLs); the I2C Fast-mode referee also through the chip's pins (its counters equal 810 oracle-checked verdicts of the model on the same waveform); four mutants caught. Gate-level power-up starts split into four parts of about 110 minutes |
 | 11 December | program memory moved into an IHP 512 x 16 SRAM per engine (step 1, same programs and timing): 60 MHz with +2.09 ns, the core from 80.2% to 54.0%, gate level from all five starts (runs 48787363558, 48803073709); a Hardcaml twin of the verdict block and the timestamp unit, proved equivalent; the held-out round sealed (drand round 35434612 draws 8 of 24 protocols on 5 January) |
 | 12 December | 512-word programs in 128-word pages (SRAM step 2; image format 6, host bank command `H`): the assembler inserts a jump for a branch to another page, lists its cycle cost and refuses it inside `.exact`; 60 MHz with +2.25 ns, 53.8% of the core, gate level from all five starts, each now in six parts (run 48974092481) |
+| 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November, has not
 happened; it moved to the held-out window (section 14).
@@ -713,8 +720,8 @@ Everything in this section is planned, not a result.
 4 (the guard band and the verdict as a branch condition), 5 (snapshot tests and the second trigger
 term), 6 (idle-safe judging), 7 (the per-channel short-level flag), 8 (close-edge windows), 9
 (`tnow`), 10 (count-only statistics for every bound and a pin that pulses on every non-PASS
-verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Still to do: slice 11 (should-have, and the first to cut),
-separate shift registers and the Player's CRC / parity unit. A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
+verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%). Slice 11 (15 December), separate
+shift registers and the Player's CRC / parity unit, hardened green on 16-17 December (run 49918900436: +2.34 ns, 56.8%, hold +0.099 ns). A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
 **Hardening.** Three variants that differ only in parameters: A (Referee 112 / Player 96, the plan),
@@ -727,13 +734,13 @@ precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the
 | --- | --- |
 | 21 December | feature complete; if no v1 build is green, the release candidate is the fallback chip |
 | 23 December | release candidate |
-| 24 December | RTL freeze (moved three times: from 7 to 14, to 21, then to 24 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
-| 25 December - 5 January | held-out round; board run; proofs on the frozen RTL closed or named as bounded |
+| 30 December | RTL freeze (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
+| from 5 January 2027 | held-out round (the beacon draws 8 of the 24 protocols); board run; proofs on the frozen RTL closed or named as bounded |
 | 6 - 15 January 2027 | final hardening, write-up, video; submission on 15 January (deadline 18 January) |
 
-**A sealed held-out round** (25 December - 5 January). Before it starts, the list of protocols and
-rules is fixed and its SHA-256 hash is committed under a dated tag. Only the hash is committed,
-never the list. Every drawn protocol gets a speaking program and a referee, written against the
+**A sealed held-out round** (from 5 January). The pool of 24 protocols is public and was fixed on
+11 December; a public randomness beacon draws 8 of them on 5 January
+([`heldout/README.md`](../heldout/README.md)). Every drawn protocol gets a speaking program and a referee, written against the
 frozen chip, and every miss is reported. Also in that window: the rule-table front end (section 7)
 and the time-boxed firmware proof.
 

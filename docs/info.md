@@ -7,7 +7,8 @@ This file is used to generate your project datasheet.
 *Status of this page (12 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
 (each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
 pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
-gate level from all five starts.
+gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
+Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
 at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
 
@@ -20,7 +21,9 @@ stated assumptions for every interval between two edges of a snapshot (`docs/ver
 This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
 which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has
 no snapshot, verdict block, bounds or stats; its referee instructions are inert (`trig`, `rel`,
-`judge` do nothing, `tsget` gives 0, `waits` only times out). Each engine's program (512 words)
+`judge` do nothing, `tsget` gives 0, `waits` only times out). It has a CRC / parity unit instead:
+a CRC or parity of up to 16 bits over the bits it sends or samples (`crcp`, `bsc`, `sho p, crc`,
+branch flag Z). Each engine's program (512 words)
 is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (`br`, `jc`,
 ...) reaches the words of its own 128-word page, and the assembler turns a branch to another
 page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
@@ -132,8 +135,9 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 i2c-write 50 10 a5 
 python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 ```
 
-The engine has one 16-bit shift register, so the host sends each data byte spread over two IN
-bytes and gets the 8 samples back as two OUT bytes (`referee_host.spread` / `gather`).
+Each engine has an output and an input shift register, so a byte goes out while another comes in.
+The host sends each data byte after a marker byte (`X` for I2C, 0 for SPI, whose frame ends with
+0xFF) and gets the 8 samples back as one OUT byte (`referee_host.serial_byte`).
 
 ## External hardware
 

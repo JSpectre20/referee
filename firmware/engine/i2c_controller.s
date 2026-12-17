@@ -6,18 +6,17 @@
 ; Commands (one IN byte each; results go to OUT):
 ;   'S'           START (also a repeated START)
 ;   'P'           STOP
-;   'X' hi lo     clock 8 bits, MSB first. The data byte comes spread over two IN
-;                 bytes (referee_host.spread: t7 0 t6 0 ... t0 0) and 8 SDA samples
-;                 come back as two OUT bytes (referee_host.gather). To read a byte
-;                 from the target, send 0xFF: SDA stays released for all 8 bits.
+;   'X' d         clock the 8 bits of the byte d, MSB first; the 8 SDA samples come
+;                 back as one OUT byte. To read a byte from the target, send 0xFF:
+;                 SDA stays released for all 8 bits.
 ;   'A'           one clock with SDA released, sampling it: the target's ACK after a
-;                 write, or the controller's NACK after a read. Two OUT bytes; the
-;                 sample is bit 0 of the second (0 = ACK).
-;   'K'           one clock with SDA low: the controller's ACK after a read. Two OUT
-;                 bytes, ignored.
-; Why the spread data: SR is the only shift register, and every bit needs one shift
-; out (sho) and one shift in (shi); with a 0 between data bits, two shifts per bit
-; move the next data bit up while the samples collect at the bottom.
+;                 write, or the controller's NACK after a read. One OUT byte; the
+;                 sample is its bit 0 (0 = ACK), the other bits are older samples.
+;   'K'           one clock with SDA low: the controller's ACK after a read. One OUT
+;                 byte, ignored.
+; ISA v1 A (RTL v1 slice 11): the byte to send is in SRO and the samples collect in SRI, so
+; each is one plain byte (with one shared shift register the host had to spread a byte over
+; two). A command is a host byte, in SRO, so the dispatch compares with `cmp .., o`.
 ;
 ; Timing (Fast-mode: tLOW >= 1.3 us, tHIGH >= 0.6 us, tSU;STA, tHD;STA, tSU;STO >= 0.6 us,
 ; tBUF >= 1.3 us, tSU;DAT >= 100 ns): every high phase is timed from the moment SCL
@@ -33,15 +32,15 @@
 cmd:    pull                     ; next command
         je   idle
         tmon 1023, x16           ; stretching budget for this command
-        cmp  0x53                ; 'S'
+        cmp  0x53, o             ; 'S'
         jc   start
-        cmp  0x50                ; 'P'
+        cmp  0x50, o             ; 'P'
         jc   stop
-        cmp  0x58                ; 'X'
+        cmp  0x58, o             ; 'X'
         jc   xfer
-        cmp  0x4B                ; 'K'
+        cmp  0x4B, o             ; 'K'
         jc   ack
-        cmp  0x41                ; 'A'
+        cmp  0x41, o             ; 'A'
         jc   nack
 idle:   mark                     ; nothing to do (or an unknown command): look again
         waitd 2us
@@ -70,16 +69,14 @@ stop:   set  3, 0                ; SDA low while SCL is low
         waitd TLOW               ; tBUF before the next START
         jmp  cmd
 
-xfer:   pull hi                  ; spread data, high half
+xfer:   pull hi                  ; the data byte, MSB in SRO[15]
         je   xfer                ; (the host sends it right after 'X')
-xlo:    pull                     ; low half
-        je   xlo
         ldrc 7                   ; 8 bits
         jmp  bits
-ack:    ldsr 0x00, hi            ; SR[15] = 0: SDA driven low for one clock
+ack:    ldsr 0x00, hi            ; SRO[15] = 0: SDA driven low for one clock
         ldrc 0
         jmp  bits
-nack:   ldsr 0xFF, hi            ; SR[15] = 1: SDA released for one clock
+nack:   ldsr 0xFF, hi            ; SRO[15] = 1: SDA released for one clock
         ldrc 0
 .exact                           ; cycle-counted (one clock per bit: tLOW / tHIGH from the marks): the assembler refuses an inserted jump or padding here (post-tag diff 4)
 bits:   sho  3, msb              ; SDA <- bit (SCL is low): tHD;DAT = a few cycles
@@ -93,6 +90,5 @@ bits:   sho  3, msb              ; SDA <- bit (SCL is low): tHD;DAT = a few cycl
         set  2, 0
         loop bits
 .endexact
-        push hi                  ; the samples, spread: 1 s7 1 s6 ... 1 s0
-        push
+        push                     ; the samples: SRI[7:0]
         jmp  cmd

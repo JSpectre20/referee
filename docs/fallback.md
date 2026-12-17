@@ -1,7 +1,7 @@
 # Fallback: what ships, and what we claim, if ISA v1 misses the release candidate
 
-This page is written in advance (2 December 2026; dates updated 5 December, when the freeze moved
-to 24 December) so that the decision on 21-23 December is mechanical, not made under pressure.
+This page is written in advance (2 December 2026; dates updated 5 December and 16 December: the
+freeze is now 30 December) so that the decision on 21-23 December is mechanical, not made under pressure.
 
 ## The rule
 
@@ -10,7 +10,7 @@ to 24 December) so that the decision on 21-23 December is mechanical, not made u
 | 3-4 December (done) | first ISA v1 hardening runs, variant A with slices 1-2 only: green on run 47214949132 (below). Variants B and C not built yet |
 | 21 December | feature complete. **If no ISA v1 variant is green by 21 December, the 23 December release candidate is the fallback chip** |
 | 23 December | release candidate |
-| 24 December | RTL freeze (moved three times: from 7 to 14, to 21, then to 24 December) |
+| 30 December | RTL freeze (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December) |
 
 "Green" means all of the following on one build:
 - hardening at 8x4 tiles meets 60 MHz at the slow corner with at least +1 ns of slack;
@@ -115,5 +115,5 @@ labelled as model results. The README's status table and the write-up say this i
    chip is ISA v0.3", with this page linked.
 2. The RTL freeze tag goes on the fallback RTL (tag `v0.3-chip`), and `main` goes back to that RTL;
    the v1 RTL stays on a branch.
-3. The held-out round (25 December - 5 January) runs on the fallback chip's ISA: speaking programs
+3. The held-out round (from 5 January) runs on the fallback chip's ISA: speaking programs
    on the Player and v0.3 referees, with the same honesty about proved vs tested intervals.

@@ -57,7 +57,8 @@ image address: the host's bank command 'H' gives its top 2 bits): program, 16 x 
 claimed-pin mask, 6 configuration words (TWIN, SHORT: 0 until ISA v1's W and F), P + 39
 words in all; the Player's bound and configuration words are 0. On the Player, `.bound`
 is an error, the referee instructions assemble (they have defined, inert effects) but are
-reported.
+reported. What the chip does not have is refused: bit stuffing (`stuff`, `can`, `usb`, ju / jnu) on
+both engines, the CRC unit (crcp, bsc, `sho p, crc`, jz / jnz) on the Referee.
 
 Encodings are ISA v1's (RTL v1 slice 2; isa.yaml) with post-tag diff 4: a 9-bit JMP / LOOP
 address and a BR target in the BR's own page (a target must be below the engine's size:
@@ -120,6 +121,27 @@ def claims_addr(e):
     """Address of the claimed-pin mask in engine e's image."""
     return program_words(e) + 2 * BOUNDS
 REFEREE_ONLY = ("trig", "rel", "tsget", "judge", "waits")
+
+
+def not_built(mnemonic, values, has_crc):
+    """Why this instruction would not do on the chip what its source says (None: it does). The
+    encodings exist (ISA v1) and have defined effects, but a program that relies on them is wrong:
+    bit stuffing (C3) is on neither engine, the CRC unit (C2) only on the Player."""
+    e, sm, st, c = T.ENUMS, values.get("sm", 0), values.get("st", 0), values.get("c")
+    if mnemonic in ("sho", "shi") and sm == e["sm"]["stuff"]:
+        return "bit stuffing is not built: `stuff` would move a plain data bit"
+    if mnemonic == "bsc" and st != e["st"]["nostuff"]:
+        return "bit stuffing is not built: the stuffing rule would be ignored"
+    if mnemonic == "br" and c in (e["c"]["U"], e["c"]["nU"]):
+        return "bit stuffing is not built: flag U always reads 0"
+    if not has_crc:
+        if mnemonic in ("crcp", "bsc"):
+            return "the Referee has no CRC unit: it would do nothing"
+        if mnemonic == "sho" and sm == e["sm"]["crc"]:
+            return "the Referee has no CRC unit: `crc` would send a plain data bit"
+        if mnemonic == "br" and c in (e["c"]["Z"], e["c"]["nZ"]):
+            return "the Referee has no CRC unit: flag Z always reads 0"
+    return None
 GLOBAL_WORDS = 8
 FRAC = 16  # bounds are in 1/16 cycle
 WIDTH_MAX = (1 << 10) - 1  # ISA v1 D: the guard-band width field, 1/16 cycle
@@ -173,11 +195,14 @@ def evaluate(expr, names):
 
 
 class Assembler:
-    def __init__(self, clock_hz=None, engine=REFEREE):
+    def __init__(self, clock_hz=None, engine=REFEREE, allow_not_built=False):
+        """allow_not_built: assemble what not_built() refuses (for tests of those defined effects)."""
         self.clock = Fraction(str(clock_hz)) if clock_hz else None
         self.engine = engine
         self.words_max = program_words(engine)
         self.has_bounds = ENGINES[engine]["bounds"] > 0
+        self.has_crc = not ENGINES[engine]["referee_hardware"]  # C2 is on the Player only
+        self.allow_not_built = allow_not_built
         self.names = {"CH0": 1, "CH1": 2, "CH2": 4, "CH3": 8}  # ISA v1 (E1): trig channel masks
         self.bounds = [(0, 0, 0)] * BOUNDS  # (n_lo, width, is_max), ISA v1 D; Referee only
         self.notes = []  # reports: splits, rounding, inserted jumps and padding
@@ -511,6 +536,9 @@ class Assembler:
             raise AsmError("trig takes a channel mask in v1: write CH0, CH1, CH0|CH1 ... (not a channel number)")
         if mnemonic == "shi" and values.get("sm") == T.ENUMS["sm"]["crc"]:
             raise AsmError("shi has no crc mode")
+        why = not_built(mnemonic, values, self.has_crc)
+        if why and not self.allow_not_built:
+            raise AsmError(f"{mnemonic} {', '.join(args)}: {why}")
         return [encode_word(mnemonic, values)]
 
     def operand(self, mnemonic, f, a):

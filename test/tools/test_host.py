@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Host-side helpers of tools/referee_host.py for the bit-serial firmware (CP4).
 
-- spread / gather against a bit-level model of what the firmware does with SR
-  (sho msb then shi msb, once per bit), for every byte pair;
+- the marker / byte protocol against a bit-level model of what the firmware does with SRO
+  and SRI (sho msb then shi msb, once per bit), for every byte;
 - set_equ (the SPI mode's CPOL override) and its error for an unknown name;
 - the real-hardware sequences (Referee.i2c_write, i2c_read, spi_frame) against a fake
   chip that speaks the firmware's IN / OUT protocol, with a byte-level EEPROM and an
@@ -19,26 +19,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 import referee_host as host  # noqa: E402
 
 
-def firmware_bits(tx_hi, tx_lo, rx_bits):
-    """What i2c_controller.s / spi_cpha*.s do with SR for one byte: per bit, `sho msb`
-    (the bit out is SR[15]; SR shifts left, 1 in) then `shi msb` (SR shifts left, the
-    sample in). Returns (bits sent, OUT bytes)."""
-    sr, sent = tx_hi << 8 | tx_lo, []
+def firmware_bits(tx, rx_bits):
+    """What i2c_controller.s / spi_cpha*.s do for one byte (ISA v1 A): `pull hi` puts it in
+    SRO[15:8]; per bit, `sho msb` (the bit out is SRO[15]; SRO shifts left, 1 in) then `shi msb`
+    (SRI shifts left, the sample in); `push` sends SRI[7:0]. Returns (bits sent, OUT byte)."""
+    sro, sri, sent = tx << 8, 0xA5C3, []
     for s in rx_bits:
-        sent.append(sr >> 15 & 1)
-        sr = (sr << 1 | 1) & 0xFFFF
-        sr = (sr << 1 | s) & 0xFFFF
-    return sent, (sr >> 8, sr & 0xFF)
+        sent.append(sro >> 15 & 1)
+        sro = (sro << 1 | 1) & 0xFFFF
+        sri = (sri << 1 | s) & 0xFFFF
+    return sent, sri & 0xFF
 
 
-def test_spread_gather_every_byte():
+def test_full_duplex_every_byte():
+    assert host.SPI_DATA != host.SPI_END
     for t in range(256):
-        hi, lo = host.spread(t)
-        assert hi != host.SPI_END and not hi >> 6 & 1, "a spread byte never looks like the end marker"
         for r in (0x00, 0xFF, 0xA5, t ^ 0x5A):
-            sent, (oh, ol) = firmware_bits(hi, lo, [r >> (7 - k) & 1 for k in range(8)])
+            sent, got = firmware_bits(t, [r >> (7 - k) & 1 for k in range(8)])
             assert sum(b << (7 - k) for k, b in enumerate(sent)) == t, "MSB first, every data bit"
-            assert host.gather(oh, ol) == r
+            assert got == r
 
 
 def test_set_equ():
@@ -74,13 +73,6 @@ class FakeChip(host.Referee):
             return (True, self.outq.pop(0), b"") if self.outq else (False, 0, b"")
         raise AssertionError(f"unexpected packet {pkt.hex()}")
 
-    def _out(self, sr):
-        self.outq += [sr >> 8 & 0xFF, sr & 0xFF]
-
-    @staticmethod
-    def _unspread(hi, lo):  # the data byte inside two spread IN bytes
-        return sum((((hi << 8 | lo) >> (2 * k + 1)) & 1) << k for k in range(8))
-
     def _run(self):
         while self.inq:
             c = self.inq[0]
@@ -88,10 +80,9 @@ class FakeChip(host.Referee):
                 self.inq.pop(0)
                 self.phase = "addr" if c == host.I2C_START else "idle"
             elif c == host.I2C_XFER:
-                if len(self.inq) < 3:
+                if len(self.inq) < 2:
                     return
-                _, hi, lo = (self.inq.pop(0) for _ in range(3))
-                t = self._unspread(hi, lo)
+                _, t = self.inq.pop(0), self.inq.pop(0)
                 if self.phase == "read":  # open drain: SDA is the AND of both ends
                     s = t & self.mem[self.ptr]
                     self.ptr = (self.ptr + 1) & 0xFF
@@ -107,8 +98,7 @@ class FakeChip(host.Referee):
                             self.mem[self.ptr] = t
                             self.ptr = (self.ptr + 1) & 0xFF
                     self.ack_from = self.phase
-                _, (oh, ol) = firmware_bits(*host.spread(t), [s >> (7 - k) & 1 for k in range(8)])
-                self.outq += [oh, ol]
+                self.outq.append(firmware_bits(t, [s >> (7 - k) & 1 for k in range(8)])[1])
             elif c in (host.I2C_ACK, host.I2C_NACK):
                 self.inq.pop(0)
                 if self.phase == "addr":
@@ -118,8 +108,8 @@ class FakeChip(host.Referee):
                     sample = 0
                 else:  # read: the controller's own ACK / NACK
                     sample = 0 if c == host.I2C_ACK else 1
-                self._out(0xFFFE | sample)
-            else:  # SPI frames (spread bytes / end marker): an echo target, one byte late
+                self.outq.append(0xFE | sample)
+            else:  # SPI frames (marker + byte / end marker): an echo target, one byte late
                 if c == host.SPI_END:
                     self.inq.pop(0)
                     self.spi_frames.append(self.spi_cur or [])
@@ -127,14 +117,13 @@ class FakeChip(host.Referee):
                     continue
                 if len(self.inq) < 2:
                     return
-                hi, lo = self.inq.pop(0), self.inq.pop(0)
-                t = self._unspread(hi, lo)
+                assert self.inq.pop(0) == host.SPI_DATA
+                t = self.inq.pop(0)
                 if self.spi_cur is None:
                     self.spi_cur = []
                 r = self.spi_cur[-1] if self.spi_cur else 0xEE
                 self.spi_cur.append(t)
-                _, (oh, ol) = firmware_bits(hi, lo, [r >> (7 - k) & 1 for k in range(8)])
-                self.outq += [oh, ol]
+                self.outq.append(firmware_bits(t, [r >> (7 - k) & 1 for k in range(8)])[1])
 
 
 def test_i2c_write_read_and_nack():
