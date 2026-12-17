@@ -1,0 +1,15 @@
+# CAN bus at 500 kbit/s, judged from one wire (the bus, or a transceiver's RXD; a 0 is dominant). What one
+# wire's edges can say whoever is sending: while two nodes arbitrate, or a receiver acknowledges, dominant
+# levels get longer and recessive ones shorter, so there is no rule here for a short recessive level, and
+# dom_max leaves half a bit for the delay between nodes (an error flag is six bits or more). An overload
+# frame is legal and breaks dom_max and idle: this contract is for a bus whose nodes send none.
+name: CAN 500 kbit/s
+source: Bosch CAN Specification 2.0, part A, 3.1 (frames, interframe space) and 5 (bit stuffing); the 7% is this example's (at 5% a perfect bit would be too close to the limit to tell)
+const: {BIT: 1s/500000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CAN: {rise: scope 20ns, fall: scope 20ns}
+rules:  # idle: ACK delimiter, EOF and intermission; the third intermission bit may already be a start bit
+  dom_min: {from: CAN fall, to: CAN rise, min: BIT*93/100, doc: a dominant level lasts at least one bit}
+  dom_max: {from: CAN fall, to: CAN rise, max: BIT*11/2, doc: five equal bits at most (bit stuffing)}
+  idle:    {from: CAN rise, to: CAN fall, min: BIT*10*93/100, when: [CAN rise -> CAN fall at least BIT*11/2], doc: a longer recessive level ends a frame and then lasts ten bits}
