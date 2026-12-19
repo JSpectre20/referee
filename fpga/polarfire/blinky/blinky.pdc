@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Pins of fpga/polarfire/blinky/blinky.v, the same as ../pins.pdc (copied from Microchip's
+# Discovery Kit reference design; sources listed there).
+set_iobank -bank_name Bank0 -vcci 1.80 -fixed true -update_iostd true
+set_iobank -bank_name Bank1 -vcci 3.30 -fixed true -update_iostd true
+set_io -port_name {REF_CLK_50MHz} -pin_name R18 -fixed true -DIRECTION INPUT -io_std LVCMOS18
+set_io -port_name {UART_RX} -pin_name W21 -fixed true -DIRECTION INPUT
+set_io -port_name {UART_TX} -pin_name Y21 -fixed true -DIRECTION OUTPUT
+set_io -port_name {DIP1} -pin_name U17 -fixed true -DIRECTION INPUT
+set_io -port_name {LED[0]} -pin_name T18 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[1]} -pin_name V17 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[2]} -pin_name U20 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[3]} -pin_name U21 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[4]} -pin_name AA18 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[5]} -pin_name V16 -fixed true -DIRECTION OUTPUT
+set_io -port_name {LED[6]} -pin_name U15 -fixed true -DIRECTION OUTPUT

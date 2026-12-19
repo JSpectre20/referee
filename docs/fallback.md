@@ -1,7 +1,7 @@
 # Fallback: what ships, and what we claim, if ISA v1 misses the release candidate
 
-This page is written in advance (2 December 2026; dates updated 5 December, when the freeze moved
-to 24 December) so that the decision on 21-23 December is mechanical, not made under pressure.
+This page is written in advance (2 December 2026; dates updated 5 December and 16 December: the
+freeze is now 30 December) so that the decision on 21-23 December is mechanical, not made under pressure.
 
 ## The rule
 
@@ -10,7 +10,7 @@ to 24 December) so that the decision on 21-23 December is mechanical, not made u
 | 3-4 December (done) | first ISA v1 hardening runs, variant A with slices 1-2 only: green on run 47214949132 (below). Variants B and C not built yet |
 | 21 December | feature complete. **If no ISA v1 variant is green by 21 December, the 23 December release candidate is the fallback chip** |
 | 23 December | release candidate |
-| 24 December | RTL freeze (moved three times: from 7 to 14, to 21, then to 24 December) |
+| 30 December | RTL freeze (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December) |
 
 "Green" means all of the following on one build:
 - hardening at 8x4 tiles meets 60 MHz at the slow corner with at least +1 ns of slack;
@@ -19,12 +19,13 @@ to 24 December) so that the decision on 21-23 December is mechanical, not made u
 - the gate-level tests pass with flip-flops starting at X, at 0, at 1 and at random;
 - the RTL passes its chip tests and runs in lockstep with the ISA v1 model (tag `isa-v1.0`).
 
-This rule has been met once so far, for variant A with slices 1-2 (run 47214949132, 4 December):
-+2.50 ns at the slow corner, 64.4% of the core, a 1 h 51 min build, precheck, gate-level tests from
-X, 0, 1 and two random seeds. That build adds no new claim, since slices 1-2 are the memory sizes,
-the image format and the instruction decode. With slice 3 (the snapshot queue and poison), run
-47568288745 has +2.42 ns at the slow corner and 65.8% of the core, precheck passes, and its
-gate-level tests are pending. What is still unknown is whether the later slices keep it green.
+Variant A has met this rule five times: with slices 1-2 (run 47214949132, 4 December: +2.50 ns
+at the slow corner, 64.4% of the core), with slices 1-6 (run 47642668828, 6 December: +1.59 ns,
+67.5%; and run 47694769350 after a timing fix: +2.61 ns, 68.0%), with slices 1-7 (run 48150471774,
+8 December: +1.41 ns, 68.3%), and with slices 1-10, every must-have slice (run 48285742617, 9-10 December: +2.03 ns,
+80.2%, precheck, gate-level tests from X, 0, 1 and two random seeds). That last build is on `main`
+since 10 December. The fallback is now needed only if a later change breaks the rule and cannot be
+repaired by the freeze.
 
 A green ISA v1 build that is not feature complete is not the fallback chip. It ships with the
 scope it has, and the claims below are adjusted feature by feature: only what that build's RTL
@@ -37,7 +38,7 @@ parameters:
 
 | Variant | Referee | Player | Statistics | Estimated core use |
 | --- | --- | --- | --- | --- |
-| A (the plan) | 112 words | 96 words | count and min / max | about 67-71% (64.4% hardened with slices 1-2) |
+| A (the plan until SRAM step 2) | 112 words | 96 words | count and min / max | about 67-71% (64.4% hardened with slices 1-2) |
 | B | 128 words | 96 words | count and min / max | about 69-74% |
 | C (safety valve) | 112 words | 80 words | counts only | a few % below A |
 
@@ -54,8 +55,10 @@ The fallback is the two-engine chip that hardened green on 19 November (run 4442
 - 60 MHz met at the slow corner with +1.34 ns, 54.4% of the core;
 - precheck and gate-level tests pass (X / 0 / 1 / random start).
 
-Its RTL is ISA v0.3. It is on `main` and `integration` today. Its Referee has 64 words, which is
-one reason it is smaller than the v1 build (54.4% against 64.4%).
+Its RTL is ISA v0.3. It was on `main` until 10 December, when RTL v1 replaced it, and is kept
+under the tag `v0.3-chip` (commit a8a6d74). Its Referee has 64 words, which is
+one reason it is smaller than the v1 builds (54.4% against 64.4% for slices 1-2 and 80.2% for
+slices 1-10).
 
 ## What we claim for the fallback chip
 
@@ -110,6 +113,7 @@ labelled as model results. The README's status table and the write-up say this i
 
 1. The README status table and the write-up's section 12 say "ISA v1: specified and modelled; the
    chip is ISA v0.3", with this page linked.
-2. The RTL freeze tag goes on the fallback RTL. The v1 RTL work stays on its branch, unmerged.
-3. The held-out round (25 December - 5 January) runs on the fallback chip's ISA: speaking programs
+2. The RTL freeze tag goes on the fallback RTL (tag `v0.3-chip`), and `main` goes back to that RTL;
+   the v1 RTL stays on a branch.
+3. The held-out round (from 5 January) runs on the fallback chip's ISA: speaking programs
    on the Player and v0.3 referees, with the same honesty about proved vs tested intervals.

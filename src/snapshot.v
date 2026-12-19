@@ -193,7 +193,9 @@ module snapshot #(
     output wire [       1:0] f_n,        // entries queued
     output wire              f_cap_ok,   // a capture takes a slot this cycle ...
     output wire              f_to_q1,    // ... the second one (else the head)
-    output wire [2*N*TS_W+13*N-1:0] f_q1  // the second entry, laid out as the head
+    output wire [2*N*TS_W+13*N-1:0] f_q1,  // the second entry, laid out as the head
+    output wire [6*N-1:0] f_hist,        // the report history {h3_f, h3_r, h2_f, h2_r, h1_f, h1_r}
+    output wire [N-1:0] f_q1_open        // the second entry's OPEN mask (F)
 `endif
 );
 
@@ -381,6 +383,8 @@ module snapshot #(
   assign f_cap_ok = cap_ok;
   assign f_to_q1 = cap_q1;
   assign f_q1 = q1;
+  assign f_q1_open = q1_t[N-1:0];
+  assign f_hist = {h3_f, h3_r, h2_f, h2_r, h1_f, h1_r};
 `endif
 
 `ifdef SNAPSHOT_PROPS

@@ -21,6 +21,7 @@
 idle:   tmon 1023, x16           ; 273 us without a start bit: just look again
         waitp 1, 0               ; start bit (line goes low)
         jt   idle
+.exact                           ; cycle-counted (the sampling schedule): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark                     ; the frame's schedule starts here
         waitd HALF               ; middle of the start bit
         tstp 1
@@ -30,6 +31,7 @@ idle:   tmon 1023, x16           ; 273 us without a start bit: just look again
 bit:    waitd BIT                ; middle of the next data bit
         shi  1                   ; SRI <- {in, SRI[15:1]}: after 8, D = SRI[15:8]
         loop bit
+.endexact
         push hi                  ; D -> OUT
         ldsr 0x00                ; status so far: good
         waitd BIT                ; middle of the parity bit

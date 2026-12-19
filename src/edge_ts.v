@@ -102,8 +102,11 @@ module edge_ts #(
   localparam [TS_W-1:0] QUARTER = {2'b01, {(TS_W - 2) {1'b0}}};  // 2**(TS_W-2)
 
   // Two-flop synchronizer (s1, s2), plus s3 = s2 one cycle ago for edge detection.
-  // s1 is the only flop that ever sees an asynchronous input; nothing else
-  // reads it.
+  // s1 is the only flop that ever sees an asynchronous input. Two flops read it:
+  // s2, and `missed` below (through (s1 ^ s2) & (s2 ^ s3)), both on the same
+  // clock edge. (Until 19 December this comment said nothing but s2 reads s1;
+  // an outside review found the second reader. What it does and does not
+  // change is in docs/edge_ts.md, "Who reads the first synchronizer flop".)
   reg [N-1:0] s1, s2, s3;
 
   // Warm-up: the synchronizer flops come out of reset at 0, which may not be

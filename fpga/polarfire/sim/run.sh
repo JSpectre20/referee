@@ -12,6 +12,9 @@ cd "$(dirname "$0")/../../.."
 O=fpga/polarfire/sim/out
 mkdir -p $O/run
 SRCS=$(sed -n '/source_files:/,/^$/p' info.yaml | grep -oE '"[^"]+\.v"' | tr -d '"' | sed 's|^|src/|')
+# the SRAM macro's black box -> the FPGA's block RAM (fpga/rtl/sram_512x16_fpga.v), as build.tcl does
+grep -q 'src/sram_512x16_bb.v' <<<"$SRCS" || { echo "FAIL: src/sram_512x16_bb.v is not in info.yaml: update the swap"; exit 1; }
+SRCS=$(sed 's|src/sram_512x16_bb.v|fpga/rtl/sram_512x16_fpga.v|' <<<"$SRCS")
 
 echo "== lint (verilator -Wall)"
 verilator --lint-only -Wall -Wno-DECLFILENAME -DSYNTHESIS --top-module pf_top \

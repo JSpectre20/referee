@@ -80,6 +80,11 @@ foreach line [split $yaml "\n"] {
     }
 }
 if {[llength $srcs] < 5} { error "could not read source_files from info.yaml (found: $srcs)" }
+# The SRAM macro is IHP silicon (src/sram_512x16_bb.v is only its black box): on the FPGA it is
+# fpga/rtl/sram_512x16_fpga.v, block RAM that behaves as IHP's model (the same swap as fpga/build.tcl).
+set bb [lsearch -exact $srcs [file join $root src sram_512x16_bb.v]]
+if {$bb < 0} { error "src/sram_512x16_bb.v is not in info.yaml: update the swap below" }
+set srcs [lreplace $srcs $bb $bb [file join $root fpga rtl sram_512x16_fpga.v]]
 lappend srcs [file join $root fpga rtl cap_core.v] [file join $root fpga polarfire rtl pf_top.v]
 foreach f $srcs {
     if {![file exists $f]} { error "missing source $f" }

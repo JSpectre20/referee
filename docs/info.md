@@ -4,30 +4,36 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (6 December 2026): it describes the RTL v1 branch part-way through. Built and
-hardened: the memory sizes and image format 5 (slice 1) and the ISA v1 instruction decode (slice 2).
-Built, hardening in progress: the snapshot queue and poison (slice 3). Built, not yet hardened: the
-guard band and flag judge (slice 4), the snapshot tests and qualified trigger (slice 5).
+*Status of this page (12 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
+(each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
+pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
+gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
+Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
 at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
 
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under
-stated assumptions for two kinds of interval (rise-to-rise through the snapshot, a high pulse) and
-tested for the others (`docs/verdict.md`), for traffic within a bus envelope the user must assume
+stated assumptions for every interval between two edges of a snapshot (`docs/verdict.md`), for traffic within a bus envelope the user must assume
 (ISA v1 will declare it in `.bus`).
 
 This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
-which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has a
-96-word program, no snapshot, verdict block, bounds or stats; its referee instructions are
-inert (`trig`, `rel`, `judge` do nothing, `tsget` gives 0, `waits` only times out). Words
-64 and up of either engine run by falling through from word 63 (jump targets are 0..63 until ISA v1).
+which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has
+no snapshot, verdict block, bounds or stats; its referee instructions are inert (`trig`, `rel`,
+`judge` do nothing, `tsget` gives 0, `waits` only times out). It has a CRC / parity unit instead:
+a CRC or parity of up to 16 bits over the bits it sends or samples (`crcp`, `bsc`, `sho p, crc`,
+branch flag Z). Each engine's program (512 words)
+is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (`br`, `jc`,
+...) reaches the words of its own 128-word page, and the assembler turns a branch to another
+page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
+and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
 bus the Player drives.
 
-- **A 24-instruction timing engine** (each engine) with a 112-word (Referee) or 96-word (Player)
-  program memory (chip parameters; image format 5 of ISA v1). Every instruction takes
+- **A 24-instruction timing engine** (each engine) with a 512-word program (chip parameters;
+  smaller test variants exist; image format 6), held in an IHP 512 x 16 SRAM per engine
+  (`src/pmem.v`; the SRAM is addressed one cycle ahead, so fetch timing is unchanged). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
   cycle later. Two deadline registers keep schedules drift-free: DL for the schedule
   (`mark`, `waitd`) and TO for timeouts (`tmo`, `tmon`). A UART transmitter or receiver is
@@ -37,9 +43,9 @@ bus the Player drives.
   at one instant. The trigger edge sets that instant, and edges too close to it to order are
   flagged (ORD).
 - **A three-valued verdict block**: `judge` compares a measured interval with a bound written
-  in ns and answers PASS, VIOLATION or INDETERMINATE. For two kinds of interval (a rising edge
-  to a rising edge through the snapshot, a high pulse) the rule is proved sound by formal proofs
-  (`formal/verdict.sby`); other intervals are tested, not proved. A PASS means the true interval between the pads' switching
+  in ns and answers PASS, VIOLATION or INDETERMINATE. For any two edges of one snapshot (rise, fall
+  or last, the same pin or two pins) the answer is proved sound by formal proofs
+  (`formal/interval.sby`), under the assumptions in `docs/verdict.md`. A PASS means the true interval between the pads' switching
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
   only within the bus envelope (edges complete within the assumed rise / fall time, levels reach
   VIL / VIH); see `docs/writeup.md` section 3.
@@ -60,25 +66,29 @@ bus the Player drives.
 | --- | --- | --- |
 | Identify | `49 00 00 00` | reply `06 52` |
 | Write global word | `47 addr hi lo` | addr 0..7; only while both engines are halted |
-| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image format 5, P = program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (Referee 0..150, Player 0..134); only while that engine is halted |
-| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e; engine addr `FF` = that engine's computed CRC (global: `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
+| Engine bank | `48 e op bank` | op 1: set engine e's bank (0..3) = the top 2 bits of its 10-bit image address for the following `57` / `77` / `72`; op 0: read it. Reply data = the bank. Reset sets 0; RUN does **not** change it (host addressing state) |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image address = bank x 256 + addr; image format 6, P = 512 program words: program 0..P-1, bounds P..P+31, claimed pins P+32, configuration P+33..P+38 (0..550); only while that engine is halted |
+| Read word | `72 sel addr part` | sel 0 global / 1 + e engine e (address = its bank x 256 + addr); engine image address 1023 (bank 3, addr `FF`) = that engine's computed CRC (global: addr `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
-| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 cycles): ACK only if it passed |
+| Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 = 559 cycles, ~9.3 us at 60 MHz): ACK only if it passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
-| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear |
+| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants) |
 
 Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out[0..3]` and
 `uo_out[5..7]` are engine pins 8..14 (push-pull). `uo_out[4]` is the host UART TX, which no
 engine can ever drive. Each pin has one owner (none, Referee or Player) in the global config,
 and RUN refuses an image that claims a pin its engine doesn't own, so two engines never drive
-one pin. A pin is driven only once its owner's RUN check has passed.
+one pin. A pin is driven only once its owner's RUN check has passed, and a write to the global
+config releases every engine pin again until the next check passes (`uo_out` pins then read 0:
+they cannot float). A halted engine keeps its push-pull levels as long as the config stays; HALT and a passed RUN check
+release its open-drain pins.
 Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
 pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
-driven only after the Referee's first RUN.
+driven only once the Referee has run (since reset, and since the last global-config write).
 
 ## How to test
 
@@ -106,7 +116,7 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 ```
 
 To drive a bus from the chip, load a bit-serial controller and talk through it. The I2C
-controller (400 kHz, open-drain SCL on `uio[2]`, SDA on `uio[3]`, clock stretching honoured)
+controller (at most 400 kHz: 392 kHz at 60 MHz without stretching; open-drain SCL on `uio[2]`, SDA on `uio[3]`; clock stretching honoured up to 1023 x 16 cycles per clock, 273 us at 60 MHz, then the controller releases the bus and halts)
 and the SPI controller (1 MHz, modes 0-3: `spi_cpha0.s` for modes 0/2, `spi_cpha1.s` for 1/3,
 CPOL set with `--equ`; SCK `uio[4]`, MOSI `uio[5]`, CS `uio[6]`, MISO `uio[7]`):
 
@@ -128,8 +138,9 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 i2c-write 50 10 a5 
 python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 ```
 
-The engine has one 16-bit shift register, so the host sends each data byte spread over two IN
-bytes and gets the 8 samples back as two OUT bytes (`referee_host.spread` / `gather`).
+Each engine has an output and an input shift register, so a byte goes out while another comes in.
+The host sends each data byte after a marker byte (`X` for I2C, 0 for SPI, whose frame ends with
+0xFF) and gets the 8 samples back as one OUT byte (`referee_host.serial_byte`).
 
 ## External hardware
 

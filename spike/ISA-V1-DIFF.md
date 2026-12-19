@@ -1176,6 +1176,34 @@ tools and `spike/` follow them; the tag's text above is unchanged except where n
    (slice 2 set pc to 0). The assembler still refuses such a target, so only a hand-made image
    reaches it. The tag's model fetched the image word at that address (a bound or configuration
    word), which the hardware does not have in its program memory. A halted pc stays in range.
+4. **512-word programs (owner, 11 Dec 2026, D-032: design B with fixes; SRAM step 2).** Each engine's
+   program is an IHP 512x16 SRAM. `JMP a` and `LOOP a`: `a` is bits 8:0, an absolute address (the
+   tag's `a` was 6:0 and the assembler wrote 0 in 10:7, so every old encoding keeps its meaning).
+   `BR c, pa`: bits 6:0 (the tag's `a`, renamed `pa` in the tables because JMP's `a` grew); the
+   target is {pc[8:7] of the BR's own address, pa}, a word of the BR's own 128-word page. pc is 9
+   bits; pc + 1 runs across pages and wraps to 0 after the last word. Diff 3 is unchanged (in a
+   512-word engine no target is missing, so PC_FAULT can't fire there). The assembler turns a BR
+   to another page into `br !c, skip; jmp target; skip:` (taken: 2 cycles, not 1; not taken: 1),
+   pads with NOPs when that pair would straddle a page edge, iterates the layout to a fixpoint,
+   reports every insertion with its address and cycle cost, and refuses an insertion inside
+   `.exact` ... `.endexact`. Image format 6 = format 5 with P up to 512 (551 words, a 10-bit image
+   address; the host port's bank command 'H' gives its top 2 bits; an engine's computed CRC reads
+   at image address 1023). `spike/isa_v1.yaml` (fields `a` 8:0, `pa` 6:0), `asm_v1.py` (layout,
+   sizes up to 512) and `model_v1.py` (BR's page) follow; docs/isa-timing.md 0b, diff 34.
+5. **A new global config releases the pins (owner, 19 Dec 2026, after an outside review).**
+   An accepted write to the global config (only while both engines are halted) clears both engines'
+   `ran`: every engine pin is released (uio not driven; uo_out reads 0, as these pads cannot float)
+   until that pin's engine passes its next RUN check on the new config. Before, a config written
+   after a RUN applied at once: a pin given a new owner or mode drove its old level before any check,
+   and kept doing so if the check then failed. A refused write (an engine running) changes nothing.
+   HALT alone still keeps push-pull levels. `model_v1.py` and `tools/refmodel.py` follow;
+   docs/isa-timing.md 0b, diff 36.
+6. **A passed RUN check releases the open-drain pins (owner, 19 Dec 2026, after a review of diff 5).**
+   When engine e's RUN check passes, every open-drain pin's output value in e is set to 1 (released),
+   as HALT does. Otherwise a pin that was push-pull and low when e halted, and open-drain in a new
+   config, would hold its line low from the RUN on, even if the new program never touches it. With the
+   config unchanged nothing changes (HALT already released those pins); push-pull pins keep their
+   levels. `model_v1.py` follows; docs/isa-timing.md 0b, diff 37.
 
 Text-only corrections (no semantics): `isa_v1.yaml` global word 1 "format version (4)" -> (5), the
 `per_engine` comment "image format 4" -> 5, `edge_ts_snapshot.seen` "8 + P + 33" -> "8 + P + 39";

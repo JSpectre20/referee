@@ -13,14 +13,16 @@
 idle:   tmon 1023, x16           ; 273 us without a start bit: just look again
         waitp 1, 0               ; start bit (line goes low)
         jt   idle
+.exact                           ; cycle-counted (the sampling schedule: start-bit check and 8 data samples): the assembler refuses an inserted jump or padding here (post-tag diff 4)
         mark                     ; the frame's schedule starts here
         waitd HALF               ; middle of the start bit
         tstp 1
         jc   idle                ; high again: a glitch, not a start bit
         ldrc 7                   ; 8 data bits
 bit:    waitd BIT                ; middle of the next data bit
-        shi  1                   ; SR <- {in, SR[15:1]}: after 8, the byte is SR[15:8]
+        shi  1                   ; SRI <- {in, SRI[15:1]}: after 8, the byte is SRI[15:8]
         loop bit
+.endexact
         waitd BIT                ; middle of the stop bit
         tstp 1
         jnc  idle                ; stop bit low: framing error, drop the byte

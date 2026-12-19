@@ -10,13 +10,17 @@
 # J: `judge b, flag` and flag A), slice 5 (E2: TSTS; K: TRIGQ), slice 6 (M: SEEN per timestamp register,
 # OLD-OK / YOUNG tags, the one-sided M answer, the SEEN rule), slice 7 (F: per-channel short-level taint),
 # slice 8 (W: close-edge windows, flag W), slice 9 (T: `tnow`, NOW tags, N1), slice 10 (count-only
-# stats for all 16 bounds and the poisoned counter; G: the non-PASS pulse pin, global word 7).
-# Not built (slice 11, a "should"): A and C2. Until then, on the v0.3 machine's behaviour:
-#   - opcodes CRCP, BSC (and reserved 0x1A, 0x1B) execute as NOP;
-#   - branch conditions Z, U (codes 8..11) read their flag as 0 (so !Z, !U are taken);
-#   - SHO / SHI ignore `sm` (data), CMP / PUSH ignore `o` (one shift register SR).
-# The lockstep model is tools/refmodel.py: spike/model_v1.py with one switch per later slice off
-# (BUILT = 10: only slice 11's switches are off).
+# stats for all 16 bounds and the poisoned counter; G: the non-PASS pulse pin, global word 7), SRAM step 1
+# (each program in an IHP 512x16 SRAM macro, same timing) and SRAM step 2 (post-tag diff 4: 512-word
+# programs: 9-bit JMP / LOOP targets, BR inside its own 128-word page, image format 6 with a 10-bit
+# image address, the host's bank command 'H'), slice 11 (A: separate shift registers SRO / SRI and the
+# `o` flag of CMP / PUSH, both engines; C2: the Player's CRC / parity unit: CRCP, BSC, `sho p, crc`, flag Z).
+# Not built: C3, bit stuffing (dropped, 2 Dec). Its encodings stay reserved, on both engines:
+#   - SHO / SHI with sm = 2 (stuff), and the reserved sm = 3, act as plain data (the tap included);
+#   - BSC ignores `st`; branch conditions U, !U (codes 10, 11) read U as 0 (so !U is taken).
+# On the Referee, which has no CRC unit, CRCP and BSC execute as NOP (as the reserved 0x1A, 0x1B do on
+# both engines), `sho p, crc` sends plain data and Z reads 0 (ISA-V1-DIFF 2.C2).
+# The lockstep model is tools/refmodel.py: spike/model_v1.py with only C3 switched off (BUILT = 11).
 #
 # Single source of truth. In step 2 a generator (tools/isagen.py) produces from
 # this file: the opcode include for the RTL (src/isa_defs.vh), the assembler,
@@ -32,7 +36,7 @@
 #   - Timing contract and assumption ledger: docs/isa-timing.md.
 
 isa: referee-engine
-version: "1.0-rtl-slice2"   # encodings: ISA v1.0; machine: v0.3 + docs/isa-timing.md section 0b + the RTL v1 slices built
+version: "1.0-rtl-v1-slice11"   # encodings: ISA v1.0 + post-tag diff 4 (SRAM step 2); machine: v0.3 + docs/isa-timing.md section 0b + RTL v1 slices 1-11 + SRAM steps 1-2
 word_bits: 16
 opcode_bits: [15, 11]
 
@@ -48,30 +52,37 @@ engines:                 # two since the two-engine step (docs/isa-timing.md 0b,
   # One RTL module (src/engine.v), two parameter sets. `index` is the engine number e
   # in host commands and the owner code - 1 in the global config.
   kinds:
-    # program_words: the DEFAULT sizes (RTL v1 slice 1, docs/isa-timing.md 0b diff 24). They are
-    # parameters of the chip (src/project.v REFEREE_WORDS / PLAYER_WORDS, generated from here); a
-    # hardening variant overrides them (docs/fallback.md: A 112 / 96, B 128 / 96, C 112 / 80), and the
-    # tools and tests follow the environment variables REFEREE_WORDS / PLAYER_WORDS (tools/refasm.py).
-    referee: {index: 0, program_words: 112, bounds: 16, referee_hardware: true,
+    # program_words: the DEFAULT sizes (RTL v1 slice 1, docs/isa-timing.md 0b diff 24; 512 / 512 since
+    # SRAM step 2, post-tag diff 4: each engine's program is one 512x16 SRAM). They are parameters of
+    # the chip (src/project.v REFEREE_WORDS / PLAYER_WORDS, generated from here); a hardening or test
+    # variant overrides them (docs/fallback.md: A 112 / 96, B 128 / 96, C 112 / 80; any multiple of 16,
+    # 64..512), and the tools and tests follow the environment variables REFEREE_WORDS / PLAYER_WORDS
+    # (tools/refasm.py).
+    referee: {index: 0, program_words: 512, bounds: 16, referee_hardware: true,
               doc: "engine 0: emulates and judges (snapshot, verdict block, bounds, stats, VERDICT FIFO, LOST)"}
-    player:  {index: 1, program_words: 96, bounds: 0, referee_hardware: false,
+    player:  {index: 1, program_words: 512, bounds: 0, referee_hardware: false,
               doc: "engine 1: emulates only"}
 
 machine:                 # per engine
-  pc_bits: "7 (80..128 words; 6 for a 64-word engine); pc + 1 wraps to 0 after the last word; a JMP / BR / LOOP target at or above the engine's size sets pc to 0 (ISA-V1-DIFF 7, post-tag diff 3; the assembler refuses it)"
-  program_words: "engines.kinds.*.program_words; flip-flops; written only while that engine is halted, enforced inside the engine"
+  pc_bits: "9 for a 512-word engine (post-tag diff 4; a smaller engine keeps a narrower pc: 7 for 80..128 words, 6 for 64); pc + 1 runs across 128-word pages and wraps to 0 after the last word. JMP / LOOP name an absolute 9-bit address; BR names a word in its own page ({pc[8:7], pa}). A TAKEN JMP / BR / LOOP whose target is at or above the engine's size halts the engine with PC_FAULT (ISA-V1-DIFF 7, post-tag diff 3; the assembler refuses such a target). A 512-word engine can't fault: every 9-bit target is a word"
+  program_words: "engines.kinds.*.program_words; an SRAM macro (SRAM step 1); written only while that engine is halted, enforced inside the engine"
   registers:
     X:   {bits: 16, doc: "general; first timestamp for JUDGE (+ 2-bit epoch tag EX, flag FX)"}
     Y:   {bits: 16, doc: "general; second timestamp for JUDGE (+ EY, FY)"}
-    SR:  {bits: 16, doc: "shift register (SHO/SHI/PULL/PUSH/LDSR/CMP)"}
+    SRO: {bits: 16, doc: "v1 (A, slice 11): output shift register (SHO, PULL, LDSR; CMP / PUSH with o)"}
+    SRI: {bits: 16, doc: "v1 (A, slice 11): input shift register (SHI; CMP, PUSH)"}
     RC:  {bits: 8,  doc: "repeat counter for LOOP; one level, no nesting in v0"}
     DL:  {bits: 16, doc: "SCHEDULE deadline. Changed only by MARK and WAITD."}
     TO:  {bits: 16, doc: "TIMEOUT deadline for WAITP/WAITS. Changed only by TMO and TMON."}
-  flags:                 # all testable with BR (4-bit condition c; Z, U read 0 until slice 11; W since slice 8)
+    L:    {bits: 16, doc: "v1 (C2, slice 11; Player only): CRC / parity register; 0 at RUN"}
+    POLY: {bits: 16, doc: "v1 (C2; Player only): polynomial without its top term, left-aligned; 0 at RUN"}
+    BSC:  {bits: 3,  doc: "v1 (C2; Player only): tap (2; 3 is off) and inv (1); 0 at RUN"}
+  flags:                 # all testable with BR (4-bit condition c; U, the dropped bit stuffing's, reads 0)
     T:  "1 if the last WAITP/WAITS ended by its timeout, 0 if by its event"
     C:  "last bit sampled by SHI or TSTP, or the result of CMP"
-    E:  "1 if the last PULL found the IN FIFO empty (SR unchanged)"
+    E:  "1 if the last PULL found the IN FIFO empty (SRO unchanged)"
     S:  "a snapshot is pending (taken, not yet released by REL); always 0 on the Player"
+    Z:  "v1 (C2, slice 11): L == 0, kept in its own flip-flop (Player: 1 at RUN; Referee: always 0)"
     A:  "v1 (J, E2; RTL v1 slices 4, 5): the last flag JUDGE answered CAN'T TELL (written at the end of the cycle after issue), or the last TSTS was ambiguous; 0 at RUN"
   timestamp_tags:        # copied by TSGET
     FX: "X's timestamp is unusable: stale | missed | no valid snapshot yet"
@@ -87,7 +98,7 @@ machine:                 # per engine
     VERDICT_OVF: "JUDGE found VERDICT full; entry dropped"
     IN_UNDERRUN: "a PULL found IN empty"
     PIN_FAULT:   "SET/SHO addressed a pin this engine doesn't own (no effect)"
-    PC_FAULT:    "a taken JMP / BR / LOOP named a word at or above the engine's size: the engine halted on it (ISA-V1-DIFF 7, post-tag diff 3); read and cleared by host 'Q' e 2 (not by 'Q' e 0), cleared by a new RUN"
+    PC_FAULT:    "a taken JMP / BR / LOOP named a word at or above the engine's size: the engine halted on it (ISA-V1-DIFF 7, post-tag diff 3); read and cleared by host 'Q' e 2 (not by 'Q' e 0), cleared by a new RUN. Can't fire in a 512-word engine (every 9-bit target exists): it matters for the smaller test / fallback variants"
     CRC_FAIL:    "the last RUN was refused: checksum or pin-claim check failed"
   now: {bits: 16, doc: "free-running cycle counter shared with edge_ts; read-only"}
 
@@ -132,7 +143,7 @@ edge_ts_snapshot:        # one edge_ts; one snapshot + trigger per engine
   formal: "after an accepted trigger, snapshot == edge_ts state as of the end of cycle r+1; every edge truly before the trigger edge is in it; ORD marks exactly the edges latched in cycles r-1..r+1 other than the trigger edge itself; any edge latched at r-2 or earlier is truly before the trigger; snapshot and epoch constant while S; LOST increments iff a trigger arrives while S or a capture is pending, and saturates"
 
 fifos:                   # per engine
-  IN:      {width: 8,  depth: 4, dir: host_to_engine, engine_side: "PULL: never stalls; empty -> E <- 1, SR unchanged, IN_UNDERRUN"}
+  IN:      {width: 8,  depth: 4, dir: host_to_engine, engine_side: "PULL: never stalls; empty -> E <- 1, SRO unchanged, IN_UNDERRUN"}
   OUT:     {width: 8,  depth: 4, dir: engine_to_host, engine_side: "PUSH: never stalls; full -> drop, OUT_OVF"}
   VERDICT: {width: 16, depth: 8, dir: engine_to_host, engine_side: "JUDGE: never stalls; 1 slot, or 2 with raw; full -> drop all, VERDICT_OVF"}
 
@@ -176,14 +187,14 @@ images:
     words: 8
     layout:
       0:   "magic 0x5246 ('RF') "
-      1:   "format version (5 since RTL v1 slice 1; 3 before) | engine count"
+      1:   "format version (6 since SRAM step 2; 5 since RTL v1 slice 1; 3 before) | engine count"
       2-5: "output pins 0..14 (+1 reserved): 4 bits each = {owner[1:0] (0 none, 1 engine 0, 2 engine 1, 3 none), mode[1:0]}"
       6:   "judge channel mux: 4 bits per channel (0 = ui_in default, 1..8 = uio_in[0..7])"
       7:   "v1 G (RTL v1 slice 10): the non-PASS pulse pin {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]}; the pin must be owner 3, push-pull (else both RUN checks refuse); 0 = off"
     crc: "CRC-16/CCITT-FALSE over words 0..7"
     written: "only while ALL engines are halted (enforced in hardware)"
-  per_engine:              # image format 5 (ISA v1 section 5; docs/isa-timing.md 0b, diff 24), P = program_words
-    words: "P + 39 (151 for the 112-word Referee, 135 for the 96-word Player): the image address is 8 bits"
+  per_engine:              # image format 6 (format 5 with P up to 512: post-tag diff 4, SRAM step 2), P = program_words
+    words: "P + 39 <= 551 (551 for a 512-word engine; 151 for a 112-word one): the image address is 10 bits, the host's 8-bit packet address plus the engine's bank ('H')"
     layout:                # both engines
       0..P-1:     "program"
       P..P+31:    "bounds 0..15, 2 words each: n_lo[19:4]; {n_lo[3:0], 0, is_max, width[9:0]} (ISA v1 D; Player: not stored, read 0)"
@@ -195,16 +206,23 @@ images:
     written: "only while that engine is halted"
   run_checks: >-
     RUN(e) reads the global image and engine e's image through that engine's read ports
-    (8 + P + 39 cycles: 159 for the 112-word Referee, 143 for the 96-word Player), and starts only if both CRCs match the host's
+    (8 + P + 39 cycles: 559 for a 512-word engine, ~9.3 us at 60 MHz; 159 for a 112-word one, 143 for 96), and starts only if both CRCs match the host's
     expected values AND every pin engine e claims is owned by e in the global config (so two
     engines can never drive one pin). Otherwise e stays halted and CRC_FAIL is set.
-  readback: "every word of every image and the computed CRCs, while halted"
+  readback: "every word of every image and the computed CRCs, while halted (an engine's computed CRC at image address 1023: bank 3, 'r' address 0xFF)"
   writes_only_while_halted: "enforced in hardware (write enables gated), not only by the host port"
 
 host_uart:
   default_baud: 115200   # at power-up, so any terminal or the demo board can connect
   fast: "a host command sets the divisor (applied after its reply): 1, 2 or 3 Mbaud at 60 MHz = 60, 30, 20 cycles per bit"
   drain: "a bulk read returns up to 8 VERDICT slots in one reply (count + 2 bytes per slot)"
+  bank: >-
+    SRAM step 2 (post-tag diff 4): 'H' e op bank. op 0 reads engine e's bank (ACK data = the bank), op 1 sets it
+    (0..3; NAK above 3; ACK data = the bank). The bank is the top 2 bits of engine e's 10-bit image address for
+    the following 'W' / 'w' writes and 'r' reads of that engine: address = bank * 256 + the packet's 8-bit
+    address. Reset sets both banks to 0; RUN, HALT and PC_FAULT do NOT change them (host addressing state, not
+    engine state); 'H' is accepted whether the engine runs or not (it changes nothing in the engine). Bank 0
+    is the old behaviour, so images up to 256 words load without 'H'.
 
 fields:
   p:    {bits: [3, 0],  doc: "output pin 0..14 (see pins.outputs)"}
@@ -217,7 +235,8 @@ fields:
   n:    {bits: [10, 0], doc: "unsigned cycles 0..2047; the assembler splits longer waits"}
   t:    {bits: [9, 0],  doc: "timeout count 0..1023, in units of 1 or 16 cycles (x16)"}
   x16:  {bits: [10, 10], doc: "1: t counts 16-cycle units (timeouts up to 16368 cycles)"}
-  a:    {bits: [6, 0],  doc: "v1: program address 0..127 (the engine's size: Referee 112 or 128, Player 96)"}
+  a:    {bits: [8, 0],  doc: "post-tag diff 4 (SRAM step 2): JMP / LOOP target, an absolute program address 0..511 (bits 8:7 were 0 before: old encodings keep their meaning); at or above the engine's size: PC_FAULT"}
+  pa:   {bits: [6, 0],  doc: "post-tag diff 4: BR target inside the BR's own 128-word page: target = {pc[8:7] of the BR's address, pa} (the tag's `a` of BR, same bits); the assembler turns a BR to another page into `br !c, skip; jmp target; skip:`"}
   c:    {bits: [10, 7], doc: "v1: branch condition, 4 bits: 0 T, 1 !T, 2 C, 3 !C, 4 E, 5 !E, 6 S, 7 !S, 8 Z, 9 !Z, 10 U, 11 !U, 12 A, 13 !A, 14 W, 15 !W (W: the head snapshot's trigger edge is CLOSE to an edge of another channel, before or after it: see TWIN)"}
   imm:  {bits: [7, 0],  doc: "8-bit immediate"}
   r:    {bits: [5, 5],  doc: "0: X, 1: Y"}
@@ -225,10 +244,10 @@ fields:
   e:    {bits: [3, 2],  doc: "0: rising edge, 1: falling edge, 2: last edge (whichever was latched later; TSGET only), 3: v1: any edge (TRIG, TRIGQ); in TSGET v1 (T): NOW (`tnow r`; ch must be 0)"}
   b:    {bits: [3, 0],  doc: "bounds-table entry 0..15 (stats for 0..3)"}
   # v1 candidates
-  sm:   {bits: [6, 5],  doc: "C2/C3: SHO / SHI mode: 0 data, 1 crc (SHO only), 2 stuff; other values reserved (as data)"}
+  sm:   {bits: [6, 5],  doc: "C2/C3: SHO / SHI mode: 0 data, 1 crc (SHO only), 2 stuff (C3: not built, acts as data); other values reserved (as data)"}
   tap:  {bits: [1, 0],  doc: "C2: bit stream the CRC register and the run counter follow: 0 off, 1 the bits SHO sends, 2 the bits SHI samples"}
   init: {bits: [3, 2],  doc: "C2: 0 keep L, 1 L <- 0, 2 L <- all ones in the CRC's own bits (bit 15 down to POLY's lowest set bit; load POLY first); 1 and 2 also clear the run counter"}
-  st:   {bits: [5, 4],  doc: "C3: stuffing rule: 0 none, 1 can (after 5 equal bits), 2 usb (after 6 ones). Only while tap is sho or shi: with tap off the run counter stands still and U is 0"}
+  st:   {bits: [5, 4],  doc: "C3, NOT BUILT (ignored): stuffing rule: 0 none, 1 can (after 5 equal bits), 2 usb (after 6 ones). Only while tap is sho or shi: with tap off the run counter stands still and U is 0"}
   inv:  {bits: [6, 6],  doc: "C2: for CRCs sent inverted (USB): invert the CRC bits `sho p, crc` sends, and the tapped bits on their way into L. Firmware sets it (with init keep) only for the CRC field, never for the data"}
   tm:   {bits: [7, 4],  doc: "E1: judge-channel mask (bit i = channel i)"}
   lv:   {bits: [8, 8],  doc: "K: the level the qualifying channel must have"}
@@ -276,9 +295,9 @@ instructions:
   - {name: SET,   opcode: 0x02, syntax: "set p, v",       cycles: 1, pad_latency: 1,
      semantics: "pin p <- v if this engine owns p (else no effect, PIN_FAULT). Push-pull: drive v. Open-drain: v=0 drives low, v=1 releases."}
   - {name: SHO,   opcode: 0x03, syntax: "sho p[, msb][, sm]",   cycles: 1, pad_latency: 1,
-     semantics: "v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts"}
+     semantics: "v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3, NOT BUILT: acts as data) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts"}
   - {name: SHI,   opcode: 0x04, syntax: "shi q[, msb][, sm]",   cycles: 1,
-     semantics: "v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts"}
+     semantics: "v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3, NOT BUILT: acts as data) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts"}
   - {name: TSTP,  opcode: 0x05, syntax: "tstp q",         cycles: 1, semantics: "C <- in[q]"}
   - {name: MARK,  opcode: 0x06, syntax: "mark",           cycles: 1, semantics: "DL <- NOW"}
   - {name: TMO,   opcode: 0x07, syntax: "tmo t[, x16]",   cycles: 1, semantics: "TO <- DL + t * (x16 ? 16 : 1) (timeout relative to the schedule)"}
@@ -290,8 +309,8 @@ instructions:
      semantics: "until S (T <- 0) or NOW - TO >= 0 (T <- 1); snapshot wins a tie; DL and TO unchanged",
      player: "S is never set: waits until NOW - TO >= 0, then T <- 1 (a pure timeout wait)"}
   - {name: JMP,   opcode: 0x0B, syntax: "jmp a",          cycles: 1, semantics: "pc <- a"}
-  - {name: BR,    opcode: 0x0C, syntax: "br c, a",        cycles: 1,
-     semantics: "if condition c: pc <- a. Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W))"}
+  - {name: BR,    opcode: 0x0C, syntax: "br c, pa",       cycles: 1,
+     semantics: "if condition c: pc <- {pc[8:7], pa} (post-tag diff 4: the target is in the BR's own 128-word page). Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W))"}
   - {name: LOOP,  opcode: 0x0D, syntax: "loop a",         cycles: 1, semantics: "if RC != 0: RC <- RC - 1, pc <- a; else fall through (v1: one counter; B, a second one, dropped 18 Nov)"}
   - {name: LDRC,  opcode: 0x0E, syntax: "ldrc imm",       cycles: 1, semantics: "RC <- imm"}
   - {name: LDSR,  opcode: 0x0F, syntax: "ldsr imm[, hi]", cycles: 1, semantics: "v1 (A): SRO[7:0] (or SRO[15:8]) <- imm"}
@@ -315,7 +334,7 @@ instructions:
   - {name: CRCP,  opcode: 0x18, syntax: "crcp imm[, hi]", cycles: 1,
      semantics: "C2: POLY[7:0] (or POLY[15:8]) <- imm. POLY is the generator polynomial without its top term, left-aligned in 16 bits (CRC-15 0x4599 -> 0x8B32; parity -> 0x8000)"}
   - {name: BSC,   opcode: 0x19, syntax: "bsc tap[, init][, st][, inv]", cycles: 1,
-     semantics: "C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule. Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due)"}
+     semantics: "C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule (C3, NOT BUILT: ignored, and U reads 0). Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due)"}
   - {name: TRIGQ, opcode: 0x1F, syntax: "trigq tm, e, ch, lv", cycles: 1,
      semantics: "K: a second trigger term, level-qualified: any channel in the mask tm, edge e (rise, fall or any), but only if channel ch is at level lv in the cycle the edge is reported. TRIG clears this term. (I2C: `trig CH1, any` + `trigq CH0, any, 1, 1` = every SCL edge, and SDA edges only while SCL is high: START and STOP. Data edges never trigger.) An edge within a cycle of a change on the qualifying channel is only reported as ambiguous if that channel's edges are armed too, or the program tests `tsts ch, level`: arm the qualifying channel"}
   - {name: RESYNC, opcode: 0x1D, syntax: "resync",        cycles: 1,

@@ -102,7 +102,7 @@ module tb_pf;
   always @(dut.u_chip.ui_in[4]) j_sda_edges = j_sda_edges + 1;
 
   // ---------------------------------------------------------------- host side
-  reg [31:0] pkts[0:255];
+  reg [31:0] pkts[0:1023];
   integer npkt;
   reg [7:0] r0, r1;
 
@@ -187,8 +187,16 @@ module tb_pf;
       $finish;
     end
     npkt = 0;
-    while (npkt < 256 && $fscanf(fd, "%h\n", pkts[npkt]) == 1) npkt = npkt + 1;
+    while (npkt < 1024 && $fscanf(fd, "%h\n", pkts[npkt]) == 1) npkt = npkt + 1;
+    if (!$feof(fd)) begin
+      $display("FAIL: more than 1024 host packets in packets.hex, or a line that is not hex");
+      $finish;
+    end
     $fclose(fd);
+    if (pkts[npkt-1] !== 32'h52000100) begin
+      $display("FAIL: the last packet is not the RUN of engine 0 (the load was cut short?)");
+      $finish;
+    end
     $display("%0d host packets", npkt);
 
     wait (dut.chip_rst_n === 1'b1);

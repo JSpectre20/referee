@@ -7,13 +7,13 @@
  * 0b, diff 24), in one of two configurations chosen by parameters
  * (docs/isa-timing.md 0b, diffs 17-20):
  *
- *   REFEREE = 1, PROG_WORDS = 112 (or 128)  engine 0, the "Referee": program,
+ *   REFEREE = 1, PROG_WORDS = 512 (or 112, 128)  engine 0, the "Referee": program,
  *       16-entry bounds table, claimed-pin mask, the 6 image configuration
  *       words (TWIN / SHORT, ISA v1 2.W / 2.F: stored and checked, not yet
  *       used), registers and flags, the snapshot of edge_ts with its trigger,
  *       JUDGE with the proved verdict rule and the stats, the IN / OUT /
  *       VERDICT FIFOs, LOST, and the RUN check.
- *   REFEREE = 0, PROG_WORDS = 96 (or 80)  engine 1, the "Player": it only emulates.
+ *   REFEREE = 0, PROG_WORDS = 512 (or 96, 80)  engine 1, the "Player": it only emulates.
  *       No referee hardware at all: no snapshot or trigger, no verdict block,
  *       no bounds table, no stats, no VERDICT FIFO, no LOST. It still sees the
  *       four judge channels as inputs 12..15 (their synchronized levels, which
@@ -31,17 +31,22 @@
  * FIFO, JUDGE pipeline, bounds, LOST, trigger, timestamp tags, X and Y) have
  * no fanout and synthesis removes them. Checked in the synthesized netlist.
  *
- * Program size and addresses. The ISA's address field `a` stays 6 bits
- * (0..63) until ISA v1's C1. A pc of 7 bits counts 0..PROG_WORDS-1, wrapping
- * to 0 after the last word: words 64.. run by falling through from word 63,
- * and JMP / BR / LOOP reach only 0..63. ISA v1 widens `a` to 7 bits; then
- * every program written today keeps its meaning and nothing in the pc or the
- * fetch path changes.
+ * Program size and addresses (post-tag diff 4, SRAM step 2: ISA-V1-DIFF 7,
+ * docs/isa-timing.md 0b diff 34). The pc counts 0..PROG_WORDS-1 (9 bits for
+ * 512 words; a smaller engine keeps a narrower pc) and wraps to 0 after the
+ * last word; pc + 1 runs straight across the 128-word pages. JMP and LOOP
+ * name an absolute 9-bit address (bits 8:0; bits 8:7 were 0 in every older
+ * program, so old encodings keep their meaning). BR has only bits 6:0 (its
+ * condition is in 10:7): its target is {pc[8:7], pa}, a word of the BR's own
+ * page; the assembler turns a BR to another page into `br !c, skip; jmp t`.
+ * A taken jump to a word at or above PROG_WORDS halts with PC_FAULT (post-tag
+ * diff 3): impossible in a 512-word engine, where synthesis removes it.
  *
- * Image format 5 (both engines, P = PROG_WORDS): words 0..P-1 program,
+ * Image format 6 (both engines, P = PROG_WORDS): words 0..P-1 program,
  * P..P+31 bounds (2 words each), P+32 the claimed-pin mask, P+33..P+36 TWIN
- * of channels 0..3, P+37..P+38 SHORT: P + 39 words, so the image address is
- * 8 bits (151 words at 112, 167 at 128). The Player stores only its program
+ * of channels 0..3, P+37..P+38 SHORT: P + 39 words (551 at 512), so the image
+ * address is 10 bits (the host port's 8-bit packet address plus the engine's
+ * bank, src/host_port.v 'H'; format 5 was the same with 8 bits). The Player stores only its program
  * and the mask: its bound and configuration words read as 0, so its image
  * passes the RUN check only with 0 there (the assembler writes 0). The
  * configuration words keep 12 bits ({fall[11:6], rise[5:0]} /
@@ -58,10 +63,15 @@
  *     registers, which then hold the state latched at the end of r+1. ORD
  *     marks edges latched in r-1..r+1, except the trigger edge itself.
  *   - RUN: the check reads 8 global + P + 39 engine words (8 + P + 39 cycles:
- *     159 for the 112-word Referee, 143 for the 96-word Player); on success the
+ *     559 for a 512-word engine, 159 for 112, 143 for 96); on success the
  *     first instruction issues 8 + P + 40 cycles after the RUN strobe. The
  *     pass / fail decision is made one cycle ahead and registered (start_r), so
  *     the RUN start that clears ~700 registers comes from a flip-flop.
+ *   - SHO / PULL / LDSR use the output shift register SRO, SHI the input one SRI;
+ *     CMP / PUSH read SRI, or SRO with `o` (ISA v1 A, both engines). The CRC /
+ *     parity unit (ISA v1 C2: CRCP, BSC, `sho p, crc`, flag Z) is the Player's
+ *     only; on the Referee CRCP and BSC do nothing, `sho p, crc` sends plain
+ *     data and Z reads 0.
  *   - JUDGE (Referee) takes two pipeline cycles but issues in one, back to
  *     back: cycle 1 (the issue cycle) latches m = Y - X, the tags and both
  *     bound words; cycle 2 computes the verdict and does the push,
@@ -75,9 +85,10 @@
 module engine #(
     // 1: engine 0, the Referee (all referee hardware); 0: engine 1, the Player
     parameter integer REFEREE = 1,
-    // program words: a multiple of 16, 64..128 (Referee 112 or 128, Player 96
-    // or 80). The image is PROG_WORDS + 39 words (format 5, 8-bit address)
-    parameter integer PROG_WORDS = 112,
+    // program words: a multiple of 16, 64..512 (the chip: 512 / 512 since SRAM
+    // step 2; test and fallback variants 112, 128, 96, 80). The image is
+    // PROG_WORDS + 39 words (format 6, 10-bit address)
+    parameter integer PROG_WORDS = 512,
     // 1: stats keep min / max of m (bounds 0..3); 0: counts only (min / max
     // read 0). Referee only (the Player has no stats)
     parameter integer STATS_MINMAX = 1
@@ -118,9 +129,9 @@ module engine #(
 
     // host side
     input  wire        h_we,
-    input  wire [ 7:0] h_addr,
+    input  wire [ 9:0] h_addr,   // image address (format 6: 10 bits)
     input  wire [15:0] h_wdata,
-    input  wire [ 7:0] h_raddr,
+    input  wire [ 9:0] h_raddr,
     output wire [15:0] h_rdata,
     input  wire        h_crc_we,
     input  wire [15:0] h_crc,
@@ -200,7 +211,8 @@ module engine #(
   localparam integer F_N_HI = 10, F_N_LO = 0;
   localparam integer F_T_HI = 9, F_T_LO = 0;
   localparam integer F_X16_HI = 10, F_X16_LO = 10;
-  localparam integer F_A_HI = 6, F_A_LO = 0;
+  localparam integer F_A_HI = 8, F_A_LO = 0;
+  localparam integer F_PA_HI = 6, F_PA_LO = 0;
   localparam integer F_C_HI = 10, F_C_LO = 7;
   localparam integer F_IMM_HI = 7, F_IMM_LO = 0;
   localparam integer F_R_HI = 5, F_R_LO = 5;
@@ -261,57 +273,31 @@ module engine #(
   // END GENERATED
 
   localparam [1:0] ST_HALTED = 2'd0, ST_CHECK = 2'd1, ST_RUN = 2'd2;
-  // pc width: 6 bits for 64 words, 7 for 80..128
+  // pc width: 6 bits for 64 words, 7 for 80..128, 8 for 144..256, 9 for 272..512
   localparam integer PC_W = $clog2(PROG_WORDS);
-  // the program is read in banks of 16 words, each addressed by its own pc copy
-  localparam integer NBANK = PROG_WORDS / 16;
-  // Image format 5 (ISA v1 section 5; docs/isa-timing.md 0b, diff 24): program,
-  // 16 bounds x 2 words, the claimed-pin mask, 6 configuration words, for BOTH
-  // engines (the Player stores only the program and the mask). P + 39 words:
-  // up to 167, so the image address is 8 bits ('W' / 'w' carry it in A).
+  // Image format 6 (format 5, ISA v1 section 5 / docs/isa-timing.md 0b diff 24,
+  // with P up to 512: post-tag diff 4, 0b diff 34): program, 16 bounds x 2
+  // words, the claimed-pin mask, 6 configuration words, for BOTH engines (the
+  // Player stores only the program and the mask). P + 39 words: up to 551, so
+  // the image address is 10 bits (the host port adds the engine's bank to the
+  // 8-bit address 'W' / 'w' / 'r' carry).
   localparam integer IMG_WORDS = PROG_WORDS + 39;
-  // the layout as 8-bit constants for the address compares (all < 256)
-  localparam [7:0] PW = PROG_WORDS[7:0];  // first word after the program
-  localparam [7:0] BND_END = PW + 8'd32;  // first word after the bounds
-  localparam [7:0] CLAIMS_ADDR = PW + 8'd32;  // the claimed-pin mask
-  localparam [7:0] CFG_ADDR = PW + 8'd33;  // TWIN 0..3, then SHORT 0..1
-  localparam [7:0] IMG_END = IMG_WORDS[7:0];  // first word after the image (P + 39)
-  localparam [7:0] CHECK_LAST = IMG_END + 8'd7;  // 8 global + P + 39 engine words
+  // the layout as 10-bit constants for the address compares (all < 1024)
+  localparam [9:0] PW = PROG_WORDS[9:0];  // first word after the program
+  localparam [9:0] BND_END = PW + 10'd32;  // first word after the bounds
+  localparam [9:0] CLAIMS_ADDR = PW + 10'd32;  // the claimed-pin mask
+  localparam [9:0] CFG_ADDR = PW + 10'd33;  // TWIN 0..3, then SHORT 0..1
+  localparam [9:0] IMG_END = IMG_WORDS[9:0];  // first word after the image (P + 39)
+  localparam [9:0] CHECK_LAST = IMG_END + 10'd7;  // 8 global + P + 39 engine words (558 at 512)
   // pc + 1, wrapping to 0 after the last word. For 64 / 128 words that is the
   // plain increment; for 80, 96, 112 the wrap is a compare
   localparam integer POW2 = (PROG_WORDS == (1 << PC_W)) ? 1 : 0;
 
   // ---------------------------------------------------------------------------
-  // Image (flip-flops; contents undefined until loaded: the CRC check guards RUN)
-  // ---------------------------------------------------------------------------
-  reg [15:0] prog [0:PROG_WORDS-1];
-  // Every program word at a constant index, for the two read ports (fetch and
-  // readback). The ports select from these wires with explicit muxes (mux16)
-  // and never index `prog` with a register. Why: for a read `prog[reg]`, Yosys's
-  // memory_dff absorbs the address register into the read port and rebuilds it
-  // as ONE register for all banks, so the per-bank address copies below (kept)
-  // ended up driving nothing. That was so in every hardened netlist up to run
-  // 46853949136: one copy drove the ~400 loads of all banks, the others drove
-  // zero. test/tools/test_fanout.py checks the synthesized netlist.
-  wire [16*PROG_WORDS-1:0] prog_w;
-  genvar kw;
-  generate
-    for (kw = 0; kw < PROG_WORDS; kw = kw + 1) begin : g_word
-      assign prog_w[16*kw+:16] = prog[kw];
-    end
-  endgenerate
-  // word s of a 16-word bank
-  function [15:0] mux16(input [255:0] v, input [3:0] s);
-    reg [127:0] a;
-    reg [63:0] b;
-    reg [31:0] c;
-    begin
-      a = s[3] ? v[255:128] : v[127:0];
-      b = s[2] ? a[127:64] : a[63:0];
-      c = s[1] ? b[63:32] : b[31:0];
-      mux16 = s[0] ? c[31:16] : c[15:0];
-    end
-  endfunction
+  // Image. The program is in an SRAM macro (src/pmem.v, instantiated with the
+  // next pc below: "Program memory"); the bounds, the claimed-pin mask and the
+  // configuration words stay in flip-flops (hardware reads some of them in
+  // every cycle). Contents are undefined until loaded: the CRC check guards RUN.
   // Bounds table: Referee only. In the Player it is never written (REFEREE gates
   // the write) and nothing reads it, so synthesis removes it.
   reg [15:0] bnd  [0:31];
@@ -322,7 +308,7 @@ module engine #(
   reg [11:0] cfg  [0:5];
 
   reg [ 1:0] st;
-  reg [ 7:0] chk_idx;
+  reg [ 9:0] chk_idx;  // RUN check word 0..CHECK_LAST (10 bits since format 6)
   reg [15:0] crc_exp_e;
 
   assign halted   = (st == ST_HALTED);
@@ -330,58 +316,43 @@ module engine #(
   assign checking = (st == ST_CHECK);
 
   // Image word for the RUN check and host readback (both only while not
-  // running: the host port NAKs a readback unless halted). Program words are
-  // read through their OWN 64:1 mux here, separate from the fetch port below.
-  // The two were one shared port until the first 8x4 hardening run (12 Nov
-  // 2026): sharing put a `running ? pc : img_addr` select in front of the
-  // fetch mux, and that select (the `running` flop fanned out through six
-  // buffers, about 4.5 ns at the slow corner) was the only path group that
-  // missed 60 MHz. At 33% of 8x4 the second mux (about 13,000 um2) is cheap.
-  // Nothing on this side is timing-critical: chk_idx and h_raddr are
-  // registers, and the result feeds the CRC register or the host reply.
-  // (The Player's mux is 96:1; words 96..127 don't exist, and the claimed-pin
-  // mask at 96 is picked before the program mux's output is used.)
+  // running: the host port NAKs a readback unless the engine is halted, and
+  // was halted in the previous cycle too). Program words come from the program
+  // memory (src/pmem.v), which is given ra_d while the engine is halted or
+  // checking, so its output is the word at ra; the other image words (bounds,
+  // claims, configuration) are flip-flops picked by ra below.
   //
-  // The address is REGISTERED (ra), with one kept copy of its low 4 bits per
-  // 16-word bank, the structure the fetch port got on 13 Nov. Why: in the first
-  // two-engine hardening run with the host-port fix (44226517009, 18 Nov) the
-  // one path that missed 60 MHz (-0.19 ns at the slow corner) went from the host
-  // read address through ~4.5 ns of fan-out buffers into this mux (96 words in
-  // the Player) and on through the CRC update. ra loads the address of the word
-  // to read in the NEXT cycle, so nothing changes in the RUN check's schedule:
+  // The address is REGISTERED (ra): in the first two-engine hardening run with
+  // the host-port fix (44226517009, 18 Nov) the one path that missed 60 MHz
+  // went from the host read address through ~4.5 ns of fan-out buffers into the
+  // (then flip-flop) program mux. ra loads the address of the word to read in
+  // the NEXT cycle, so nothing changes in the RUN check's schedule:
   //   - RUN accepted (the check starts next cycle with chk_idx 0): 0 - 8;
   //   - during the check: chk_idx + 1 - 8, the next check word;
   //   - otherwise: the host's read address. That is packet byte B, which arrived
   //     at least a UART byte time (>= 20 cycles) before the packet completes, so
   //     ra already holds it when the host port reads h_rdata: no reply change.
-  // Formal (12b): the copies always equal ra, and during the check ra is always
-  // chk_idx - 8, the word the check means to read (docs/isa-timing.md 0b, diff 22).
-  reg [7:0] ra;
-  wire [7:0] ra_d = (h_run && halted) ? 8'd248   // 0 - 8 (mod 256)
-                  : checking ? (chk_idx - 8'd7)  // (chk_idx + 1) - 8
+  // The first halted cycle after a run or a failed check is the exception: the
+  // memory was last given pc_d (or the check's address), so the host port NAKs
+  // an engine readback in that cycle (src/host_port.v, rd_ok). Formal (12b):
+  // during the check ra is always chk_idx - 8, the word the check means to read,
+  // and the memory holds the word at ra; while halted for two cycles (no write
+  // in between), the memory holds the word at ra (docs/isa-timing.md 0b, diff 22).
+  reg [9:0] ra;
+  wire [9:0] ra_d = (h_run && halted) ? 10'd1016  // 0 - 8 (mod 1024)
+                  : checking ? (chk_idx - 10'd7)  // (chk_idx + 1) - 8
                   : h_raddr;
-  always @(posedge clk) ra <= !rst_n ? 8'd0 : ra_d;
-  wire [7:0] img_addr = ra;
-  wire [16*NBANK-1:0] rq;   // bank k's word at rq[16k +: 16], each bank read by its own copy
-  wire [4*NBANK-1:0] ra_copies;
-  genvar kr;
-  generate
-    for (kr = 0; kr < NBANK; kr = kr + 1) begin : g_rbank
-      // one (* keep *) process per copy, as the pc copies (opt_merge would fold them)
-      (* keep *) reg [3:0] ra_q;
-      (* keep *) always @(posedge clk) ra_q <= !rst_n ? 4'd0 : ra_d[3:0];
-      assign rq[16*kr+:16] = mux16(prog_w[256*kr+:256], ra_q);
-      assign ra_copies[4*kr+:4] = ra_q;
-    end
-  endgenerate
-  // (banks beyond the program, e.g. bank 7 of a 112-word engine, do not exist:
-  // ra >= PW reads the words after the program, picked below before rb_word
-  // is used)
-  wire [15:0] rb_word = rq[16*ra[PC_W-1:4]+:16];  // readback / RUN-check port
+  always @(posedge clk) ra <= !rst_n ? 10'd0 : ra_d;
+  wire [9:0] img_addr = ra;
+  // The program word at ra comes from the program memory: while halted or
+  // checking, it is given ra_d (the next ra) as its address, so its output in
+  // this cycle is the word at ra (see "Program memory" below).
+  wire [15:0] pm_q;
+  wire [15:0] rb_word = pm_q;  // readback / RUN-check port (valid for ra < PW)
   // offsets into the bounds and the configuration words (PW is a multiple of 16
   // but not always of 32, so the bound index needs the subtraction)
-  wire [7:0] rb_boff = img_addr - PW;
-  wire [7:0] rb_coff = img_addr - CFG_ADDR;
+  wire [9:0] rb_boff = img_addr - PW;
+  wire [9:0] rb_coff = img_addr - CFG_ADDR;
   reg  [15:0] img_word;
   always @(*) begin
     if (img_addr < PW) img_word = rb_word;
@@ -406,12 +377,12 @@ module engine #(
     endcase
   endfunction
 
-  wire [7:0] wr_boff = h_addr - PW;
-  wire [7:0] wr_coff = h_addr - CFG_ADDR;
+  wire [9:0] wr_boff = h_addr - PW;
+  wire [9:0] wr_coff = h_addr - CFG_ADDR;
   always @(posedge clk) begin
     if (h_we && halted) begin
-      if (h_addr < PW) prog[h_addr[PC_W-1:0]] <= h_wdata;
-      else if (REFEREE != 0 && h_addr < BND_END) bnd[wr_boff[4:0]] <= h_wdata;
+      // (program words, h_addr < PW, are written into the SRAM: pm_we below)
+      if (REFEREE != 0 && h_addr >= PW && h_addr < BND_END) bnd[wr_boff[4:0]] <= h_wdata;
       else if (h_addr == CLAIMS_ADDR) claims <= h_wdata;
     end
   end
@@ -443,32 +414,31 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Registers
   // ---------------------------------------------------------------------------
-  // The pc, plus copies of its bits that only address the program read port.
-  // Fetching reads 64 to 128 words x 16 bits, so a single pc bit drove ~100 mux
-  // inputs through a chain of 9 small buffers: 4.8 ns at the slow corner, the
-  // first third of the critical path. So each 16-word bank has its own copies
-  // of pc[3:0], and the upper bits pick the bank.
-  //
-  // The 112-word Referee (7 banks) still missed 60 MHz by 0.14 ns (hardening
-  // run 46853949136, 2 December 2026). In its worst path one copy per bank
-  // still took 4.4 ns (5 buffers in a row), and then one fetched bit, which
-  // also drives the whole datapath, took another 5.4 ns before the next-pc
-  // logic even started. Hence:
-  //   - two copies of pc[3:0] per bank, one per half of the instruction word
-  //     (g_bank below), each with half the load;
-  //   - pc_sel, a copy of the upper bits that picks the bank for the next-pc
-  //     logic only (instr_n below), so the pc loop does not wait for nets that
-  //     drive the datapath.
-  // All copies load the same next pc (pc_d) in every cycle; (* keep *) stops
-  // synthesis from merging the identical flip-flops back into one (one kept
-  // process per copy), and formal asserts the copies always equal pc.
+  // The pc. (Until the SRAM program memory, the pc had kept copies, one per
+  // 16-word bank of the flip-flop program, to split its fanout into the fetch
+  // muxes; the SRAM takes the next pc on its address pins instead.)
   reg [PC_W-1:0] pc;
-  wire [8*NBANK-1:0] pc_copies;  // every bank's two copies of pc[3:0], for formal and lint
-  reg [15:0] X, Y, SR, DL, TO;
+  reg [15:0] X, Y, DL, TO;
+  // ISA v1 A (slice 11): two shift registers. SRO, the output one: SHO shifts it
+  // out, PULL and LDSR load it. SRI, the input one: SHI shifts it in. CMP and
+  // PUSH read SRI, or SRO with their `o` flag (a host byte, a constant).
+  reg [15:0] SRO, SRI;
+  // ISA v1 C2 (slice 11), the Player's CRC / parity unit (next state: "CRC /
+  // parity unit" below): L the CRC register, POLY the polynomial without its top
+  // term, left-aligned, bs_tap the stream L follows (0 off, 1 the bits SHO
+  // sends, 2 the bits SHI samples), bs_inv, and flag Z = (L == 0), a flip-flop
+  // of its own. All constant 0 in the Referee, which has no such unit.
+  reg [15:0] L, POLY;
+  reg [1:0] bs_tap;
+  reg bs_inv, Z;
   reg [7:0] RC;
   reg T, C, E;
   reg A;  // ISA v1 flag A: the last flag JUDGE (J) or TSTS (E2) could not tell
   reg wd_stall;
+  // the RUN start (the check's last cycle, the check passed: registered, see "RUN check
+  // decision"), declared here because logic above its definition uses it
+  reg start_r;
+  wire start;
   reg FX, OX, FY, OY;
   reg [1:0] EX, EY;
   // ISA v1 M tags of X / Y, loaded by TSGET (own block below): KX OLD-OK (stale,
@@ -545,39 +515,16 @@ module engine #(
   // ---------------------------------------------------------------------------
   // Program read port (fetch) and decode
   // ---------------------------------------------------------------------------
-  // It always reads word pc of the program: nothing but the pc and its copies is in front
-  // of the mux (no `running`, no host address). Bank k (words 16k..16k+15)
-  // is addressed by its own pc copies, then pc[PC_W-1:4] picks the bank. While
-  // the engine is not running the fetched word is ignored (every use below is
-  // gated by `issue`, which implies running), so it does not matter what the
-  // pc points at. (In the Player, pc[6:4] = 6 or 7 would select no bank; the pc
-  // never gets there: formal asserts pc < PROG_WORDS.)
-  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and every copy (computed below)
-  wire [16*NBANK-1:0] pq;  // bank k's word at pq[16k +: 16]
-  genvar k;
-  generate
-    for (k = 0; k < NBANK; k = k + 1) begin : g_bank
-      // One (* keep *) process per copy: Yosys's opt_merge would otherwise fold
-      // flip-flops with identical inputs into one (a keep on the reg alone only
-      // keeps the wire name, which then becomes `assign pc_l = pc`). Checked in
-      // the synthesized netlist (docs/rtl-v1-plan.md, "Timing fix").
-      (* keep *) reg [3:0] pc_l;  // addresses the low byte of this bank's words
-      (* keep *) reg [3:0] pc_h;  // addresses the high byte
-      (* keep *) always @(posedge clk) pc_l <= pc_d[3:0];
-      (* keep *) always @(posedge clk) pc_h <= pc_d[3:0];
-      wire [15:0] word_l = mux16(prog_w[256*k+:256], pc_l);
-      wire [15:0] word_h = mux16(prog_w[256*k+:256], pc_h);
-      assign pq[16*k+:16] = {word_h[15:8], word_l[7:0]};
-      wire _unused_w = &{1'b0, word_l[15:8], word_h[7:0]};  // the halves the other copy reads
-      assign pc_copies[8*k+:8] = {pc_h, pc_l};
-    end
-  endgenerate
-  wire [15:0] instr = pq[16*pc[PC_W-1:4]+:16];
-  // The same word again, for the next-pc logic only (op_n, f_a_n, ... at pc_d
-  // below): its own bank select and its own copy of the fields.
-  (* keep *) reg [PC_W-5:0] pc_sel;
-  (* keep *) always @(posedge clk) pc_sel <= pc_d[PC_W-1:4];
-  wire [15:0] instr_n = pq[16*pc_sel+:16];
+  // The fetched word is the program memory's output (pm_q, src/pmem.v): while
+  // the engine runs, the memory was given pc_d (the next pc) on the previous
+  // clock edge, so pm_q is the word at pc in every running cycle (formal 12).
+  // While the engine is not running the fetched word is ignored (every use
+  // below is gated by `issue`, which implies running).
+  reg  [PC_W-1:0] pc_d;  // next pc (0 in reset), loaded by pc and given to the program memory (computed below)
+  wire [15:0] instr = pm_q;
+  // the next-pc logic's view of the same word (one net since the SRAM; it was
+  // a separate copy of the flip-flop fetch mux before)
+  wire [15:0] instr_n = pm_q;
   wire [ 4:0] op = instr[15:11];
   wire [ 3:0] f_p = instr[F_P_HI:F_P_LO];
   wire [ 3:0] f_q = instr[F_Q_HI:F_Q_LO];
@@ -598,37 +545,60 @@ module engine #(
   wire [ 3:0] f_b = instr[F_B_HI:F_B_LO];
   wire        f_lv = instr[F_LV_HI];
   wire [ 1:0] f_w = instr[F_W_HI:F_W_LO];
+  wire        f_o = instr[F_O_HI];
+  wire [ 1:0] f_sm = instr[F_SM_HI:F_SM_LO];
+  wire [ 1:0] f_tap = instr[F_TAP_HI:F_TAP_LO];
+  wire [ 1:0] f_init = instr[F_INIT_HI:F_INIT_LO];
+  wire        f_inv = instr[F_INV_HI];
 
   wire        issue = running && !(wd_stall && $signed(now - DL) < 0);
   wire        in_bit = in_sync[f_q];
   wire        timed_out = $signed(now - TO) >= 0;
   wire [PC_W-1:0] pc_last = PW[PC_W-1:0] - 1'b1;  // (PW[5:0] - 1 = 63 for 64 words)
   wire [PC_W-1:0] pc_inc = (POW2 != 0 || pc != pc_last) ? pc + 1'b1 : {PC_W{1'b0}};
-  // jump / branch / loop target: the 7-bit field (ISA v1 C1). A TAKEN jump to
-  // a target at or above the engine's size (an engine of 80, 96 or 112 words,
-  // or a 64-word test engine) halts the engine as HALT does, with the pc on
-  // the jump, and sets the sticky PC_FAULT (ISA-V1-DIFF 7, post-tag diff 3,
-  // owner 2 Dec: a bad image fails loudly; the assembler refuses such a
-  // target). So pc < PROG_WORDS always holds.
-  // (From instr_n: only the next pc and the fault use the target.)
-  wire [7:0] f_a8 = {1'b0, instr_n[F_A_HI:F_A_LO]};  // (8 bits: wide enough for any PC_W)
-  wire        tgt_bad = !(f_a8 < PW);
-  wire [PC_W-1:0] tgt = tgt_bad ? pc : f_a8[PC_W-1:0];
+  // Jump targets (post-tag diff 4, SRAM step 2). JMP / LOOP: the 9-bit
+  // absolute field `a` (bits 8:0). BR: {pc[8:7], pa}, the word `pa` (bits 6:0)
+  // of the BR's own 128-word page (pc9: the pc zero-extended to 9 bits, so in
+  // an engine of 128 words or fewer the page is always 0, as before). Two
+  // separate targets, so neither needs a mux on the opcode: the next-pc case
+  // below picks one. A TAKEN jump to a target at or above the engine's size
+  // (80..496 words, or a 64-word test engine) halts the engine as HALT does,
+  // with the pc on the jump, and sets the sticky PC_FAULT (ISA-V1-DIFF 7,
+  // post-tag diff 3, owner 2 Dec: a bad image fails loudly; the assembler
+  // refuses such a target). In a 512-word engine no 9-bit target is bad: both
+  // compares are constant 0 and synthesis removes the fault logic. So
+  // pc < PROG_WORDS always holds. (From instr_n: only the next pc and the
+  // fault use the targets.)
+  wire [15:0] pc16 = {{(16 - PC_W) {1'b0}}, pc};  // (zero-extended; PC_W <= 9)
+  wire [8:0] tgt_j9 = instr_n[F_A_HI:F_A_LO];  // JMP, LOOP
+  wire [8:0] tgt_b9 = {pc16[8:7], instr_n[F_PA_HI:F_PA_LO]};  // BR: inside its own page
+  wire        tgt_j_bad = !({1'b0, tgt_j9} < PW);
+  wire        tgt_b_bad = !({1'b0, tgt_b9} < PW);
+  wire [PC_W-1:0] tgt_j = tgt_j_bad ? pc : tgt_j9[PC_W-1:0];
+  wire [PC_W-1:0] tgt_b = tgt_b_bad ? pc : tgt_b9[PC_W-1:0];
   wire [15:0] tval = f_x16 ? {2'b00, f_t, 4'b0000} : {6'd0, f_t};
   wire        pin_ok = (f_p != 4'd15) && owned[f_p];
-  wire        sho_bit = f_msb ? SR[15] : SR[0];
-  wire [ 7:0] sr_byte = f_hi ? SR[15:8] : SR[7:0];
-  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W; Z and U read
-  // 0 (Z until slice 11; U is the dropped bit stuffing's), so !Z, !U are always
-  // taken. W (slice 8) is the head snapshot's flag W: a flip-flop in
-  // src/snapshot.v, so the branch mux only gains an input from a register (the
-  // fetch -> branch -> next pc loop is the chip's tightest path)
+  // SHO: the data bit is SRO's end bit; `sho p, crc` (Player only) sends L's top
+  // bit instead and leaves SRO alone. sm = 2 (the dropped bit stuffing, C3) and
+  // 3 are reserved and act as data; so does sm = 1 on the Referee.
+  wire        sro_bit = f_msb ? SRO[15] : SRO[0];
+  wire        sho_crc = (REFEREE == 0) && (f_sm == SM_CRC);
+  wire        sho_bit = sho_crc ? (L[15] ^ bs_inv) : sro_bit;
+  // the byte CMP and PUSH read: SRI's, or SRO's with `o` (ISA v1 A)
+  wire [15:0] sr_src = f_o ? SRO : SRI;
+  wire [ 7:0] sr_byte = f_hi ? sr_src[15:8] : sr_src[7:0];
+  // the 4-bit condition (ISA v1 C1): T, C, E, S, then Z, U, A, W. Z (slice 11) is
+  // the Player's "the CRC register is 0" (0 in the Referee); U, the dropped bit
+  // stuffing's flag, reads 0, so !U is always taken. W (slice 8) is the head
+  // snapshot's flag W. Z and W are flip-flops, so the branch mux only gains
+  // inputs from registers (the fetch -> branch -> next pc loop is the chip's
+  // tightest path)
   wire        br_flag = (f_c[3:1] == 3'd0) ? T : (f_c[3:1] == 3'd1) ? C : (f_c[3:1] == 3'd2) ? E :
-                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
+                        (f_c[3:1] == 3'd3) ? S : (f_c[3:1] == 3'd4) ? Z : (f_c[3:1] == 3'd6) ? A : (f_c[3:1] == 3'd7) ? sn_w : 1'b0;
   // a taken jump to a missing word: PC_FAULT (enters the run control like HALT)
   wire        jump_taken = (op == OP_JMP) || ((op == OP_BR) && (br_flag ^ f_c[0])) ||
                            ((op == OP_LOOP) && (RC != 8'd0));
-  wire        pc_fault_now = issue && jump_taken && tgt_bad;
+  wire        pc_fault_now = issue && jump_taken && ((op == OP_BR) ? tgt_b_bad : tgt_j_bad);
   // the next-pc logic's own opcode and `waitp` / `waits` event (same values as
   // op and wait_event: instr_n == instr)
   wire [ 4:0] op_n = instr_n[15:11];
@@ -760,7 +730,11 @@ module engine #(
   // Refused: FX = 1, FY = 0, m = Y - X. All of it from registers.
   wire        jn_any = NWX || NWY;
   wire        jn_lst = TKX ? et_fall_stale[TCX] : et_rise_stale[TCX];  // X's register's live stale bit
+`ifdef INTERVAL_TNOW_MUTANT  // negative control (formal/interval.sby path_tnow): X's level may have ended
+  wire        jn_base = !NWX && NWY && VX && (!FX || KX) && !OX && (EX == EY) && NX && !tnt_x && !FY;
+`else
   wire        jn_base = !NWX && NWY && VX && (!FX || KX) && !OX && (EX == EY) && NX && !tnt_x && !FY && TOX;
+`endif
   wire        jn_ok = jn_base && (jn_lst || (!jm_d[15] && jm_d != 16'd0));
   wire [15:0] jn_m = (jn_ok && jn_lst) ? 16'd8192 : jm_d;
   // what JUDGE cycle 1 latches: the NOW path, or M / the SEEN rule
@@ -904,10 +878,9 @@ module engine #(
   wire check_last = checking && (chk_idx == CHECK_LAST);
   wire claims_ok = ((claims[14:0] & ~owned) == 15'd0) && !claims[15] && g_cfg_ok;  // (ISA v1 G: and the pulse pin)
   // a host halt in the cycle before the last ends the check, so no start
-  wire check_ok_ahead = checking && !h_halt && (chk_idx == CHECK_LAST - 8'd1) &&
+  wire check_ok_ahead = checking && !h_halt && (chk_idx == CHECK_LAST - 10'd1) &&
       (crc_got_g == g_crc_exp) && (crc_e_final == crc_exp_e) && claims_ok;
-  reg start_r;  // the last check cycle is now, and the check passed
-  wire start = start_r;
+  assign start = start_r;
   assign run_start = start;
   // Only the Referee's RUN clears edge_ts's `missed` (0b, diff 3). edge_ts is
   // shared: if the Player's RUN cleared it while the Referee runs, a `missed`
@@ -940,8 +913,8 @@ module engine #(
   // written as the old code; the old `start` assignment of crc_e_next is
   // covered by crc_e_step, since start is the last check cycle: 7b).
   wire crc_init = !rst_n || (h_run && halted);  // reset, or a RUN accepted: seed
-  wire crc_g_step = checking && (chk_idx < 8'd8);  // a global word this cycle
-  wire crc_e_step = checking && (chk_idx >= 8'd8);  // an engine word this cycle
+  wire crc_g_step = checking && (chk_idx < 10'd8);  // a global word this cycle
+  wire crc_e_step = checking && (chk_idx >= 10'd8);  // an engine word this cycle
   // (* keep *): synthesis (abc) treats a kept net as a cut point, so each
   // flop's D is a function of crc_*_upd and crc_init only: upd appears once in
   // D's cone, and an X-propagating simulation then gives D = 1 during reset
@@ -953,7 +926,7 @@ module engine #(
     crc_got_e <= crc_e_upd | {16{crc_init}};
   end
 
-  // Next pc, loaded by pc and every copy (pc_d is declared with the fetch port).
+  // Next pc, loaded by pc and given to the program memory (pc_d is declared with the fetch port).
   // Two steps: pc_nxt, where the fetched instruction goes if it issues in this
   // cycle, then pc_d, which takes it, holds the pc, or forces 0 (reset, or the
   // start of a RUN). pc_nxt is a kept net, a cut point for synthesis (as
@@ -970,9 +943,9 @@ module engine #(
     case (op_n)
       OP_HALT: pc_nxt_c = pc;
       OP_WAITP, OP_WAITS: if (!wait_event_n && !timed_out) pc_nxt_c = pc;  // keep waiting
-      OP_JMP: pc_nxt_c = tgt;
-      OP_BR: if (br_flag ^ f_c[0]) pc_nxt_c = tgt;
-      OP_LOOP: if (RC != 8'd0) pc_nxt_c = tgt;
+      OP_JMP: pc_nxt_c = tgt_j;
+      OP_BR: if (br_flag ^ f_c[0]) pc_nxt_c = tgt_b;
+      OP_LOOP: if (RC != 8'd0) pc_nxt_c = tgt_j;
       default: ;
     endcase
   end
@@ -986,6 +959,41 @@ module engine #(
   wire j_flag_wr = j_v && j_flag;  // a flag JUDGE's cycle 2: C and A are written
   wire A_d = j_flag_wr ? (!v_pass && !v_viol) : tsts_now ? tsts_a : A;
   always @(posedge clk) A <= rst_n && !start && A_d;
+
+  // ---------------------------------------------------------------------------
+  // CRC / parity unit (ISA v1 C2, slice 11; Player only)
+  // ---------------------------------------------------------------------------
+  // CRCP loads a byte of POLY. BSC sets the tap and inv, and can set L to zeros
+  // or ones (ones: only the CRC's own bits, bit 15 down to POLY's lowest set
+  // bit, so a CRC narrower than 16 bits starts right; POLY = 0, never loaded:
+  // all 16, as the model). Each DATA bit b of the tapped stream (SHO data bits,
+  // or SHI samples) does fb = L[15] ^ b ^ inv, L <- (L << 1) ^ (fb ? POLY : 0);
+  // `sho p, crc` sends L[15] ^ inv and shifts L left (0 in), whatever the tap.
+  // BSC's `st` (bit stuffing, C3: dropped) is ignored.
+  // Timing: everything that can be worked out from registers is (L << 1, the
+  // "ones" mask, and whether L << 1 is 0 or POLY, which is what decides the next
+  // Z); the fetched instruction and the sampled pin only select. So Z needs no
+  // 16-bit zero test after the fetch, and a BR reads it from a flip-flop.
+  wire        is_sho = issue && (op == OP_SHO), is_shi = issue && (op == OP_SHI);
+  wire        is_crcp = issue && (op == OP_CRCP), is_bsc = issue && (op == OP_BSC);
+  wire        l_send = is_sho && sho_crc;
+  wire        l_feed = (is_sho && !sho_crc && bs_tap == TAP_SHO) || (is_shi && bs_tap == TAP_SHI);
+  wire        l_fb = L[15] ^ bs_inv ^ ((bs_tap == TAP_SHO) ? sro_bit : in_bit);
+  wire [15:0] l_shl = {L[14:0], 1'b0};
+  wire [15:0] l_ones = (POLY == 16'd0) ? 16'hFFFF : (POLY | (16'd0 - POLY));  // bit 15 .. POLY's lowest set bit
+  wire        z_shl = (l_shl == 16'd0), z_fb = (l_shl == POLY);
+  // (BSC: init 1 and the reserved 3 clear L, 2 = ones, never 0)
+  wire [15:0] L_d = (l_feed || l_send) ? (l_shl ^ ((l_feed && l_fb) ? POLY : 16'd0)) :
+                    (is_bsc && f_init != INIT_KEEP) ? ((f_init == INIT_ONES) ? l_ones : 16'd0) : L;
+  wire        Z_d = (l_feed || l_send) ? ((l_feed && l_fb) ? z_fb : z_shl) :
+                    (is_bsc && f_init != INIT_KEEP) ? (f_init != INIT_ONES) : Z;
+  wire [15:0] POLY_d = !is_crcp ? POLY : f_hi ? {f_imm, POLY[7:0]} : {POLY[15:8], f_imm};
+  wire [ 2:0] bs_d = is_bsc ? {f_tap, f_inv} : {bs_tap, bs_inv};
+  // reset and RUN as the last step (as the pc): everything 0, so Z is 1
+  always @(posedge clk) begin
+    {L, POLY, bs_tap, bs_inv} <= {35{rst_n && !start && (REFEREE == 0)}} & {L_d, POLY_d, bs_d};
+    Z <= (REFEREE == 0) && (Z_d || !rst_n || start);
+  end
 
   // The M tags of X and Y (ISA v1 M): TSGET loads them; a capture that takes
   // the tag's epoch (review 9 F7) clears OLD-OK and YOUNG with F (a TSGET of
@@ -1014,11 +1022,53 @@ module engine #(
   always @(posedge clk) {TCX, TSX, TOX, TCY, TSY, TOY} <= {8{rst_n && !start && (REFEREE != 0)}} &
                                                           {tcx_d, tsx_d, tox_d, tcy_d, tsy_d, toy_d};
 
-  // the pc itself (its copies are pc_sel and, in g_bank, pc_l and pc_h)
-  (* keep *) always @(posedge clk) pc <= pc_d;
+  // the pc itself
+  always @(posedge clk) pc <= pc_d;
+
+  // ---------------------------------------------------------------------------
+  // Program memory (src/pmem.v): one IHP SRAM macro, 512 x 16, one port with a
+  // registered read. Its address is the word needed in the NEXT cycle:
+  //   - a host write of a program word (halted only): that word (q is then the
+  //     written word for a cycle; the host never reads in the cycle after a
+  //     write, and the address is given again every halted cycle);
+  //   - while running, in the last cycle of a passed RUN check (start) and in
+  //     reset: pc_d, so q is the word at pc in every running cycle, from the
+  //     first (pc_d is 0 while start is high and in reset);
+  //   - otherwise (halted, checking): ra_d, so q is the word at ra, as the
+  //     flip-flop readback port gave it (ra is still the registered address).
+  // The selects are registers (running, start, and the host port's write
+  // strobe); only pc_d is late, and it goes straight to the address pins.
+  wire       pm_we = rst_n && h_we && halted && (h_addr < PW);
+  wire       pm_fetch = running || start || !rst_n;  // (in reset: pc_d = 0)
+  wire [15:0] pc_d16 = {{(16 - PC_W) {1'b0}}, pc_d};  // (zero-extended)
+  // (h_addr / ra_d are 10 bits: a program word's address is < PW <= 512, so bit 9 is 0 for
+  // every program word; for the other image words the memory's output is not used)
+  wire [8:0] pm_addr = pm_we ? h_addr[8:0] : pm_fetch ? pc_d16[8:0] : ra_d[8:0];
+`ifdef FORMAL
+  wire [8:0] f_pm_raddr, f_pm_widx;
+  wire [15:0] f_pm_word;
+`endif
+  pmem #(
+      .WORDS(PROG_WORDS)
+  ) u_pmem (
+      .clk (clk),
+      .we  (pm_we),
+      .addr(pm_addr),
+      .din (h_wdata),
+      .q   (pm_q)
+`ifdef FORMAL
+      ,
+      .f_raddr(f_pm_raddr),
+      .f_widx (f_pm_widx),
+      .f_word (f_pm_word)
+`endif
+  );
 
 `ifdef FORMAL
   wire [1:0] f_snap_stage, f_snap_n;
+  wire f_snap_to_q1;  // (formal/interval.sby `path`)
+  wire [179:0] f_snap_q1;
+  wire [3:0] f_snap_q1_open;
 `endif
   generate
     if (REFEREE != 0) begin : g_snap
@@ -1040,7 +1090,7 @@ module engine #(
           .sn_rseen(sn_rseen), .sn_fseen(sn_fseen), .sn_r(sn_r),
           .sn_rshb(sn_rshb), .sn_fshb(sn_fshb), .sn_open(sn_open), .sn_w(sn_w)
 `ifdef FORMAL
-          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(), .f_q1()
+          , .f_cap_stage(f_snap_stage), .f_tm_r(), .f_tm_f(), .f_n(f_snap_n), .f_cap_ok(), .f_to_q1(f_snap_to_q1), .f_q1(f_snap_q1), .f_hist(), .f_q1_open(f_snap_q1_open)
 `endif
       );
     end else begin : g_no_snap
@@ -1066,6 +1116,9 @@ module engine #(
 `ifdef FORMAL
       assign f_snap_stage = 2'd0;
       assign f_snap_n = 2'd0;
+      assign f_snap_to_q1 = 1'b0;
+      assign f_snap_q1 = 180'd0;
+      assign f_snap_q1_open = 4'd0;
 `endif
       // edge_ts's timestamps reach the Player's ports but go nowhere
       wire _unused_et = &{1'b0, twin_r, twin_f, et_rise, et_fall, et_rise_ts, et_fall_ts, et_rise_stale, et_fall_stale,
@@ -1089,14 +1142,14 @@ module engine #(
 `else
       st <= ST_HALTED;
 `endif
-      chk_idx <= 8'd0;
+      chk_idx <= 10'd0;
 `ifndef ENGINE_FORMAL_START_RUNNING
       crc_exp_e <= 16'd0;
 `endif
       // (crc_got_g / crc_got_e: their own block below)
       crc_fail <= 1'b0;
       start_r <= 1'b0;
-      {X, Y, SR, DL, TO} <= 80'd0;
+      {X, Y, SRO, SRI, DL, TO} <= 96'd0;
       RC <= 8'd0;
       {T, C, E, wd_stall} <= 4'd0;
       {FX, OX, FY, OY} <= 4'b1010;  // review 9 F2: no timestamp loaded yet (F = 1)
@@ -1139,11 +1192,11 @@ module engine #(
       if (h_crc_we && halted) crc_exp_e <= h_crc;
       if (h_run && halted) begin  // (the CRCs restart from 0xFFFF: crc_init below)
         st <= ST_CHECK;
-        chk_idx <= 8'd0;
+        chk_idx <= 10'd0;
       end
       start_r <= check_ok_ahead;
       if (checking) begin  // (the CRC updates: crc_g_step / crc_e_step below)
-        chk_idx <= chk_idx + 8'd1;
+        chk_idx <= chk_idx + 10'd1;
         if (check_last && !start_r) begin
           st <= ST_HALTED;
           crc_fail <= 1'b1;
@@ -1162,12 +1215,12 @@ module engine #(
           end
           OP_SET: if (pin_ok) out_val[f_p] <= f_v; else pin_fault <= 1'b1;
           OP_SHO: begin
-            SR <= f_msb ? {SR[14:0], 1'b1} : {1'b1, SR[15:1]};
+            if (!sho_crc) SRO <= f_msb ? {SRO[14:0], 1'b1} : {1'b1, SRO[15:1]};  // (refill with 1; crc: L shifts, above)
             if (pin_ok) out_val[f_p] <= sho_bit; else pin_fault <= 1'b1;
           end
           OP_SHI: begin
-            C  <= in_bit;
-            SR <= f_msb ? {SR[14:0], in_bit} : {in_bit, SR[15:1]};
+            C <= in_bit;
+            SRI <= f_msb ? {SRI[14:0], in_bit} : {in_bit, SRI[15:1]};
           end
           OP_TSTP: C <= in_bit;
           OP_MARK: DL <= now;
@@ -1189,13 +1242,13 @@ module engine #(
 `endif
             // neither: keep waiting (pc_d holds the pc)
           end
-          OP_LOOP: if (RC != 8'd0 && !tgt_bad) RC <= RC - 8'd1;  // (a bad target: PC_FAULT below)
+          OP_LOOP: if (RC != 8'd0 && !tgt_j_bad) RC <= RC - 8'd1;  // (a bad target: PC_FAULT below)
           OP_LDRC: RC <= f_imm;
-          OP_LDSR: if (f_hi) SR[15:8] <= f_imm; else SR[7:0] <= f_imm;
-          OP_CMP: C <= (sr_byte == f_imm);
+          OP_LDSR: if (f_hi) SRO[15:8] <= f_imm; else SRO[7:0] <= f_imm;
+          OP_CMP: C <= (sr_byte == f_imm);  // (SRI, or SRO with `o`)
           OP_PULL:
           if (pull_ok) begin
-            if (f_hi) SR[15:8] <= fin[fin_rp]; else SR[7:0] <= fin[fin_rp];
+            if (f_hi) SRO[15:8] <= fin[fin_rp]; else SRO[7:0] <= fin[fin_rp];
             E <= 1'b0;
           end else begin
             E <= 1'b1;
@@ -1214,7 +1267,7 @@ module engine #(
             X <= tnow_now ? now : ts_val; FX <= !tnow_now && ts_f; OX <= !tnow_now && ts_o; EX <= epoch;
           end
           OP_TSTS: C <= tsts_c;  // (A: A_d above)
-          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), JUDGE (below), reserved opcodes
+          default: ;  // NOP, JMP, BR (pc_d), REL / RESYNC / DESYNC (u_snap), TRIGQ (tq_*), CRCP / BSC (the CRC unit), JUDGE (below), reserved opcodes
         endcase
       end
       // ---- PC_FAULT: a taken jump to a missing word halts as HALT does ---------
@@ -1325,8 +1378,13 @@ module engine #(
       // ---- RUN starts (highest priority) ----------------------------------------
       if (start) begin
         st <= ST_RUN;
+        // post-tag diff 6 (owner, 19 Dec): a passed RUN check releases every open-drain pin, as
+        // HALT does. A level kept from before a config change (a push-pull pin left low, now
+        // open-drain) must not hold a line low that the new program never touches. With the
+        // config unchanged nothing changes: HALT already released them.
+        for (i = 0; i < 8; i = i + 1) if (od_mode[i]) out_val[i] <= 1'b1;
         // (crc_got_e takes crc_e_next in this cycle too: start is the last check cycle)
-        {X, Y, SR} <= 48'd0;  // (pc: pc_d = 0)
+        {X, Y, SRO, SRI} <= 64'd0;  // (pc: pc_d = 0; the CRC unit: its own block)
         RC <= 8'd0;
         DL <= now + 16'd1;
         TO <= now + 16'd1;
@@ -1351,9 +1409,8 @@ module engine #(
     f_yo <= (!rst_n || start) || (tg_y ? ev_ch[f_ch] : (f_yo || ev_ch[TCY]));
   end
 `endif
-  // (the copies' bits above bit 3 only exist so that every copy equals pc)
-  wire _unused = &{1'b0, f_n[10:0], b_lo[11], pc_copies, ra_copies, f_a8[7],
-                   rb_boff[7:5], rb_coff[7:3], wr_boff[7:5], wr_coff[7:3]};
+  wire _unused = &{1'b0, f_n[10:0], b_lo[11], h_addr[9], ra_d[9], pc16[15:9], pc16[6:0], pc_d16[15:9],
+                   rb_boff[9:5], rb_coff[9:3], wr_boff[9:5], wr_coff[9:3]};
 
 `ifdef FORMAL
   // ===========================================================================
@@ -1367,12 +1424,13 @@ module engine #(
   wire f_ok = rst_n && f_cyc != 3'd0;  // this cycle and the last were out of reset
 
   // The state a successful RUN leaves, in the cycle of the first issue
-  // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SR, RC, flags,
+  // (docs/isa-timing.md 0b, diff 2): running at pc 0; X, Y, SRO, SRI, RC, flags,
   // trigger, sticky bits 0; tags F = 1 (review 9 F2); DL = TO = NOW; no
   // snapshot, epoch 0, no capture pending, an empty queue, poisoned; both CRCs matched; every claimed pin owned in a driving
   // mode. (LOST, stats, FIFO contents and pin values are kept from before the
   // RUN, so their reset values are one valid case of "before".)
-  wire f_post_run = running && pc == {PC_W{1'b0}} && X == 16'd0 && Y == 16'd0 && SR == 16'd0 && RC == 8'd0 &&
+  wire f_post_run = running && pc == {PC_W{1'b0}} && f_pm_raddr == 9'd0 && X == 16'd0 && Y == 16'd0 && {SRO, SRI} == 32'd0 && RC == 8'd0 &&
+      {L, POLY, bs_tap, bs_inv} == 35'd0 && Z == (REFEREE == 0) &&
       DL == now && TO == now && {T, C, E, A, wd_stall} == 5'd0 && {FX, OX, FY, OY} == 4'b1010 &&
       EX == 2'd0 && EY == 2'd0 && trig_m == 4'd0 && trig_k == 2'd0 && {tq_m, tq_k, tq_ch, tq_lv} == 9'd0 &&
       {out_ovf, vf_ovf, in_underrun, pin_fault, crc_fail, pc_fault} == 6'd0 &&
@@ -1384,22 +1442,28 @@ module engine #(
 
   wire f_wait = (op == OP_WAITD) || (op == OP_WAITP) || (op == OP_WAITS);
   wire f_halting_now = (issue && op == OP_HALT) || pc_fault_now || (h_halt && running);
-  // the pc a non-waiting instruction hands over to
-  // (the jump target is the 7-bit field; straight-line code goes to pc + 1,
-  // and from the last word to 0; a taken jump at or above P faults, below)
-  wire [PC_W-1:0] f_seq = (pc == PROG_WORDS - 1) ? {PC_W{1'b0}} : pc + 1'b1;
-  wire [PC_W-1:0] f_next = (op == OP_JMP) ? tgt :
-                           (op == OP_BR && (br_flag ^ f_c[0])) ? tgt :
-                           (op == OP_LOOP && RC != 8'd0) ? tgt : f_seq;
+  // the pc a non-waiting instruction hands over to, written from the spec
+  // (post-tag diff 4), not from the target nets above: JMP / LOOP go to
+  // instr[8:0], a BR to {pc[8:7], instr[6:0]} (its own page); straight-line
+  // code goes to pc + 1, and from the last word to 0; a taken jump at or above
+  // P faults (1b, below)
+  wire [ 9:0] f_pc10 = pc;  // (zero-extended)
+  wire [ 9:0] f_tgt = (op == OP_BR) ? {1'b0, f_pc10[8:7], instr[6:0]} : {1'b0, instr[8:0]};
+  wire [ 9:0] f_seq10 = (pc == PROG_WORDS - 1) ? 10'd0 : f_pc10 + 10'd1;
+  wire        f_jump = (op == OP_JMP) || (op == OP_BR && (br_flag ^ f_c[0])) || (op == OP_LOOP && RC != 8'd0);
+  wire [ 9:0] f_next = f_jump ? f_tgt : f_seq10;
   wire f_set = issue && (op == OP_SET || op == OP_SHO);
+  wire [ 7:0] f_src_byte = instr[9] ? (instr[8] ? SRO[15:8] : SRO[7:0]) : (instr[8] ? SRI[15:8] : SRI[7:0]);
   assign f_drive = (f_set && pin_ok) ? (15'd1 << f_p) : 15'd0;
   assign f_halting = f_halting_now;
 
   localparam integer F_CPIN = (REFEREE != 0) ? 0 : 4;  // a pin this engine owns in the fast start
-  (* anyconst *) reg [7:0] f_widx;  // any image word
+  (* anyconst *) reg [9:0] f_widx;  // any image word
+  assign f_pm_widx = f_widx[8:0];  // the program memory's view of it (f_widx < PROG_WORDS <= 512 when used)
   (* anyconst *) reg [2:0] f_cidx;  // any configuration word (0..5)
-  wire [7:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
+  wire [9:0] f_boff = f_widx - PW;  // its bound-table index, if it is a bound word
   (* anyconst *) reg [3:0] f_pin;  // any output pin
+  integer f_i;
   (* anyconst *) reg [3:0] f_slot;  // any stats slot (16 since slice 10)
 
   // the push a JUDGE asked for, from its issue-cycle fields (2 cycles ago) and
@@ -1425,7 +1489,7 @@ module engine #(
         f_crc_e <= 16'hFFFF;
       end
       if (checking) begin
-        if (chk_idx < 8'd8) f_crc_g <= crc16_word(f_crc_g, gw_data);
+        if (chk_idx < 10'd8) f_crc_g <= crc16_word(f_crc_g, gw_data);
         else f_crc_e <= crc16_word(f_crc_e, img_word);
       end
       if (start) f_crc_e <= crc16_word(f_crc_e, img_word);
@@ -1452,15 +1516,14 @@ module engine #(
       //       issues in the very next cycle, at the right pc
       if ($past(issue) && !$past(f_wait) && $past(op) != OP_HALT && !$past(h_halt) && !$past(pc_fault_now)) begin
         assert (issue);
-        assert (pc == $past(f_next));
+        assert (f_pc10 == $past(f_next));
       end
       // the program only runs while running
       if (issue) assert (running);
       // -- 1b. post-tag diff 3: a taken JMP / BR / LOOP whose target is at or
       //        above P halts with the pc on the jump and sets PC_FAULT; nothing
       //        else sets it; the host's 'Q' e 2 or a RUN clears it
-      if ($past(issue) && ($past(op) == OP_JMP || ($past(op) == OP_BR && $past(br_flag ^ f_c[0])) ||
-                           ($past(op) == OP_LOOP && $past(RC) != 8'd0)) && $past(f_a8) >= PW) begin
+      if ($past(issue) && $past(f_jump) && $past(f_tgt) >= PW) begin
         assert (!running && pc == $past(pc) && RC == $past(RC));
         if (!$past(h_fault_clear)) assert (pc_fault);
       end
@@ -1489,16 +1552,76 @@ module engine #(
       if ($past(issue) && $past(op) == OP_WAITP && $past(in_bit) != $past(f_v) && $past(timed_out)) assert (T);
       if ($past(issue) && $past(op) == OP_WAITS && !$past(S) && $past(timed_out)) assert (T);
 
+      // -- A (slice 11). SRO changes only by a data SHO, PULL, LDSR, SRI only by
+      //       SHI (or a RUN starting); CMP and PUSH take the byte of the register
+      //       their `o` flag names (instr[9]: 0 SRI, 1 SRO; instr[8]: the high byte)
+      if (SRO != $past(SRO))
+        assert ($past(start) || ($past(issue) && ($past(op) == OP_SHO || $past(op) == OP_PULL || $past(op) == OP_LDSR)));
+      if (SRI != $past(SRI)) assert ($past(start) || ($past(issue) && $past(op) == OP_SHI));
+      if ($past(issue && op == OP_CMP && !start && !j_flag_wr)) assert (C == ($past(f_src_byte) == $past(instr[7:0])));
+      if ($past(push_ok)) assert (fout[$past(fout_wp)] == $past(f_src_byte));
+      // -- C2 (slice 11). Z is exactly "L == 0" (the flip-flop a BR reads), and L
+      //       follows the spec's one-bit step; the Referee has no unit (all 0)
+      if (REFEREE == 0) begin
+        assert (Z == (L == 16'd0));
+        if ($past(issue && op == OP_SHO && instr[6:5] != 2'd1 && bs_tap == 2'd1 && !start))
+          assert (L == ($past({L[14:0], 1'b0}) ^ ($past(L[15] ^ bs_inv ^ (instr[4] ? SRO[15] : SRO[0])) ? $past(POLY) : 16'd0)));
+        if ($past(issue && op == OP_SHI && bs_tap == 2'd2 && !start))
+          assert (L == ($past({L[14:0], 1'b0}) ^ ($past(L[15] ^ bs_inv ^ in_bit) ? $past(POLY) : 16'd0)));
+        if ($past(issue && op == OP_SHO && instr[6:5] == 2'd1 && !start)) assert (L == $past({L[14:0], 1'b0}) && SRO == $past(SRO));
+        if (L != $past(L)) assert ($past(start) || ($past(issue) && ($past(op) == OP_SHO || $past(op) == OP_SHI || $past(op) == OP_BSC)));
+        if (POLY != $past(POLY)) assert ($past(start) || ($past(issue) && $past(op) == OP_CRCP));
+      end else assert ({L, POLY, bs_tap, bs_inv, Z} == 36'd0);
+      //       The rest of A and C2, from the spec's text and the raw instruction bits:
+      //       the next value of each register, the bit on the pin, what must stand
+      //       still, and what a BR reads
+      if ($past(issue && !start && !f_halting_now)) begin
+        if ($past(op) == OP_BSC && REFEREE == 0) begin
+          assert (bs_tap == $past(instr[1:0]) && bs_inv == $past(instr[6]) && POLY == $past(POLY));
+          if ($past(instr[3:2]) == 2'd0) assert (L == $past(L));             // keep
+          if ($past(instr[3:2]) == 2'd1) assert (L == 16'd0 && Z);           // zeros
+          if ($past(instr[3:2]) == 2'd2 && $past(POLY) != 16'd0)             // ones: from POLY's lowest set bit up
+            for (f_i = 0; f_i < 16; f_i = f_i + 1) assert (L[f_i] == |(($past(POLY) << (15 - f_i)) & 16'hFFFF));
+        end
+        if ($past(op) == OP_CRCP && REFEREE == 0)
+          assert (L == $past(L) && POLY == ($past(instr[8]) ? {$past(instr[7:0]), $past(POLY[7:0])}
+                                                             : {$past(POLY[15:8]), $past(instr[7:0])}));
+        if ($past(op) == OP_SHO) begin
+          assert (SRI == $past(SRI));
+          if (REFEREE == 0 && $past(instr[6:5]) == 2'd1) begin               // sho p, crc
+            if ($past(pin_ok)) assert (out_val[$past(instr[3:0])] == ($past(L[15]) ^ $past(bs_inv)));
+          end else begin                                                     // a data bit, refilled with 1
+            if ($past(pin_ok)) assert (out_val[$past(instr[3:0])] == ($past(instr[4]) ? $past(SRO[15]) : $past(SRO[0])));
+            assert (SRO == ($past(instr[4]) ? {$past(SRO[14:0]), 1'b1} : {1'b1, $past(SRO[15:1])}));
+            if ($past(bs_tap) != 2'd1) assert (L == $past(L));
+          end
+        end
+        if ($past(op) == OP_SHI) begin
+          assert (SRO == $past(SRO));
+          assert (SRI == ($past(instr[4]) ? {$past(SRI[14:0]), $past(in_bit)} : {$past(in_bit), $past(SRI[15:1])}));
+          if ($past(bs_tap) != 2'd2) assert (L == $past(L));
+        end
+        if ($past(op) == OP_LDSR)
+          assert (SRO == ($past(instr[8]) ? {$past(instr[7:0]), $past(SRO[7:0])} : {$past(SRO[15:8]), $past(instr[7:0])}));
+        if ($past(op) == OP_PULL && $past(fin_n) == 0) assert (SRO == $past(SRO) && E);
+      end
+      if (issue && op == OP_BR) begin                                        // codes 8, 9: Z, !Z; 10, 11: U, !U
+        if (instr[10:8] == 3'd4) assert (br_flag == (REFEREE == 0 && L == 16'd0));
+        if (instr[10:8] == 3'd5) assert (!br_flag);
+      end
+
       // -- 5. an output value changes only one cycle after a SET / SHO to an
-      //       owned pin, or when a halt releases an open-drain pin
+      //       owned pin, or when a halt or a RUN start releases an open-drain pin
       if (f_pin != 4'd15 && out_val[f_pin] != $past(out_val[f_pin]))
         assert ($past(f_drive[f_pin]) ||
-                ($past(f_halting_now) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]]) && out_val[f_pin]));
+                (($past(f_halting_now) || $past(start)) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]]) && out_val[f_pin]));
       // -- 10. HALT releases open-drain pins
       if ($past(f_halting_now) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]])) assert (out_val[f_pin]);
+      // -- 10b. so does a RUN start (post-tag diff 6)
+      if ($past(start) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]])) assert (out_val[f_pin]);
 
       // -- 6. image writes only while halted
-      if (f_widx < PROG_WORDS && prog[f_widx[PC_W-1:0]] != $past(prog[f_widx[PC_W-1:0]]))
+      if (f_widx < PROG_WORDS && f_pm_word != $past(f_pm_word))
         assert ($past(h_we && halted && h_addr == f_widx));
       if (REFEREE != 0 && f_widx >= PW && f_widx < BND_END && bnd[f_boff[4:0]] != $past(bnd[f_boff[4:0]]))
         assert ($past(h_we && halted && h_addr == f_widx));
@@ -1510,7 +1633,7 @@ module engine #(
       //        runs), the image and the expected CRC are constant: the image
       //        that runs is exactly the image whose CRC the check verified
       if (!$past(halted)) begin
-        if (f_widx < PROG_WORDS) assert (prog[f_widx[PC_W-1:0]] == $past(prog[f_widx[PC_W-1:0]]));
+        if (f_widx < PROG_WORDS) assert (f_pm_word == $past(f_pm_word));
         if (REFEREE != 0) assert (bnd[f_widx[4:0]] == $past(bnd[f_widx[4:0]]));
         if (REFEREE != 0 && f_cidx < 3'd6) assert (cfg[f_cidx] == $past(cfg[f_cidx]));
         assert (claims == $past(claims));
@@ -1533,18 +1656,21 @@ module engine #(
       // -- RUN start state: the cycle after a successful check is f_post_run
       if ($past(start)) assert (f_post_run);
 
-      // -- 12. the pc copies that address the program read port (one per
-      //        16-word bank) always equal pc (they exist only to split its
-      //        fanout), and the pc stays inside the program (a 7-bit pc of a
-      //        112- or 96-word engine never reaches the words that do not exist)
-      assert (pc_copies == {(2 * NBANK) {pc[3:0]}});
-      assert (pc_sel == pc[PC_W-1:4]);
-      assert (instr_n == instr);
+      // -- 12. the fetched word is the word at pc: in every running cycle the
+      //        program memory was last given the address pc (so instr = the
+      //        word at pc), and the pc stays inside the program (a 7-bit pc of
+      //        a 112- or 96-word engine never reaches the words that do not exist)
+      if (running) assert (f_pm_raddr == pc16[8:0]);
       assert (pc < PROG_WORDS);
-      // -- 12b. the readback address copies always equal ra, and during the RUN
-      //         check ra is exactly the word the check means to read
-      assert (ra_copies == {NBANK{ra[3:0]}});
-      if (checking) assert (ra == chk_idx - 8'd8);
+      // -- 12b. during the RUN check ra is exactly the word the check means to
+      //         read, and (after its first cycle) the program memory holds the
+      //         word at ra, as the flip-flop readback port did
+      if (checking) assert (ra == chk_idx - 10'd8);
+      if (checking && chk_idx != 10'd0) assert (f_pm_raddr == ra[8:0]);
+      // -- 12c. readback: halted in this and the previous cycle, with no program
+      //         write in the previous cycle (and out of reset), the memory holds the word at ra
+      //         (the host port reads an engine's image only then: rd_ok)
+      if (halted && $past(halted) && $past(rst_n) && !$past(pm_we)) assert (f_pm_raddr == ra[8:0]);
       // -- 14. the CRC registers, written since 18 Nov as one next-state
       //        expression each (the gate-level X-pessimism fix above), are cycle
       //        for cycle the registers as they were written before: f_crc_g /
@@ -1690,12 +1816,14 @@ module engine #(
         assert (j_fx ? (!j_one && !j_fy) : (j_one && !j_fy && !j_m[15] && j_m != 16'd0));
         assert (!(v_pass && j_blo[10]) && !(v_viol && !j_blo[10]));
       end
+`ifndef INTERVAL_TNOW_MUTANT  // (so that path_tnow fails at the claim itself)
       if ($past(is_judge && (NWX || (NWY && (!TOX || FY))))) assert (j_fx && j_inv_tags && !v_pass && !v_viol);
       //    The converse, every condition of an answer (review 11, V2), from the tags:
       //    Y = NOW (valid: FY = 0) and X an edge from a valid snapshot, not missed
       //    (fresh, or OLD-OK), not ORD, of Y's epoch, SEEN, untainted, still OPEN.
       if ($past(is_judge && (NWX || NWY)) && !j_fx)
         assert ($past(!NWX && NWY && !FY && VX && (!FX || KX) && !OX && EX == EY && NX && !tnt_x && TOX));
+`endif
       //    T2 (one direction, what soundness needs): OPEN of a tag implies no edge of its
       //    channel was reported since TSGET loaded it (f_xo / f_yo: ghosts)
       if (TOX) assert (!f_xo);
@@ -1779,6 +1907,163 @@ module engine #(
     end
   end
 
+`ifdef INTERVAL_PATH
+  // ===========================================================================
+  // The way from a snapshot entry to the verdict block (formal/interval.sby, tasks `path`,
+  // `path_cover`; the argument: docs/verdict.md, "Every interval kind"). Formal only.
+  //   fi_ent = the entry that capture number fi_c (any one, counted from the RUN) wrote, read in
+  //   the cycle after that capture: exactly the entry formal/interval_formal.sv judges.
+  // Claim: if X was read from capture fi_c, a JUDGE (no `tnow` tag) whose verdict block is not
+  // forced to CAN'T TELL by FX / FY / OX / OY / the epochs has Y from the SAME capture, and the
+  // block gets exactly formal/judge_rule.sv's m and one-sided bit, the rule itself not refusing,
+  // applied to the two edges of that entry which the two TSGETs named. fi_c is free: every capture.
+  // ===========================================================================
+  generate
+    if (REFEREE != 0) begin : g_ipath
+      (* anyconst *) reg [7:0] fi_c;
+      reg fi_new, fi_q1, fi_have;
+      reg [179:0] fi_reg;
+      reg [1:0] fi_chx, fi_chy, fi_kx, fi_ky;  // what the TSGETs named: channel, kind (f_e)
+      wire [179:0] fi_hd = {sn_rts, sn_fts, sn_rstale, sn_fstale, sn_missed, sn_last, sn_ord_r, sn_ord_f,
+                            sn_level, sn_tm_r, sn_tm_f, sn_am_r, sn_am_f, sn_rseen, sn_fseen};
+      wire fi_hit = fi_new && f_cnt == fi_c;  // the cycle after capture fi_c
+      wire [179:0] fi_ent = fi_hit ? (fi_q1 ? f_snap_q1 : fi_hd) : fi_reg;
+      wire fi_ok = fi_hit || fi_have;
+      always @(posedge clk) begin
+        fi_new <= rst_n && !start && inv_v;
+        fi_q1 <= f_snap_to_q1;
+        fi_have <= rst_n && !start && fi_ok;
+        fi_reg <= fi_ent;
+        if (tg_x) {fi_chx, fi_kx} <= {f_ch, f_e};
+        if (tg_y) {fi_chy, fi_ky} <= {f_ch, f_e};
+      end
+      wire [63:0] fe_rts, fe_fts;
+      wire [3:0] fe_rst, fe_fst, fe_mis, fe_last, fe_or, fe_of, fe_lev, fe_tr, fe_tf, fe_ar, fe_af, fe_rn, fe_fn;
+      assign {fe_rts, fe_fts, fe_rst, fe_fst, fe_mis, fe_last, fe_or, fe_of, fe_lev, fe_tr, fe_tf, fe_ar, fe_af, fe_rn, fe_fn} = fi_ent;
+      reg [15:0] fi_r;  // the entry's trigger report cycle
+      integer fii;
+      always @(*) begin
+        fi_r = 16'd0;
+        for (fii = 0; fii < 4; fii = fii + 1)
+          fi_r = fi_r | (fe_rts[fii*16+:16] & {16{fe_tr[fii]}}) | (fe_fts[fii*16+:16] & {16{fe_tf[fii]}});
+      end
+`ifdef INTERVAL_PATH_MUTANT
+      localparam FI_MUT = 1'b1;  // negative control (task path_last): `last` of the entry read as the other kind
+`else
+      localparam FI_MUT = 1'b0;
+`endif
+      wire fi_ex = (fi_kx == E_LAST) ? (fe_last[fi_chx] ^ FI_MUT) : fi_kx[0], fi_ey = (fi_ky == E_LAST) ? fe_last[fi_chy] : fi_ky[0];
+      wire [15:0] fi_x = fi_ex ? fe_fts[fi_chx*16+:16] : fe_rts[fi_chx*16+:16];
+      wire [15:0] fi_y = fi_ey ? fe_fts[fi_chy*16+:16] : fe_rts[fi_chy*16+:16];
+      wire fi_xs = fi_ex ? fe_fst[fi_chx] : fe_rst[fi_chx], fi_ys = fi_ey ? fe_fst[fi_chy] : fe_rst[fi_chy];
+      wire fi_xo = fi_ex ? fe_of[fi_chx] : fe_or[fi_chx], fi_yo = fi_ey ? fe_of[fi_chy] : fe_or[fi_chy];
+      wire fi_xn = fi_ex ? fe_fn[fi_chx] : fe_rn[fi_chx], fi_yn = fi_ey ? fe_fn[fi_chy] : fe_rn[fi_chy];
+      wire [15:0] fi_m;
+      wire fi_one, fi_inv;
+      judge_rule fi_rule (
+          .flagj(jm_flag), .r(fi_r), .x(fi_x), .y(fi_y), .xs(fi_xs), .xm(fe_mis[fi_chx]), .xo(fi_xo), .xn(fi_xn),
+          .ys(fi_ys), .ym(fe_mis[fi_chy]), .yo(fi_yo), .yn(fi_yn), .m(fi_m), .one(fi_one), .inv(fi_inv)
+      );
+      // the same for the JUDGE now in its cycle 2 (the verdict block's inputs are registers)
+      reg fi_j;
+      reg [15:0] fi_jm;
+      reg fi_jone, fi_jinv, fi_jsame;
+      always @(posedge clk) begin
+        fi_j <= rst_n && is_judge && !NWX && !NWY && f_ix == fi_c;
+        {fi_jm, fi_jone, fi_jinv, fi_jsame} <= {fi_m, fi_one, fi_inv, f_iy == fi_c && fi_ok};
+      end
+      wire fi_tx = !NWX && f_ix == fi_c && (!FX || KX), fi_ty = !NWY && f_iy == fi_c && (!FY || KY);  // usable tags
+      // `tnow` (Y = NOW): an answer only while X is still its channel's latest reported edge. Claim: a
+      // JUDGE with a NOW tag (X read from capture fi_c) that is not refused has m one-sided and positive, X = edge_ts's own
+      // register in the issue cycle, of the kind latched last and SEEN, and either that register is
+      // stale and m = 8,192, or it is fresh and 1 <= m = Y - X <= (issue cycle - 1) - X.
+      // (formal/interval_formal.sv layer 8: then the level that X began lasts longer than m - 2 cycles.)
+      wire [15:0] fn_ts = TKX ? et_fall_ts[TCX*16+:16] : et_rise_ts[TCX*16+:16];
+      wire fn_st = TKX ? et_fall_stale[TCX] : et_rise_stale[TCX], fn_sn = TKX ? et_fall_seen[TCX] : et_rise_seen[TCX];
+      reg fn_j, fn_live, fn_jst;
+      reg [15:0] fn_jd, fn_jmax;
+      always @(posedge clk) begin
+        fn_j <= rst_n && is_judge && (NWX || NWY) && f_ix == fi_c;
+        fn_live <= !NWX && NWY && X == fn_ts && et_last_fall[TCX] == TKX && fn_sn;
+        fn_jst <= fn_st;
+        fn_jd <= Y - X;
+        fn_jmax <= now - 16'd1 - X;
+      end
+      // ages in cycles, saturating (a 16-bit difference alone could wrap): since each channel's last
+      // reported edge, since capture fi_c, since Y's `tnow`
+      reg [16:0] fn_xa[0:3], fn_ca, fn_ya;
+      wire [16:0] fn_caw = fi_hit ? 17'd1 : fn_ca;
+      genvar fng;
+      for (fng = 0; fng < 4; fng = fng + 1) begin : g_xa
+        wire fl = et_last_fall[fng];
+        wire [15:0] fng_ts = fl ? et_fall_ts[fng*16+:16] : et_rise_ts[fng*16+:16];
+        always @(posedge clk) begin
+          fn_xa[fng] <= !rst_n ? 17'h1ffff : ev_ch[fng] ? 17'd1 : (&fn_xa[fng]) ? fn_xa[fng] : fn_xa[fng] + 17'd1;
+          if (f_ok && !(fl ? et_fall_stale[fng] : et_rise_stale[fng])) assert (fn_xa[fng] == {1'b0, now - fng_ts} && fn_xa[fng] <= 17'd16384);
+          if (f_ok && valid && f_hidx == fi_c && sn_open[fng]) assert (fn_xa[fng] >= fn_caw);
+          if (f_ok && f_snap_n == 2'd2 && f_cnt == fi_c && f_snap_q1_open[fng]) assert (fn_xa[fng] >= fn_caw);
+          if (f_ok && TOX && TCX == fng && !NWX && f_ix == fi_c && (!FX || KX)) assert (fn_xa[fng] >= fn_caw);
+        end
+      end
+      always @(posedge clk) begin
+        fn_ca <= (&fn_caw) ? fn_caw : fn_caw + 17'd1;
+        fn_ya <= (tg_y && tnow_now) ? 17'd1 : (&fn_ya) ? fn_ya : fn_ya + 17'd1;
+      end
+      integer fnc;
+      always @(posedge clk) if (f_ok) begin
+        if (fn_j && !j_inv_tags) assert (j_one && fn_live && (fn_jst ? m == 16'd8192 : (m == fn_jd && !m[15] && m != 16'd0 && m <= fn_jmax)));
+        // (strengthening) an entry whose level is still OPEN holds edge_ts's live registers
+        for (fnc = 0; fnc < 4; fnc = fnc + 1) begin
+          if (valid && sn_open[fnc]) assert (sn_rts[fnc*16+:16] == et_rise_ts[fnc*16+:16] && sn_fts[fnc*16+:16] == et_fall_ts[fnc*16+:16] &&
+              sn_last[fnc] == et_last_fall[fnc] && !(sn_rseen[fnc] && !et_rise_seen[fnc]) && !(sn_fseen[fnc] && !et_fall_seen[fnc]));
+          if (f_snap_n == 2'd2 && f_snap_q1_open[fnc]) assert (f_snap_q1[116+fnc*16+:16] == et_rise_ts[fnc*16+:16] &&
+              f_snap_q1[52+fnc*16+:16] == et_fall_ts[fnc*16+:16] && f_snap_q1[36+fnc] == et_last_fall[fnc] &&
+              !(f_snap_q1[4+fnc] && !et_rise_seen[fnc]) && !(f_snap_q1[fnc] && !et_fall_seen[fnc]));
+        end
+        if (TOX && VX && !NWX) assert (X == fn_ts && et_last_fall[TCX] == TKX && (!NX || fn_sn));
+        if (NWY) assert (fn_ya != 17'd0 && ((&fn_ya) || {1'b0, now - Y} == fn_ya || fn_ya[16]));
+        if (NWY && !FY && f_iy == fi_c) assert (fn_ya <= fn_caw);
+      end
+      always @(posedge clk) if (f_ok) begin
+        cover (fn_j && !j_inv_tags && !fn_jst && v_viol);
+        cover (fn_j && !j_inv_tags && !fn_jst && v_pass);
+        cover (fn_j && !j_inv_tags && !fn_jst && !v_viol && !v_pass);
+      end
+      reg [9:0] fi_n;  // cycles since the last cycle this engine was not in a RUN check
+      always @(posedge clk) begin
+        fi_n <= (!rst_n || !checking) ? 10'd0 : fi_n + 10'd1;
+        if (f_ok) begin
+          // THE CLAIM, at the verdict block's own inputs
+          if (fi_j && !j_inv_tags) assert (fi_jsame && !fi_jinv && m == fi_jm && j_one == fi_jone);
+          assert (f_snap_n != 2'd3 && (valid || f_snap_n == 2'd0));  // (strengthening; as in src/snapshot.v)
+          // (strengthening) the queue still holds that entry wherever its number is
+          if (valid && f_hidx == fi_c) assert (fi_ok && fi_hd == fi_ent);
+          if (f_snap_n == 2'd2 && f_cnt == fi_c) assert (fi_ok && f_snap_q1 == fi_ent);
+`ifndef INTERVAL_PATH_MUTANT  // (so that path_last fails at the claim itself)
+          // (strengthening) a usable tag is that entry's edge
+          if (fi_tx) assert (VX && fi_ok && X == fi_x && FX == (fi_xs || fe_mis[fi_chx]) && OX == fi_xo && NX == fi_xn &&
+                             KX == (fi_xs && !fe_mis[fi_chx]) && GX == (!FX && (fi_r + 16'd1 - fi_x) < 16'd8192));
+          if (fi_ty) assert (VY && fi_ok && Y == fi_y && FY == (fi_ys || fe_mis[fi_chy]) && OY == fi_yo && NY == fi_yn &&
+                             KY == (fi_ys && !fe_mis[fi_chy]) && GY == (!FY && (fi_r + 16'd1 - fi_y) < 16'd8192));
+`endif
+          // the RUN check: the start is its cycle CHECK_LAST + 1 = 8 + P + 39 (formal/interval_formal.sv, CHK)
+          if (checking) assert (fi_n == chk_idx);
+          if (start) assert (checking && fi_n == CHECK_LAST);
+        end
+      end
+      always @(posedge clk) if (f_ok) begin
+        cover (fi_j && !j_invalid && v_pass && !j_flag && !fi_jone);
+        cover (fi_j && !j_invalid && v_viol && !j_flag && !fi_jone);
+        cover (fi_j && !j_inv_tags && v_pass && j_flag);
+        cover (fi_j && !j_invalid && !v_pass && !v_viol);
+        cover (fi_j && j_inv_tags && !fi_jinv);  // CAN'T TELL although the entry could answer (an epoch reuse, the taint)
+        // (an M answer, m = +-8,192, needs an edge 16,384 cycles old: too long for a cover from the start)
+        cover (fi_j && fi_jone && !j_inv_tags && m == 16'hFFC0);  // a pre-RUN order answer
+      end
+    end
+  endgenerate
+`endif
+
 `ifdef ENGINE_FORMAL_START_RUNNING
   // Fast start = exactly the post-RUN state: in the first cycle out of reset
   // the claimed-pin mask (no reset: arbitrary) is constrained to be valid, as
@@ -1798,7 +2083,7 @@ module engine #(
       cover ($past(running && wd_stall && !issue) && issue);  // a WAITD that really waited
       cover ($past(issue) && $past(op) == OP_WAITP && $past(in_bit) == $past(f_v) && $past(timed_out));  // a tie
       if (REFEREE != 0) cover (lost == 8'd2);
-      cover (pc_fault);  // a taken jump to a missing word
+      if (PROG_WORDS < 512) cover (pc_fault);  // a taken jump to a missing word (none in a 512-word engine)
       if (REFEREE != 0) cover (j_v && !j_invalid);  // a JUDGE neither poisoned nor flagged
       // (an M answer from an old SEEN end needs 16,384 quiet cycles: formal/m_formal.sv `m4c` and the
       // lockstep reach it, a 40-cycle cover cannot)
@@ -1808,7 +2093,11 @@ module engine #(
       // both engines run past word 63 by falling through; the Player wraps after its
       // last word (the 112-word Referee's wrap needs about 50 steps, past the cover
       // depth of 40: the engine lockstep covers it)
+      if (REFEREE == 0) cover ($past(issue && op == OP_BSC && instr[3:2] == 2'd2 && POLY == 16'h2800) && L == 16'hF800);  // the ones init of a narrow polynomial
       cover (issue && pc == 7'd64);
+      // post-tag diff 4: a taken BR in page 1 or above goes to its own page; a JMP / LOOP across pages
+      if (PROG_WORDS > 128) cover ($past(issue && op == OP_BR && (br_flag ^ f_c[0]) && pc >= 128) && pc >= 128);
+      if (PROG_WORDS > 128) cover ($past(issue && op == OP_LOOP && RC != 8'd0 && pc < 128) && pc >= 128);
       if (REFEREE == 0) cover ($past(issue) && $past(pc) == PROG_WORDS - 1 && pc == 7'd0);
       if (REFEREE != 0) cover ($past(judge_push) && judge_push);  // JUDGEs back to back, both pushed
       if (REFEREE != 0) cover ($past(judge_push) && do_push && !vf_room);  // ... the second one finds the FIFO full

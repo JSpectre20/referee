@@ -10,6 +10,9 @@ MODE="${1:-}"
 cd "$(dirname "$0")/../.."
 mkdir -p fpga/sim/out
 SRCS=$(sed -n '/source_files:/,/^$/p' info.yaml | grep -oE '"[^"]+\.v"' | tr -d '"' | sed 's|^|src/|')
+# the SRAM macro's black box -> the FPGA's block RAM (fpga/rtl/sram_512x16_fpga.v), as fpga/build.tcl does
+grep -q 'src/sram_512x16_bb.v' <<<"$SRCS"
+SRCS=$(sed 's|src/sram_512x16_bb.v|fpga/rtl/sram_512x16_fpga.v|' <<<"$SRCS")
 
 echo "== lint (verilator -Wall), ZedBoard and PYNQ-Z2 generics"
 for g in "8 8 5" "6 2 4"; do

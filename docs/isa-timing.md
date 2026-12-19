@@ -10,7 +10,7 @@ as numbers, and keeps the **assumption ledger** (§11).
 | Review item | Resolution | Where |
 | --- | --- | --- |
 | 1. SNAP_OVR the wrong way round | A lost trigger no longer forces INDETERMINATE: the held snapshot is still one instant. **Epoch tags** (2 bits) go with each timestamp, and JUDGE is INDETERMINATE if X and Y come from different snapshots. A saturating **LOST** counter (host-readable, host-clearable only) and a per-verdict **L** bit report the lost coverage. | §3.6, §3.7, A11 |
-| 2. Target mode | `cmp imm[, hi]`: C ← (SR byte == imm). I2C target address-match-and-ACK fragment with its cycle budget. | §5.4 |
+| 2. Target mode | `cmp imm[, hi][, o]`: C ← (SRI byte == imm; SRO with `o`, diff 35). I2C target address-match-and-ACK fragment with its cycle budget. | §5.4 |
 | 3. Verdict throughput | JUDGE push mode `all / nonpass / none`; hardware **stats** for bound slots 0..3 (PASS/VIOLATION/INDETERMINATE counts, min/max m), with room for Σm and Σm². Host UART up to 3 Mbaud; bulk **drain** read. Throughput numbers corrected and worked out. | §3.7, §8 |
 | 4. Two-engine image format | **Global config** (output-pin owner + mode, channel mux) plus **per-engine images** (program, bounds, claimed-pin mask), each with its own CRC. RUN refuses if an engine claims a pin it doesn't own, so two engines can never drive one pin. | §7 |
 | 5. Wider `p` | 4 bits: uio[0..7] and uo_out[0,1,2,3,5,6,7]. **uo_out[4] is excluded:** it is the host UART TX. | §2, §4 |
@@ -28,7 +28,7 @@ as numbers, and keeps the **assumption ledger** (§11).
 | **1. Snapshot timing (accepted 28 Oct).** The snapshot is loaded at the **end of cycle r + 2** from the edge_ts registers. In cycle r + 2 those registers hold exactly the **edge_ts state as of the end of cycle r + 1**, so the content is what §3.6 specifies; an edge reported in r + 2 is not in it. **S is visible from r + 3**, one cycle later than v0.3 implied. §5.3's cycle budget is +1 | Loading from the registers (not from edge_ts's next-state logic) keeps the capture path short and the snapshot a plain register copy. Formal: `formal/engine.sby` (`snap`) |
 | **ORD excludes the trigger edge itself** (found while writing the CP2 proofs) | The trigger edge is reported in cycle r by definition, so the r - 1..r + 1 rule flagged it ORD, and every judgment that uses it (e.g. `tsget Y, 1, rise` in §5.3) was INDETERMINATE: the referee could never say PASS. Its order relative to the trigger is known (it *is* the trigger), so its own report in r is excluded. All other edges keep the full window. Found by the snapshot lemma; the lockstep couldn't see it because the model followed the same rule. New lockstep test runs §5.3 and needs all three verdicts |
 | **Lost triggers: while S *or a capture is pending*** (r .. r + 2) | Follows from diff 1: S is not yet 1 in r + 1 and r + 2. The same trigger edge can't repeat that fast (A1), so this only matters for a TRIG to another channel |
-| **2. RUN start state:** pc = 0; X, Y, SR, RC = 0; flags 0; **DL = TO = NOW of the first issue cycle**; snapshot, epoch, trigger and `valid` cleared (TSGET before any snapshot returns 0 with F = 1); sticky bits and CRC_FAIL cleared. LOST and stats are **not** cleared (host only); FIFO contents are kept | A defined start state for the proofs and the model. DL = TO = NOW makes a leading `waitd`/`tmo` relative to the first instruction |
+| **2. RUN start state:** pc = 0; X, Y, SRO, SRI, RC = 0 (diff 35; the Player's L, POLY, tap and inv too, so Z = 1); flags 0; **DL = TO = NOW of the first issue cycle**; snapshot, epoch, trigger and `valid` cleared (TSGET before any snapshot returns 0 with F = 1); sticky bits and CRC_FAIL cleared. LOST and stats are **not** cleared (host only); FIFO contents are kept | A defined start state for the proofs and the model. DL = TO = NOW makes a leading `waitd`/`tmo` relative to the first instruction |
 | **3. RUN clears edge_ts `missed`** (through its `clear` input, which also clears `toggled`) | A `missed` from before the run must not poison the first verdicts |
 | **4. Stricter pin-claim check:** a claimed pin must be owned by the engine **and in a driving mode**; uo_out pins must be push-pull | An owned pin in input mode would accept SET/SHO and drive nothing |
 | **5. A stats clear also zeroes min/max** (they read 0 until the next valid judgment) | One clear = a fresh slot |
@@ -58,8 +58,12 @@ as numbers, and keeps the **assumption ledger** (§11).
 | **29. Idle-safe judging (ISA v1 M)** (6 Dec, RTL v1 slice 6; `docs/rtl-v1-plan.md` "Slice 6 as built"). Each timestamp register keeps SEEN (an edge since RUN) and each tag OLD-OK / YOUNG; one end old (OLD-OK, SEEN, untainted) and the other young (YOUNG, SEEN, untainted), one capture, neither ORD: m = +-8,192, one-sided (a flag JUDGE's pre-RUN old end: +-64); otherwise the SEEN rule flags every end not SEEN. YOUNG is computed for all eight timestamps in parallel from the snapshot head and the instruction only selects one (D-019, same function, same cycle) | An edge older than the 16-bit timestamp span (273 us at 60 MHz) must never be read as a short interval. Formal: engine.sby `prove` states the answer from the tags in both directions (the converse added after review 11, V1); `formal/m_formal.sv` proves the tick-level rule (on a copy of the rule); lockstep `lockstep_m_old_young_and_pre_run` |
 | **30. Short-level taint (ISA v1 F)** (8 Dec, RTL v1 slice 7; "Slice 7 as built"). A timestamp next to a level of SHORT[ch] cycles or less (image words P + 37..38) is tainted: TS (its short bit), or TO (its level still open) and AGE[ch] <= SHORT[ch]; a tainted end is flagged (FX / FY, CAN'T TELL) | A runt or a spike can be seen at one threshold and not another. Formal: the taint equals the spec's hardware form; lockstep compares the taint state every cycle |
 | **31. Close-edge windows (ISA v1 W)** (8 Dec, RTL v1 slice 8; "Slice 8 as built"). Flag W: the snapshot's trigger edge came within TWIN cycles (image words P + 33..36) of another line's edge, so the program skips the event instead of guessing the order; BR conditions W / !W | Slow edges can swap their order at the spec's levels. Lockstep compares W every cycle; directed tests from the spec's rule |
-| **32. `tnow` and the NOW path (ISA v1 T, N1)** (8 Dec, RTL v1 slice 9; "Slice 9 as built"). `tnow r` (TSGET e = 3) loads NOW into X or Y with a NOW tag; a JUDGE with Y = NOW answers only on the long side, and only while X is still its channel's latest edge (OPEN), not missed, SEEN, untainted, of Y's epoch and Y's NOW tag valid (N1); otherwise CAN'T TELL with FX | A max bound on a level that has not ended (a CS or SCL held too long). Formal: the NOW answer is one-sided, never a max PASS or a min VIOLATION, and (review 11, V2) answers only under every listed condition; the tick-level theorem T3 is tested in the model, not proved |
+| **32. `tnow` and the NOW path (ISA v1 T, N1)** (8 Dec, RTL v1 slice 9; "Slice 9 as built"). `tnow r` (TSGET e = 3) loads NOW into X or Y with a NOW tag; a JUDGE with Y = NOW answers only on the long side, and only while X is still its channel's latest edge (OPEN), not missed, SEEN, untainted, of Y's epoch and Y's NOW tag valid (N1); otherwise CAN'T TELL with FX | A max bound on a level that has not ended (a CS or SCL held too long). Formal: the NOW answer is one-sided, never a max PASS or a min VIOLATION, and (review 11, V2) answers only under every listed condition; the tick-level theorem T3 is tested in the model and the lockstep |
 | **33. Stats for every bound, and the G pin (ISA v1 stats, G)** (9 Dec, RTL v1 slice 10; "Slice 10 as built"). Count-only PASS / VIOLATION / CAN'T TELL / poisoned counters (16 bits, saturating) for all 16 bounds (min / max stay on bounds 0..3); a poisoned JUDGE counts as poisoned only. Host: `S` / `Z` slot 0..15, `s` idx 0..5 (5 = poisoned; review 11 H1: the host port refused slots above 3 and idx 5 until 9 Dec). G: global word 7 = {enable, viol_only, length - 1, pin}; every reporting non-PASS JUDGE (or VIOLATION only) drives the pin high for `length` cycles from the cycle after the verdict | Slice 10 is a must-have (5 Dec). Chip test `stats_slot15_through_the_host`; lockstep compares the 6-word shadow; formal property on host clears of any slot (harness slot 4 bits since review 11, V3) |
+| **34. 512-word programs: SRAM step 2 (`spike/ISA-V1-DIFF.md` section 7, post-tag diff 4; owner's design B with fixes, D-032)** (11 Dec). Each engine's program is its 512x16 SRAM (step 1), now all of it: the default sizes are **512 / 512** (variants 112 / 96, 112 / 80, 128 / 96 stay supported). **pc** 9 bits (narrower in a smaller engine); pc + 1 runs across the 128-word pages and wraps to 0 after the last word. **JMP a, LOOP a:** `a` = bits 8:0, an absolute address (bits 8:7 were 0 in every older encoding, so old programs keep their meaning). **BR c, pa:** target = {pc[8:7] of the BR's own address, pa} (bits 6:0; the condition keeps 10:7): a word of the BR's own page. The **assembler** turns a BR to another page into `br !c, skip; jmp target; skip:`: its not-taken path still costs **1 cycle**, its **taken path 2 cycles (not 1)**; if that pair would straddle a page edge (the BR in a page's last two words) it inserts NOPs before it (1 cycle each when execution falls into them); it repeats the layout until nothing changes (a fixpoint: exact first, then monotone, bounded), reports every inserted jump and padding with its address and cycle cost (`--listing`), and **refuses** a program in which an insertion lands inside an `.exact` ... `.endexact` block. **PC_FAULT** (diff 26) is unchanged in meaning; it **can't fire in a 512-word engine** (every 9-bit target is a word), so its tests run at the 112 / 96 sizes. **Image format 6:** format 5 with P up to 512 (P + 39 <= 551 words), a **10-bit image address**; global word 1 says 6. The **RUN check** reads 8 + P + 39 words: **559 cycles at 512 (~9.3 us at 60 MHz)**, first issue 560 cycles after the strobe (chk_idx and the read address are 10 bits). **Host:** new command **'H' 0x48** `48 e op bank` ('B' 0x42 stays the baud rate): op 0 reads engine e's bank, op 1 sets it (0..3, NAK above 3), ACK data = the bank; the bank is the top 2 bits of engine e's image address for the following `57` / `77` / `72` of that engine. Reset sets both banks to 0; **RUN, HALT and PC_FAULT do not change them** (host addressing state, not engine state; 'H' is accepted while the engine runs). An engine's computed CRC moves from 'r' address 0xFF to image address **1023** (bank 3, 0xFF), since 0xFF in bank 0 is now a program word. | A 512-word program needs a 9-bit address; JMP / LOOP have free bits 8:7, BR does not (its 4-bit condition is in 10:7), so BR became page-relative instead of adding a `far` prefix and a page register (design A: more state, more proof work, a cycle on every far jump). The 2-cycle taken path of an inserted jump is a timing change the programmer must see, hence the report and `.exact`. Checked: assembler unit tests (`test/tools/test_pages.py`), lockstep at 512 / 512 and the old sizes (`lockstep_pages_512`), chip test `bank_command_and_pages`, formal (engine.sby: the next pc written from the spec, PC_FAULT, covers of a BR in page 1+ and a LOOP across pages). |
+| **35. Two shift registers, and the Player's CRC / parity unit (ISA v1 A, C2)** (15 Dec, RTL v1 slice 11; "Slice 11 as built"). **A, both engines:** SRO (SHO shifts it out, refilling with 1; PULL and LDSR load it) and SRI (SHI shifts it in), both 0 at RUN; CMP and PUSH read SRI, or SRO with `o`. **C2, Player only:** L, POLY, the tap and inv, 0 at RUN; a data bit of the tapped stream steps L in the SHO / SHI's issue cycle; `sho p, crc` drives L[15] ^ inv on the pad at t + 1 and shifts L (0 in), whatever the tap; CRCP, BSC write at the end of their cycle. Flag Z = (L == 0) is a flip-flop written with L, so a BR in the next cycle reads it. Every instruction still takes 1 cycle. **Referee:** CRCP and BSC are NOPs, `sho p, crc` sends data, Z reads 0. **Not built, C3:** sm = 2 and 3 act as data, BSC's `st` is ignored, U reads 0 | A program that used one shared SR changes: a byte from PULL or LDSR is compared or pushed with `o`. Ported: `i2c_controller.s`, `spi_cpha0.s`, `spi_cpha1.s` (and their host protocol: one plain byte each way, no spreading). Formal: which register each instruction writes and reads, L's one-bit step, Z == (L == 0). Lockstep: CRC against a polynomial division |
+| **36. A new global config releases the pins (`spike/ISA-V1-DIFF.md` section 7, post-tag diff 5; owner, 19 Dec)** (19 Dec). An accepted global-config write (both engines halted) clears both engines' `ran`, so no engine pin is driven until its engine's next RUN check passes on the new config (`uo_out` pins read 0). Diff 20 said "only a reset clears it": a config written after a RUN then drove a reassigned pin before any check (an outside review found it). A refused write changes nothing; HALT alone keeps push-pull levels. Formal: `engine.sby` asserts every engine pin released in the cycle after an accepted write. | Agreed |
+| **37. A passed RUN check releases the open-drain pins (`spike/ISA-V1-DIFF.md` section 7, post-tag diff 6; owner, 19 Dec)**. At RUN start every open-drain pin's output value in that engine is set to 1, as HALT does: a pin left low as push-pull before a config change cannot hold a line low once the new program runs (a review of diff 36 found it). Nothing changes with the config unchanged; push-pull pins keep their levels. Formal: `engine.sby` property 10b. | Agreed |
 
 ## 1. Decisions, with evidence
 
@@ -79,11 +83,13 @@ as numbers, and keeps the **assumption ledger** (§11).
 | --- | --- | --- |
 | PC | 6 (Referee) / 7 (Player) | issue, branches, RUN (→ 0); + 1 wraps after the last word (63 / 95) |
 | X, Y | 16 each, + F, O, E tags (1+1+2 bits) | TSGET |
-| SR | 16 | SHO, SHI, LDSR, PULL |
+| SRO (output shift register) | 16 | SHO, LDSR, PULL (diff 35) |
+| SRI (input shift register) | 16 | SHI (diff 35) |
+| L, POLY, tap, inv (CRC / parity unit, Player only) | 16, 16, 2, 1 | SHO / SHI of the tapped stream, `sho p, crc`, BSC; CRCP; BSC (diff 35) |
 | RC | 8 | LDRC, LOOP. One counter, **no nesting** in v0 (inner loops must be unrolled or use the schedule) |
 | DL (schedule) | 16 | **MARK, WAITD only** |
 | TO (timeout) | 16 | **TMO, TMON only** |
-| Flags T, C, E, S | 1 each | WAITP/WAITS; SHI/TSTP/CMP; PULL; snapshot logic, REL (S is always 0 on the Player) |
+| Flags T, C, E, S, Z | 1 each | WAITP/WAITS; SHI/TSTP/CMP; PULL; snapshot logic, REL (S is always 0 on the Player); with L: L == 0 (Z is always 0 on the Referee) |
 | LOST | 8, saturating | +1 per trigger lost while S; **cleared only by the host** (Referee only) |
 | lost_since_verdict | 1 | set by a lost trigger; cleared by JUDGE (reported as L). Removed in RTL v1 slice 3 (diff 26): header bit 10 is the poison |
 | Stats, slots 0..3 | 5 x 16 each (+ reserved Σm 32, Σm² 48) | JUDGE b < 4; cleared by the host (Referee only) |
@@ -104,7 +110,8 @@ as numbers, and keeps the **assumption ledger** (§11).
 
 ### 3.2 Outputs
 - **Before the first RUN since reset nothing is driven** (uio high-impedance, engine uo_out bits 0;
-  §0b diff 16).
+  §0b diff 16), **and after an accepted global-config write, until the engine's next passed RUN check**
+  (§0b diff 36).
 - SET / SHO issued in cycle t change the pad from **cycle t+1**, for every pin and mode, if the
   engine owns the pin. Otherwise there is no effect and PIN_FAULT is set. Pads change at no
   other time and never glitch.
@@ -132,7 +139,7 @@ as numbers, and keeps the **assumption ledger** (§11).
   conservative static bound of 2^14.
 
 ### 3.5 FIFOs
-- **PULL never stalls:** E ← 1 and sticky IN_UNDERRUN if IN is empty, SR unchanged.
+- **PULL never stalls:** E ← 1 and sticky IN_UNDERRUN if IN is empty, SRO unchanged.
   - Why non-blocking: every non-wait instruction keeps a fixed cost, and timing never depends
     on host latency.
   - The firmware states its frame-boundary policy (`pull; je idle`); underrun stays observable.
@@ -199,8 +206,8 @@ Opcodes 0x18..0x1B are reserved for the v1 bitstream unit; 0x1C..0x1F are free.
 | 0x00 | `nop` | 1 | nothing |
 | 0x01 | `halt` | 1 | stop. Push-pull pins keep their level; open-drain pins are RELEASED (a held-low SDA would hang the bus). |
 | 0x02 | `set p, v` | 1 | pin p <- v if this engine owns p (else no effect, PIN_FAULT). Push-pull: drive v. Open-drain: v=0 drives low, v=1 releases. |
-| 0x03 | `sho p[, msb][, sm]` | 1 | v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts |
-| 0x04 | `shi q[, msb][, sm]` | 1 | v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts |
+| 0x03 | `sho p[, msb][, sm]` | 1 | v1 (A): pin p <- msb ? SRO[15] : SRO[0] (ownership as SET); SRO shifts that bit out, refilling with 1. (C2) sm = crc: pin p <- L[15] (^ inv), L shifts left. (C3, NOT BUILT: acts as data) sm = stuff: pin p <- the complement of the last stream bit (usb: 0); SRO and L untouched; the run counter restarts |
+| 0x04 | `shi q[, msb][, sm]` | 1 | v1 (A): C <- in[q]; SRI <- msb ? {SRI[14:0], in[q]} : {in[q], SRI[15:1]}. (C3, NOT BUILT: acts as data) sm = stuff: sample a stuff bit: SRI and L untouched; C <- 1 if it breaks the stuffing rule (can: equals the last stream bit; usb: is 1); the run counter restarts |
 | 0x05 | `tstp q` | 1 | C <- in[q] |
 | 0x06 | `mark` | 1 | DL <- NOW |
 | 0x07 | `tmo t[, x16]` | 1 | TO <- DL + t * (x16 ? 16 : 1) (timeout relative to the schedule) |
@@ -208,7 +215,7 @@ Opcodes 0x18..0x1B are reserved for the v1 bitstream unit; 0x1C..0x1F are free.
 | 0x09 | `waitp q, v` | ≥ 1 (waits) | until in[q] == v (T <- 0) or NOW - TO >= 0 (T <- 1); pin event wins a tie; DL and TO unchanged. v1 (ISA-V1-DIFF 2.W, relation 1): inputs 12-15 are the judge channels' synchronizer stage s2, the stage edge_ts compares with s3, so WAITP on a judge channel ends in the very cycle edge_ts reports that channel's edge (the I2C referee's SDA-event release depends on it) |
 | 0x0a | `waits` | ≥ 1 (waits) | until S (T <- 0) or NOW - TO >= 0 (T <- 1); snapshot wins a tie; DL and TO unchanged. **Player:** S is never set: waits until NOW - TO >= 0, then T <- 1 (a pure timeout wait) |
 | 0x0b | `jmp a` | 1 | pc <- a |
-| 0x0c | `br c, a` | 1 | if condition c: pc <- a. Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W)) |
+| 0x0c | `br c, pa` | 1 | if condition c: pc <- {pc[8:7], pa} (post-tag diff 4: the target is in the BR's own 128-word page). Aliases: jt jnt jc jnc je jne js jns, v1: jz jnz ju jnu ja jna jw jnw. v1 (flag W, codes 14 / 15): the head snapshot's trigger edge is CLOSE to an edge of another channel: BEFORE it (that channel's latest edge, of either direction, was 2..TWIN[trigger's channel][trigger's direction] cycles old when the trigger was accepted) or AFTER it (ANY edge, trigger or not, of another channel ch and direction d reported 2..TWIN[ch][d] cycles after the trigger's report cycle, on every pending and queued snapshot). An edge reported in cycle k is visible to a BR issued in cycle k + 1 (ISA-V1-DIFF 2.W, relation 2). W is final once the largest window of the image (the largest TWIN value) has passed since the trigger's report cycle (the I2C referee: RX_WAIT = max(RX_W, BUS_W)) |
 | 0x0d | `loop a` | 1 | if RC != 0: RC <- RC - 1, pc <- a; else fall through (v1: one counter; B, a second one, dropped 18 Nov) |
 | 0x0e | `ldrc imm` | 1 | RC <- imm |
 | 0x0f | `ldsr imm[, hi]` | 1 | v1 (A): SRO[7:0] (or SRO[15:8]) <- imm |
@@ -221,7 +228,7 @@ Opcodes 0x18..0x1B are reserved for the v1 bitstream unit; 0x1C..0x1F are free.
 | 0x16 | `tmon t[, x16]` | 1 | TO <- NOW + t * (x16 ? 16 : 1) (timeout relative to now, e.g. after an input-paced wait) |
 | 0x17 | `cmp imm[, hi][, o]` | 1 | v1 (A): C <- (SRI[7:0] (or SRI[15:8]) == imm); o: compare SRO's byte instead |
 | 0x18 | `crcp imm[, hi]` | 1 | C2: POLY[7:0] (or POLY[15:8]) <- imm. POLY is the generator polynomial without its top term, left-aligned in 16 bits (CRC-15 0x4599 -> 0x8B32; parity -> 0x8000) |
-| 0x19 | `bsc tap[, init][, st][, inv]` | 1 | C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule. Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due) |
+| 0x19 | `bsc tap[, init][, st][, inv]` | 1 | C2/C3: bitstream control. tap: the stream (off, the bits SHO sends, the bits SHI samples). Each data bit b of the stream: fb = L[15] ^ b ^ inv; L <- (L << 1) ^ (fb ? POLY : 0); the run counter follows data and crc bits. init: keep, zeros or ones (L; also clears the run counter; ones uses POLY, so load it with crcp first). st: the stuffing rule (C3, NOT BUILT: ignored, and U reads 0). Flags: Z = (L == 0); U = the run has reached its limit (a stuff bit is due) |
 | 0x1f | `trigq tm, e, ch, lv` | 1 | K: a second trigger term, level-qualified: any channel in the mask tm, edge e (rise, fall or any), but only if channel ch is at level lv in the cycle the edge is reported. TRIG clears this term. (I2C: `trig CH1, any` + `trigq CH0, any, 1, 1` = every SCL edge, and SDA edges only while SCL is high: START and STOP. Data edges never trigger.) An edge within a cycle of a change on the qualifying channel is only reported as ambiguous if that channel's edges are armed too, or the program tests `tsts ch, level`: arm the qualifying channel |
 | 0x1d | `resync` | 1 | P: the firmware's statement that its state is fully determined by the event whose snapshot it holds, whatever came before (for I2C: a START or a STOP). poisoned <- 0 only if a snapshot is held (S), it is the snapshot the program last read with TSGET or TSTS (same epoch: not a newer one that arrived after a REL), otherwise no effect. An event lost AFTER this snapshot does not block it: the first snapshot taken after a loss carries a gap mark, and poisons again when it becomes the current one. (REL clears the read mark, and a capture that reuses a 2-bit epoch invalidates the tags of that epoch: review 9 F6 / F7), so a program reads the head (TSGET or TSTS) before RESYNC |
 | 0x1e | `desync` | 1 | P: poisoned <- 1. For a program that has itself lost track (an event it could not classify), and as the first instruction of a referee that starts in the middle of bus traffic |
@@ -241,7 +248,7 @@ start:  pull                 ; non-blocking
         je   idle
 cts:    tmon 250us           ; assembler: 938 x 16 = 15008 cycles
         waitp 8, 0           ; CTS (ui_in[0]) low ...
-        jt   cts             ; ... timed out: retry; the byte stays in SR
+        jt   cts             ; ... timed out: retry; the byte stays in SRO
         mark                 ; the frame's schedule starts here: DL = t0
         set  0, 0            ; start bit: pad at t0 + 2
         waitd BIT
@@ -358,8 +365,8 @@ Two engines since 17 Nov (§0b, diffs 17-20): engine 0 = the Referee, engine 1 =
 
 It can be written only while **all** engines are halted.
 
-**Per-engine image (format 5, P + 39 words, its own CRC-16; §0b, diff 24):**
-- program (P words: Referee 112 by default, Player 96), bounds (16 × 2 words), the
+**Per-engine image (format 6, P + 39 words, its own CRC-16; §0b, diffs 24 and 34):**
+- program (P words: 512 for both engines by default; 112 / 96 / 80 / 128 in test variants), bounds (16 × 2 words), the
   claimed-pin mask, 6 configuration words (ISA v1's TWIN and SHORT, 12 bits each);
 - the Player keeps only its program and the mask: its bound and configuration words read 0;
 - the **claimed-pin mask** (15 bits, word P + 32 in both), computed by the assembler from the
@@ -368,7 +375,7 @@ It can be written only while **all** engines are halted.
 It can be written only while **that** engine is halted.
 
 **RUN(e)** reads the global image and engine e's image through the read ports (8 + P + 39
-cycles: 159 for the Referee, 143 for the Player). It starts only if:
+cycles: 559 for a 512-word engine, ~9.3 us at 60 MHz; 159 for 112 words). It starts only if:
 1. both CRCs match the host's expected values, and
 2. every pin e claims is owned by e in the global config.
 
@@ -390,8 +397,9 @@ SET/SHO to an unowned pin has no effect and sets PIN_FAULT (a second line of def
 | --- | --- | --- |
 | Identify | `49 00 00 00` | data 0x52 |
 | Write global word | `47 addr hi lo` | all engines halted |
-| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; addr 0..P + 38 (8 bits); that engine halted |
-| Read word | `72 sel addr part` | sel 0 global (both halted; addr 0x80 + e = the global CRC engine e computed), 1 + e engine e (e halted; addr 0..P + 38, 0xFF = its computed CRC); high or low byte |
+| Engine bank | `48 e op bank` | diff 34: op 1 sets engine e's bank (0..3; NAK above 3), op 0 reads it; data = the bank. The top 2 bits of e's 10-bit image address for `57` / `77` / `72`. Reset: 0; RUN does not change it |
+| Write engine word | `57 addr hi lo` / `77 addr hi lo` | `57` the Referee, `77` the Player; image address {bank, addr} = 0..P + 38 (10 bits); that engine halted |
+| Read word | `72 sel addr part` | sel 0 global (both halted; addr 0x80 + e = the global CRC engine e computed), 1 + e engine e (e halted; image address {bank, addr} = 0..P + 38, 1023 (bank 3, 0xFF) = its computed CRC); high or low byte |
 | Expected CRC | `43 sel hi lo` | sel: 0 global (both halted) / 1 + e engine e (e halted) |
 | Run / halt | `52 e 01 00` / `52 e 00 00` | RUN is ACK'd only if the checks passed |
 | IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | |
@@ -399,7 +407,7 @@ SET/SHO to an unowned pin has no effect and sets PIN_FAULT (a second line of def
 | Stats latch / read / clear | `53 0 slot 00` / `73 0 idx 00` / `5A 0 slot 00` | Referee only; latch is atomic per slot |
 | Lost counter | `4C 0 00 00` | Referee only; reply: LOST; `4C 0 01 00` clears it (host only) |
 | Baud | `42 div_hi div_lo 00` | applied after the reply; 60 / 30 / 20 = 1 / 2 / 3 Mbaud at 60 MHz |
-| Status | `51 e 00 00` | running, S, sticky bits, NI; read-and-clear of the sticky bits |
+| Status | `51 e sel 00` | sel 0: running, S, sticky bits, NI; read-and-clear of the sticky bits. sel 1: port status. sel 2: PC_FAULT (read-and-clear; can't fire at 512 words) |
 
 ## 8. Throughput (why push modes and stats are needed)
 
@@ -435,6 +443,7 @@ This removes the harness condition used by the merged cross-interval proof (A16)
 | Item | Where | Task(s) |
 | --- | --- | --- |
 | Snapshot lemma at tick level: Y is the trigger edge and never ORD; X is never older than pin 0's last rise at or before the trigger (completeness); X without ORD *is* that rise (order); the cross verdict judged **through the snapshot** is sound, with the A16 harness condition removed | `formal/verdict_formal.sv` (+ `src/snapshot.v`) | `verdict.sby`: prove4, prove8, sharp4, sharp8 (unbounded), bmc4, cover4 |
+| Every pair of held edges (rise / fall / last, same pin or two, any trigger set, reporting and flag JUDGE) and `tnow`, at 16 bits and 4 channels: every PASS / VIOLATION sound; the way from a snapshot entry through TSGET and JUDGE to the verdict block | `formal/interval_formal.sv`, `edge_lemma.sv`, `judge_rule.sv`, `pair_comb.sv`; `src/engine.v` (`INTERVAL_PATH`) | `interval.sby`: e4_*, e8_*, pair4, pair8, path (unbounded), v_bmc; covers and controls in its header (`docs/verdict.md`) |
 | Snapshot at cycle level, every input free: capture == edge_ts state as of the end of r + 1, visible from r + 3; ORD exactly on reports in r - 1..r + 1 except the trigger edge; constant while S; lost triggers | `src/snapshot.v` (`SNAPSHOT_PROPS`) | `engine.sby`: snap, snap_cover; snap_early (capture at r + 1) must FAIL |
 | Combinational theorem, engine parameters (M_W 16, FRAC_W 4, N_W 20, sharp) | `formal/verdict_comb.sv` | `verdict.sby`: comb, comb_cover; comb_onesided (rounded-down bound only) and comb_u1 must FAIL |
 | Engine properties 1-10 above, every input free, arbitrary image; since 17 Nov for **both engines at once** (the Referee and the Player in one engine_sys), plus the Player's own (property 13: no referee hardware, WAITS only times out, TSGET writes 0; property 12: pc < 96) and the two-engine pad properties | `src/engine.v`, `src/engine_sys.v` (`FORMAL`) | `engine.sby`: prove (unbounded), cover; tie_timeout (timeout wins a tie) must FAIL |
@@ -501,5 +510,5 @@ This holds for any K, because bounds are in 1/16 cycle and the lemma is in cycle
 | A14 | A judged interval is at most 16,384 cycles (16-bit timestamps): **273 µs at 60 MHz** (410 µs at 40) | JUDGE | **Flagged** (stale) beyond it. Per-bit UART checks fit at 9600 baud (104 µs per bit); a whole 9600-baud frame (1.04 ms) doesn't. 16 bits kept for v0; widening later is an ISA change |
 | A15 | One LOOP counter, no nesting | firmware | Design limit for v0; the assembler reports nested-loop attempts |
 | A16 | The earlier edge of a judged pair is latched before the pair is judged | cross intervals | Was a **harness condition** in the merged verdict proof. Now **enforced** by the one-cycle snapshot delay, ambiguous order **flagged** (ORD), and **proved**: the cross verdict is judged through `src/snapshot.v` with no harness condition (`formal/verdict.sby`, snapshot lemma, §9) |
-| A18 | No parity or CRC in v0 (no ALU) | UART 8E1/8O1, CAN, USB, any CRC | **Design limit**: until the v1 bitstream unit (opcodes 0x18..0x1B reserved: LFSR CRC/parity on SHO/SHI bits, bit stuffing, NRZI), the host supplies the parity bit (e.g. as the 9th bit of a 16-bit IN pair) |
+| A18 | CRC / parity on the Player only; no bit stuffing, no NRZI | UART 8E1/8O1, CRC fields; CAN, USB | Since RTL v1 slice 11 (diff 35) the Player computes one CRC or parity (up to 16 bits) over the bits it sends or the bits it samples, not both at once. **Design limit:** bit stuffing (C3) was dropped, so CAN and USB frames are out; the Referee has no CRC unit |
 | A17 | Two engines never drive one pin | outputs | **Enforced** by the image format (one owner per pin; claims ⊆ owned, checked at RUN) and at run time (PIN_FAULT); since 17 Nov with two real engines: formal (owned sets disjoint, a pin follows only its owner) and chip test `pin_ownership_two_engines` |

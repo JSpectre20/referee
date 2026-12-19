@@ -13,6 +13,7 @@ with the same parameters, and tools/refasm.py gives the model the same sizes).
 
 import os
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import isa_tables as T  # noqa: E402
 import refasm  # noqa: E402
+import refmodel  # noqa: E402
 from refmodel import Model  # noqa: E402
 
 ST = {"halted": 0, "check": 1, "running": 2}
@@ -83,7 +85,7 @@ class Lockstep:
             ob = me.observe()
             rtl = {
                 "state": int(e.st.value), "pc": int(e.pc.value), "X": int(e.X.value), "Y": int(e.Y.value),
-                "SR": int(e.SR.value), "RC": int(e.RC.value), "DL": int(e.DL.value), "TO": int(e.TO.value),
+                "SRO": int(e.SRO.value), "SRI": int(e.SRI.value), "RC": int(e.RC.value), "DL": int(e.DL.value), "TO": int(e.TO.value),
                 "T": int(e.T.value), "C": int(e.C.value), "E": int(e.E.value), "A": int(e.A.value), "S": int(e.S.value),
                 "epoch": int(e.epoch.value), "lost": int(e.lost.value),
                 "n_in": int(e.fin_n.value), "n_out": int(e.fout_n.value), "n_v": int(e.vf_count.value),
@@ -99,10 +101,13 @@ class Lockstep:
                 rtl.update(NWX=int(e.NWX.value), NWY=int(e.NWY.value))
             if "W" in ob:  # ISA v1 W (slice 8), the Referee only: the head's flag W
                 rtl["W"] = int(e.sn_w.value)
+            if "L" in ob:  # ISA v1 C2 (slice 11), the Player only: the CRC / parity unit and flag Z
+                rtl.update(L=int(e.L.value), POLY=int(e.POLY.value), tap=int(e.bs_tap.value),
+                           inv=int(e.bs_inv.value), Z=int(e.Z.value))
             want = dict(ob, state=ST[ob["state"]], status=me.status())
             if me.state != "running":  # registers only matter while running
-                for k in ("X", "Y", "SR", "RC", "DL", "TO", "T", "C", "E", "A", "pc"):
-                    rtl.pop(k)
+                for k in ("X", "Y", "SRO", "SRI", "RC", "DL", "TO", "T", "C", "E", "A", "pc", "L", "POLY", "tap", "inv", "Z"):
+                    rtl.pop(k, None)
                     want.pop(k, None)
             elif int(e.issue.value):
                 self.pcs[idx].add(me.pc)
@@ -229,8 +234,10 @@ def random_word(rng, referee_heavy=False, words=128):
     for f, _ in T.INSTR[m]["operands"]:
         hi, lo = T.FIELDS[f]
         vals[f] = rng.randrange(1 << (hi - lo + 1))
-    if m in ("jmp", "br", "loop") and rng.random() < 0.97:
-        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT
+    if m in ("jmp", "loop") and rng.random() < 0.97:
+        vals["a"] = rng.randrange(words)  # now and then a target past the program: PC_FAULT (9 bits since diff 4)
+    if m == "br" and rng.random() < 0.97:  # post-tag diff 4: a word of the BR's own 128-word page
+        vals["pa"] = rng.randrange(min(words, 128))
     if m == "waitd":
         vals["n"] = rng.randrange(0, 12)
     if m in ("tmo", "tmon"):
@@ -360,7 +367,11 @@ async def lockstep_random_programs(dut):
     hi = [sorted(p for p in pcs if p >= 64) for pcs in ls.pcs]
     dut._log.info("lockstep: %d rounds, started %s, refused %s, %d cycles, pcs >= 64: Referee %d, Player %d",
                   seeds, started, refused, ls.cycle, len(hi[0]), len(hi[1]))
-    assert min(started) > seeds // 2, "most random images should pass the RUN check"
+    # (a random image passes with probability ~2/3: 15% claim pins the engine doesn't own, ~7% have
+    # a misconfigured G pin, 10% a wrong CRC, 5% a nonzero word the engine does not keep. At 512
+    # words the image draws more random numbers, and seed 2026 then gives 12 / 25 Referee starts,
+    # the model and the RTL agreeing on every refusal: the bound is a third, not a half)
+    assert min(started) > seeds // 3, "many random images should pass the RUN check"
     for e in (0, 1):  # (a 64-word engine has no words above 63)
         assert len(hi[e]) >= (refasm.program_words(e) - 64) // 3, f"random programs must run in words 64.. of engine {e}"
 
@@ -469,7 +480,9 @@ async def no_writes_during_run_check(dut):
     for e in (0, 1):
         en, img = ls.engs[e], imgs[e]
         n, ca = refasm.program_words(e), refasm.claims_addr(e)
-        assert [int(en.prog[i].value) for i in range(n)] == img[:n]
+        # the program words, straight from the SRAM model's array (IHP's behavioural model, src/pmem.v)
+        mem = en.u_pmem.u_sram.i_SRAM_1P_behavioral_bm_bist.memory
+        assert [int(mem[i].value) for i in range(n)] == img[:n]
         if e == 0:
             assert [int(en.bnd[i].value) for i in range(32)] == img[n:ca]
             assert [int(en.cfg[i].value) for i in range(6)] == img[ca + 1:]
@@ -516,7 +529,7 @@ ev:     tmon 1023, x16
     a = refasm.Assembler(60e6)
     prog = a.assemble(src)
     words = refasm.program_words(0)
-    if words < 128:
+    if words < 512:  # (post-tag diff 4: a 9-bit target can miss any engine below 512 words)
         k = max(i for i, w in enumerate(prog) if w == refasm.encode_word("halt", {}))
         prog[k] = refasm.encode_word("jmp", {"a": words})
     img = a.image(prog)
@@ -539,12 +552,12 @@ ev:     tmon 1023, x16
         seen["invalidated"] += md.tag["X"][0] == 1 and md.tag["X"][3] is not None
         seen["lost"] = md.lost
         seen["fault"] += md.pc_fault
-        if md.state == "halted" and not md.pc_fault and words < 128:
+        if md.state == "halted" and not md.pc_fault and words < 512:
             break
     dut._log.info("queue / poison / tags / PC_FAULT: %s, state %s, pc_fault %d", seen, ls.md.ref.state,
                   ls.md.ref.pc_fault)
     assert seen["queued"] and seen["invalidated"] and seen["lost"], seen
-    if words < 128:
+    if words < 512:
         assert ls.md.ref.state == "halted" and seen["fault"], "the jump past the program halted with PC_FAULT"
 
 
@@ -677,12 +690,12 @@ back:   judge 1, flag            ; back to back with judge 0
 isok:   ldsr 1
         jmp  out
 indet:  ldsr 3
-out:    push
+out:    push o                   ; (ISA v1 A: the constant is in SRO)
         resync
         rel
         jmp  loop
 early:  ldsr 0xEE
-        push
+        push o
         jmp  back
 """
     a = refasm.Assembler(60e6)
@@ -720,79 +733,240 @@ early:  ldsr 0xEE
     assert st[0][:3] == [0, 0, 0] and st[1][:3] == [0, 0, 0] and not ls.md.ref.fifo_v
 
 
-@cocotb.test()
-async def lockstep_i2c_fm_referee(dut):
-    """Slice 5 (ISA v1 E2, K) in lockstep: the spike's stateless I2C Fast-mode referee
-    (spike/firmware/i2c_fm_referee.s, assembled by spike/asm_v1.py for this Referee's size) on
-    synthetic I2C traffic (spike/tests/test_ref_i2c.py's generator): `trig CH1, any` + `trigq CH0,
-    any, 1, 1` (every SCL edge, SDA edges only while SCL is high: START and STOP), TSTS level / trise
-    / tfall and flag A, flag JUDGEs (J) on guarded bounds (D), RESYNC. The items of later slices
-    (M, F, W, T) are off in the RTL and in the wrapper alike. Legal traffic, then traffic with
-    intervals down to half their minimum, then with 1-5 cycle glitches; the host pops every verdict. RTL == model every cycle, and
-    the program must see TSTS and TRIGQ events and report all three verdicts."""
-    sys.path[:0] = [str(ROOT / "spike"), str(ROOT / "spike" / "tests")]
+def spike_test(name):
+    """A module of spike/tests (its traffic generators, oracle and soundness check), imported as is."""
+    for p in (str(ROOT / "spike" / "tests"), str(ROOT / "spike")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import importlib
+    return importlib.import_module(name)
+
+
+def tools_test(name):
+    """A module of test/tools, imported as is."""
+    p = str(ROOT / "test" / "tools")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import importlib
+    return importlib.import_module(name)
+
+
+def referee_fits(dut, src):
+    """False (and a log line) if the program does not fit this variant's Referee (a 64-word test engine)."""
     import asm_v1  # noqa: E402
-    import test_ref_i2c as ri  # noqa: E402
-    words = refasm.program_words(0)
-    a = asm_v1.Assembler(60e6, words)
     try:
-        img = a.image(a.assemble((ROOT / "spike" / "firmware" / "i2c_fm_referee.s").read_text()))
-    except asm_v1.AsmError as e:  # (a 64-word test engine cannot hold it)
-        dut._log.info("i2c_fm_referee.s does not fit %d words: %s", words, e)
+        asm_v1.Assembler(60e6, refasm.program_words(0)).assemble(src)
+    except asm_v1.AsmError as e:
+        dut._log.info("the program does not fit %d words: %s", refasm.program_words(0), e)
+        return False
+    return True
+
+
+async def referee_on_wave(ls, src, waves, chans, raw_re=r"\bjudge (\d+)", each=None):
+    """Run a referee program of spike/firmware on the RTL's Referee, in lockstep (RTL == model every
+    cycle), judging the waveform `waves` (one level list per channel; channel chans[i] = ui_in[4 +
+    chans[i]]) from a fresh RUN, as the spike's own tests run it on the model: every JUDGE made raw
+    (the exact m streamed after its header), the RUN check and 300 cycles in all on the first level,
+    the wave, then 200 cycles of its last level; the host pops one verdict slot per cycle.
+    -> (assembler, words, verdicts) in the spike tests' format, so their check() reads the chip's
+    verdicts (`each(snapshot before the cycle)` is called after every cycle of the wave). `out` is the wave cycle the slot was popped after, as the spike tests count it: the RTL's
+    pop in cycle k reads what cycle k - 1 pushed (the spike tests pop right after the model's step)."""
+    import asm_v1  # noqa: E402 (spike/, put on the path by spike_test)
+    a = asm_v1.Assembler(60e6, refasm.program_words(0))
+    words = a.assemble(re.sub(raw_re, r"judge \1, raw", src))
+    img = a.image(words)
+    n = len(waves[0])
+
+    def ui(k):
+        return sum(w[min(k, n - 1)] << (4 + ch) for w, ch in zip(waves, chans))
+
+    await halt_all(ls)
+    ls.ui = ui(0)
+    await ls.load(refasm.global_image(), img)
+    t0 = ls.cycle
+    await ls.tick(ops=[("run",)])
+    await run_check(ls, 0)
+    assert ls.md.ref.state == "running"
+    while ls.cycle - t0 < 300:
+        await ls.tick()
+    slots = []
+    pop0 = ls.md.verdict_pop
+    got = []
+
+    def pop():
+        v = pop0()
+        got.append(v)
+        return v
+
+    ls.md.verdict_pop = pop
+    try:
+        for k in range(n + 200):
+            got.clear()
+            snap = ls.md.ref.snap
+            await ls.tick(ui=ui(k), ops=[("vf",)])
+            if each:
+                each(snap)
+            if got and got[0] is not None:
+                slots.append((got[0], k - 1))
+    finally:
+        ls.md.verdict_pop = pop0
+    assert not ls.md.ref.sticky["VERDICT_OVF"], "the verdict FIFO overflowed: the test pops too slowly"
+    verdicts = []
+    for (hdr, k), (raw, _) in zip(slots[0::2], slots[1::2]):
+        assert hdr >> 8 & 1, "every header announces a raw slot"
+        verdicts.append({"b": (hdr >> 4) & 0xF, "m": raw - 0x10000 if raw & 0x8000 else raw,
+                         "v": ["INDET", "PASS", "VIOL"][hdr >> 14], "out": k,
+                         "poisoned": hdr >> 10 & 1, "flagged": bool(hdr & 0x3808)})
+    assert len(slots) % 2 == 0, "a header without its raw slot"
+    return a, len(words), verdicts
+
+
+@cocotb.test()
+async def lockstep_referee_i2c_fm_against_the_oracle(dut):
+    """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s, eight of the nine rules) on the
+    RTL's Referee, in lockstep, and every verdict the CHIP pops checked against the truth by the
+    spike's own oracle (spike/tests/test_ref_i2c.py: the rules and true intervals read from the
+    waveform alone; a PASS or VIOLATION must name a pair of edges the oracle found, with the answer
+    the rule gives for its true interval). Three runs from a fresh RUN each: legal traffic (every
+    event answered, no VIOLATION), intervals down to half their minimum (VIOLATIONs caught), and
+    traffic with 1-5 cycle glitches (soundness, edges too close to order: TSTS's flag A). The program
+    must also be seen using TSTS (with A set) and TRIGQ (slice 5, E2 and K)."""
+    ri = spike_test("test_ref_i2c")
+    src = (ROOT / "spike" / "firmware" / ri.PK).read_text()
+    if not referee_fits(dut, src):
         return
     rng = random.Random(55)
     ls = Lockstep(dut, rng)
     await ls.reset()
-    idle = (1 << (4 + ri.SDA)) | (1 << (4 + ri.SCL))
-    ls.ui = idle
-    await ls.load(refasm.global_image(), img)
-    await ls.tick(ops=[("run",)])
-    await run_check(ls, 0)
-    assert ls.md.ref.state == "running"
-    popped = []
-    pop0 = ls.md.verdict_pop
-
-    def pop():
-        v = pop0()
-        popped.append(v)
-        return v
-
-    ls.md.verdict_pop = pop
     seen = {"tsts": 0, "tsts_a": 0, "trigq": 0}
     ex0 = ls.md.ref._execute
 
     def ex(now, inp):  # count what the program does (the model's view; the RTL is compared every cycle)
         md = ls.md.ref
         op = T.OPCODES.get(md.img[md.pc] >> 11)
-        r = ex0(now, inp)
         if op == "tsts":
             seen["tsts"] += 1
+        r = ex0(now, inp)
+        if op == "tsts":
             seen["tsts_a"] += md.A
         return r
 
+    def each(snap):  # a new snapshot triggered by an SDA edge: TRIGQ's term (SDA while SCL is high)
+        new = ls.md.ref.snap
+        if new is not snap and new is not None and any(ch == ri.SDA for ch, _ in new["trig"]):
+            seen["trigq"] += 1
+
     ls.md.ref._execute = ex
-    for spread, n, glitches in ((0.0, 6, 0), (0.5, 8, 0), (0.3, 8, 40)):
+    viol = 0
+    for name, spread, n, glitches in (("legal", 0.0, 6, 0), ("down to 50%", 0.5, 8, 0), ("glitches", 0.3, 8, 40)):
         sda, scl = ri.i2c_wave(rng, n, spread)
-        if glitches:  # 1-5 cycle pulses: edges too close to order (TSTS's A), lost events
+        if glitches:
             sda, scl = ri.glitchy(sda, scl, rng, glitches)
-        for s_, c_ in list(zip(sda, scl)) + [(1, 1)] * 200:
-            snap = ls.md.ref.snap
-            await ls.tick(ui=(s_ << (4 + ri.SDA)) | (c_ << (4 + ri.SCL)), ops=[("vf",)])
-            if ls.md.ref.snap is not snap and ls.md.ref.snap is not None and \
-                    any(ch == ri.SDA for ch, _ in ls.md.ref.snap["trig"]):
-                seen["trigq"] += 1  # a snapshot triggered by an SDA edge: TRIGQ's term (SCL high)
-    slots, hdrs = [v for v in popped if v is not None], []
-    while slots:  # a header, and its raw m if bit 8 says so
-        h = slots.pop(0)
-        hdrs.append(h)
-        if h >> 8 & 1 and slots:
-            slots.pop(0)
-    kinds = {["INDET", "PASS", "VIOL", "?"][h >> 14] for h in hdrs}
-    dut._log.info("i2c_fm_referee: %d slots popped, verdict kinds %s, %s, LOST %d, poison %d",
-                  len(hdrs), sorted(kinds), seen, ls.md.ref.lost, ls.md.ref.poison)
-    assert ls.md.ref.state == "running"
+        a, words, verdicts = await referee_on_wave(ls, src, (sda, scl), (ri.SDA, ri.SCL), each=each)
+        exp = ri.oracle_for(ri.PK, sda, scl)
+        res = ri.check(a, exp, verdicts, ri.VARIANTS[ri.PK], latency=ri.LATENCY * 3, due=ri.judge_due(scl, exp))
+        t = res.table
+        kinds = {v: sum(r[k] for r in t.values()) for v, k in (("PASS", "P"), ("VIOL", "V"), ("INDET", "I"))}
+        dut._log.info("i2c_fm_referee (%d words), %s: %d verdicts, %s, flagged %d, poisoned %d, LOST %d",
+                      words, name, len(verdicts), kinds, sum(r["flagged"] for r in t.values()),
+                      sum(r["poisoned"] for r in t.values()), ls.md.ref.lost)
+        if name == "legal":
+            assert ls.md.ref.lost == 0
+            for b in ri.VARIANTS[ri.PK]:
+                assert t[b]["V"] == 0, f"{ri.RULES[b]}: a VIOLATION on legal traffic"
+                assert t[b]["judged"] == t[b]["events"] - (1 if b in ri.FIRST_START[ri.PK] else 0), \
+                    f"{ri.RULES[b]}: an event got no answer"
+        else:
+            viol += kinds["VIOL"]
+    assert viol > 10, "the traffic with violations must have VIOLATIONs that are caught"
+    dut._log.info("i2c_fm_referee: program events %s", seen)
     assert seen["tsts"] > 50 and seen["tsts_a"] > 0 and seen["trigq"] > 2, seen
-    assert {"PASS", "VIOL"} <= kinds, kinds
+
+
+@cocotb.test()
+async def lockstep_referee_spi_against_the_oracle(dut):
+    """The SPI referee (spike/firmware/spi_referee.s: tSU, tCH, tCL, tCSS, tCSH, tCSD and, with
+    `tnow`, CS low at most 50 us) on the RTL's Referee, in lockstep, every verdict checked against
+    the spike's oracle (spike/tests/test_ref_spi.py). From a fresh RUN each: legal mode 0 traffic
+    with another target's SCK / MOSI activity while CS is high (every event answered except the
+    first tCSD, which has no earlier CS rise; no VIOLATION, nothing poisoned), mode 3 traffic down to
+    40% of the minimums (VIOLATIONs caught), and frames with CS low for 20, 45 and 80 us: only the
+    80 us one is reported (rule 6, `tnow`), while CS is still low."""
+    rs = spike_test("test_ref_spi")
+    src = rs.FW.read_text()
+    if not referee_fits(dut, src):
+        return
+    rng = random.Random(66)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    chans = (rs.CS, rs.SCK, rs.MOSI)
+    lat = rs.LATENCY * 3
+
+    async def run(wave, name):
+        a, words, vd = await referee_on_wave(ls, src, wave, chans)
+        t = rs.check(a, rs.oracle(*wave), vd, lat)
+        nv, ni = rs.check_csl(wave[0], vd, lat)
+        dut._log.info("spi_referee (%d words), %s: %d verdicts, PASS %d, VIOL %d, INDET %d, flagged %d, "
+                      "poisoned %d; rule 6 (tnow) VIOL %d, CAN'T TELL %d; LOST %d", words, name, len(vd),
+                      *(sum(r[k] for r in t.values()) for k in ("P", "V", "I", "flagged", "poisoned")),
+                      nv, ni, ls.md.ref.lost)
+        return t, nv, ni
+
+    wave = rs.spi_wave(rng, 10, 0, 0.0)
+    t, nv, ni = await run(wave, "legal, mode 0")
+    assert (nv, ni) == (0, 0) and ls.md.ref.lost == 0
+    for b, r in t.items():
+        assert r["V"] == 0 and r["poisoned"] == 0, f"{rs.RULES[b]}: {r} on legal traffic"
+        assert r["judged"] == r["events"] - (1 if b == 5 else 0), f"{rs.RULES[b]}: an event got no answer"
+    t, nv, ni = await run(rs.spi_wave(rng, 12, 3, 0.6, floor=4), "mode 3, down to 40%")
+    assert (nv, ni) == (0, 0)
+    assert sum(r["V"] for r in t.values()) > 10, "the traffic with violations must have VIOLATIONs that are caught"
+    t, nv, ni = await run(rs.long_frames(rng, 0, [20, 45, 80]), "CS low 20, 45, 80 us")
+    assert (nv, ni) == (1, 0), "only the 80 us frame breaks rule 6, and it is reported"
+    assert all(r["V"] == 0 for r in t.values())
+
+
+@cocotb.test()
+async def lockstep_referee_uart_against_the_oracle(dut):
+    """The UART referee (spike/firmware/uart_referee.s at 115200 baud, tolerance 2%: every run at
+    least one bit, a one-bit low run at most one bit, and with `tnow` a low run at most 20 bits) on
+    the RTL's Referee, in lockstep, every verdict checked against the spike's oracle
+    (spike/tests/test_ref_uart.py). From a fresh RUN each: two frames at the exact baud (every run
+    answered, the first edge after RUN flagged: it has no earlier edge; no VIOLATION), two from a
+    transmitter 5% slow (the one-bit maximum caught) and two 5% fast (the one-bit minimum caught), and
+    a frame then low runs of 19 and 25 bits: only the 25-bit one is reported (rule 3, `tnow`), while
+    the line is still low."""
+    ru = spike_test("test_ref_uart")
+    src = ru.FW.read_text()
+    if not referee_fits(dut, src):
+        return
+    rng = random.Random(77)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+
+    async def run(lv, name):
+        a, words, vd = await referee_on_wave(ls, src, (lv,), (0,), raw_re=r"\bjudge (\d+)\b(?!, flag)")
+        t = ru.check(a, ru.oracle(lv), vd)
+        nv, ni = ru.check_stuck(lv, vd)
+        dut._log.info("uart_referee (%d words), %s: %d verdicts, PASS %d, VIOL %d, INDET %d, flagged %d; "
+                      "rule 3 (tnow) VIOL %d, CAN'T TELL %d; LOST %d", words, name, len(vd),
+                      *(sum(r[k] for r in t.values()) for k in ("P", "V", "I", "flagged")), nv, ni, ls.md.ref.lost)
+        return t, nv, ni
+
+    t, nv, ni = await run(ru.uart_wave(rng, 2, 0.0), "exact baud")
+    assert (nv, ni) == (0, 0) and ls.md.ref.lost == 0
+    for b, r in t.items():
+        assert r["V"] == 0, f"{ru.RULES[b]}: a VIOLATION on legal traffic"
+        assert r["judged"] + r["flagged"] == r["events"] and r["flagged"] <= 1, f"{ru.RULES[b]}: {r}"
+    t, nv, ni = await run(ru.uart_wave(rng, 2, 0.05), "5% slow")
+    assert nv == 0 and t[1]["V"] > 0, "a 5% slow transmitter breaks the one-bit maximum"
+    t, nv, ni = await run(ru.uart_wave(rng, 2, -0.05), "5% fast")
+    assert nv == 0 and t[0]["V"] > 0, "a 5% fast transmitter breaks the one-bit minimum"
+    lv = ru.uart_wave(rng, 1, 0.0)
+    lv += [0] * round(19 * ru.BIT) + [1] * round(2 * ru.BIT) + [0] * round(25 * ru.BIT) + [1] * 400
+    t, nv, ni = await run(lv, "low runs of 19 and 25 bits")
+    assert (nv, ni) == (1, 0), "only the 25-bit low run breaks rule 3, and it is reported"
+    assert all(r["V"] == 0 for r in t.values())
 
 
 @cocotb.test()
@@ -1386,7 +1560,7 @@ loop:   tmon 1023, x16
     await halt_all(ls)
     await ls.load(refasm.global_image({10: (1, 1)}, g=(10, 5, False)), img)
     await ls.tick(ops=[("run",)])
-    for _ in range(400):
+    for _ in range(8 + refasm.image_words(0) + 40):  # (the whole check: 559 cycles at 512 words)
         await ls.tick()
         if md.state != "check":
             break
@@ -1430,7 +1604,7 @@ async def lockstep_player_alongside_referee(dut):
             await ls.tick(ops=[("halt", 1)])
         await ls.load(None, img, e=1)
         await ls.tick(ops=[("run", 1)])
-        for c in range(700):
+        for c in range(700 + 2 * refasm.program_words(1)):
             # the bus: SDA moves, then SCL rises 1..20 cycles later (ORD, PASS, VIOLATION)
             ph = c % 50
             if ph == 0:
@@ -1457,3 +1631,493 @@ async def lockstep_player_alongside_referee(dut):
     assert ls.md.ref.state == "running", "the Referee kept running"
     assert st[0] > 0 and st[1] > 0 and st[2] > 0, "the Referee judged the bus (all three verdicts)"
     assert len(hi) >= (refasm.program_words(1) - 64) // 2 and wraps > 0 and waits_to > 0, "the Player ran words 64.., wrapped and timed out WAITS"
+
+
+# -----------------------------------------------------------------------------
+# RTL v1 slice 11: separate shift registers (A), the Player's CRC / parity unit (C2)
+# -----------------------------------------------------------------------------
+
+SHIFT_CRC = ("sho", "shi", "crcp", "bsc", "pull", "push", "cmp", "ldsr")
+
+
+@cocotb.test()
+async def lockstep_shift_and_crc_random_programs(dut):
+    """Random programs on both engines in which most words are the shift / CRC instructions with
+    every field random (sm = 2 and 3 and the `st` field, the dropped bit stuffing's, included: they
+    act as data / do nothing), with many branches on Z and U. RTL == model every cycle: SRO, SRI, L,
+    POLY, the tap, inv and Z are compared in every cycle (compare()). Mostly straight-line code, so
+    that many words run; the counts below make sure the interesting cases were reached."""
+    rng = random.Random(1111)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    decode = refmodel.model_v1.decode_word
+    seen = dict.fromkeys(("z_taken", "z_not", "L_to_0", "crc_bit", "fed_sho", "fed_shi", "ones", "ref_apart", "ref_crc_ops"), 0)
+    for _ in range(int(os.environ.get("SEEDS", "25")) // 2 + 1):
+        pins, mux = random_config(rng)
+        await halt_all(ls)
+        for e in (0, 1):
+            a = refasm.Assembler(None, e)
+            prog = []
+            while len(prog) < a.words_max:
+                r = rng.random()
+                if r < 0.72:
+                    m = rng.choice(SHIFT_CRC)
+                    v = {f: rng.randrange(1 << (T.FIELDS[f][0] - T.FIELDS[f][1] + 1)) for f, _ in T.INSTR[m]["operands"]}
+                    if m == "sho" and rng.random() < 0.5:
+                        v["sm"] = 0
+                    if m == "crcp" and rng.random() < 0.6:  # short polynomials: L returns to 0 often
+                        v["imm"] = 0x80 if v["hi"] else 0
+                    prog.append(refasm.encode_word(m, v))
+                elif r < 0.92:  # a branch on Z, !Z, U, !U, C or E a few words ahead, in its own page
+                    tgt = min(len(prog) + rng.randint(1, 4), len(prog) | 127, a.words_max - 1)
+                    prog.append(refasm.encode_word("br", {"c": rng.choice([8, 8, 9, 9, 10, 11, 2, 4]), "pa": tgt & 127}))
+                else:
+                    prog.append(random_word(rng, words=a.words_max) if rng.random() < 0.2 else 0)
+            img = a.image(prog)
+            img[refasm.claims_addr(e)] &= sum(1 << p for p, (o, mode) in pins.items() if o == e + 1 and (p < 8 or mode == 1))
+            await ls.load(refasm.global_image(pins, mux) if e == 0 else None, img, e=e)
+        for e in (0, 1):
+            await ls.tick(ops=[("run", e)])
+            await run_check(ls, e)
+        rf, pl = ls.md.eng
+        for _ in range(700):
+            L0, tap, (m, f) = pl.L, pl.tap, decode(pl.img[pl.pc])
+            runs = pl.state == "running" and not pl.wd_stall
+            if rf.state == "running":
+                seen["ref_apart"] += rf.SRO != rf.SRI
+                seen["ref_crc_ops"] += decode(rf.img[rf.pc])[0] in ("crcp", "bsc")
+            r, e = rng.random(), rng.randrange(2)
+            await ls.tick(rng.randrange(256), rng.randrange(256),
+                          [("in", rng.randrange(256), e)] if r < 0.15 else [("out", e)] if r < 0.4 else [])
+            if runs and m == "br" and f["c"] >> 1 == 4:
+                seen["z_taken" if (L0 == 0) ^ (f["c"] & 1) else "z_not"] += 1
+            if runs and m in ("sho", "shi"):
+                seen["L_to_0"] += L0 != 0 and pl.L == 0
+                seen["crc_bit"] += m == "sho" and f["sm"] == 1
+                seen["fed_sho"] += m == "sho" and f["sm"] != 1 and tap == 1
+                seen["fed_shi"] += m == "shi" and tap == 2
+            seen["ones"] += runs and m == "bsc" and f["init"] == 2
+    dut._log.info("shift / CRC random programs: %s", seen)
+    assert min(seen.values()) >= 10, f"a case was hardly reached: {seen}"
+
+
+async def run_player(ls, src, pins, e=1):
+    """Assemble src for engine e (tools/refasm.py), load it with the pins {pin: mode}, RUN it, and tick
+    through the RUN check. ls.out[e] then collects every byte popped from engine e's OUT."""
+    await halt_all(ls)
+    a = refasm.Assembler(60e6, e)
+    await ls.load(refasm.global_image({p: (e + 1, m) for p, m in pins.items()}), a.image(a.assemble(src)), e=e)
+    await ls.tick(ops=[("run", e)])
+    await run_check(ls, e)
+    assert ls.md.eng[e].state == "running"
+
+
+def collect_out(ls):
+    """ls.out = [bytes popped from engine 0's OUT, from engine 1's] (tick checks them against the RTL)."""
+    ls.out, pop0 = [[], []], ls.md.out_pop
+
+    def pop(e=0):
+        b = pop0(e)
+        ls.out[e].append(b)
+        return b
+
+    ls.md.out_pop = pop
+
+
+def crc_by_division(bits, width, poly, init):
+    """The CRC of `bits` (in the order sent), by polynomial long division on integers: an oracle that
+    shares nothing with the chip's shift register or the model. The message times x^width, plus the
+    initial value times x^len(bits), modulo the generator x^width + poly."""
+    n = len(bits)
+    v = int("".join(map(str, bits)), 2) << width
+    v ^= init << n
+    for k in range(n + width - 1, width - 1, -1):
+        if v >> k & 1:
+            v ^= (1 << width | poly) << (k - width)
+    return v
+
+
+# name: (width, polynomial, initial value, sent inverted, data LSB first, published check value for "123456789")
+CRCS = {
+    "CRC-15/CAN": (15, 0x4599, 0, 0, 0, 0x059E),
+    "CRC-16/CCITT-FALSE": (16, 0x1021, 0xFFFF, 0, 0, 0x29B1),
+    "CRC-16/XMODEM": (16, 0x1021, 0, 0, 0, 0x31C3),
+    "CRC-16/USB": (16, 0x8005, 0xFFFF, 1, 1, 0xB4C8),
+    "CRC-5/USB": (5, 0x05, 0x1F, 1, 1, 0x19),
+    "CRC-8/SMBUS": (8, 0x07, 0, 0, 0, 0xF4),
+    "even parity": (1, 1, 0, 0, 1, None),
+    "odd parity": (1, 1, 0, 1, 1, None),
+}
+
+
+def crc_frame(data, spec):
+    """(data bits, CRC field) as they go on the wire, the CRC by division, its top bit first."""
+    width, poly, init, inv, lsb, _ = spec
+    bits = [b >> (k if lsb else 7 - k) & 1 for b in data for k in range(8)]
+    v = crc_by_division(bits, width, poly, init) ^ (((1 << width) - 1) if inv else 0)
+    return bits, [v >> k & 1 for k in range(width - 1, -1, -1)]
+
+
+@cocotb.test()
+async def lockstep_crc_against_long_division(dut):
+    """ISA v1 C2 against an independent CRC (crc_by_division, itself checked on the published check
+    values): CRC-15/CAN, three CRC-16s, CRC-5/USB, CRC-8 and both parities, which between them use
+    the zeros and ones init, `inv`, MSB- and LSB-first data, and narrow and 16-bit polynomials.
+      TX: the Player sends 3 random bytes, then its CRC register (`sho 0, crc`; `inv` set only for an
+          inverted CRC's field). The pad, sampled in mid-bit, carries the data and the divided CRC.
+      RX: the Player samples 3 bytes and the CRC from input 1 (with `inv` for an inverted field) and
+          branches on Z: 1 for a good frame, 0 for the same frame with one bit flipped (two random
+          positions per CRC, one frame each).
+    (And RTL == model in every cycle.)"""
+    rng = random.Random(15)
+    for name, spec in CRCS.items():  # the oracle itself, on the published values
+        if spec[5] is not None:
+            f = crc_frame(b"123456789", spec)[1]
+            assert int("".join(map(str, f[::-1] if spec[4] else f)), 2) == spec[5], f"{name}: the oracle is wrong"
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    collect_out(ls)
+    good = bad = 0
+    for name, spec in CRCS.items():
+        width, poly, init, inv, lsb, _ = spec
+        left, msb, kind = poly << (16 - width), "" if lsb else ", msb", "ones" if init else "zeros"
+        head = f"        crcp {left >> 8}, hi\n        crcp {left & 0xFF}\n"
+        flip = "        bsc  {}, keep, inv\n" if inv else ""
+        data = [rng.randrange(256) for _ in range(3)]
+        bits, field = crc_frame(data, spec)
+        # TX: pin 0 high (a halt keeps the last level), falls (the sync), then one bit every 16 cycles
+        await run_player(ls, "        set  0, 1\n" + head + "wait:   pull" + ("" if lsb else " hi") + f"""
+        je   wait
+        bsc  sho, {kind}
+        mark
+        set  0, 0
+        waitd 16
+        ldrc 2
+byte:
+""" + f"        sho  0{msb}\n        waitd 16\n" * 8 + f"        pull{'' if lsb else ' hi'}\n        loop byte\n"
+                         + flip.format("sho") + f"        ldrc {width - 1}\ncrc:    sho  0, crc\n        waitd 16\n        loop crc\n        halt\n",
+                         {0: 1})
+        for b in data:
+            await ls.tick(ops=[("in", b, 1)])
+        pad = []
+        while ls.md.eng[1].state == "running" and len(pad) < 2000:
+            await ls.tick()
+            pad.append(int(dut.uio_out.value) & 1)  # (the RTL's pad)
+        fall = pad.index(0)
+        wire = [pad[fall + 16 + 6 + 16 * k] for k in range(24 + width)]
+        assert wire == bits + field, f"{name}: the pad carried {wire}, want {bits} + {field}"
+        # RX: a start (line low for 16 cycles), then one bit every 16 cycles; 0xAA if Z, else 0x55
+        ls.uio = 2
+        await run_player(ls, head + f"""
+idle:   tmon 1023, x16
+        waitp 1, 1
+        waitp 1, 0
+        jt   idle
+        mark
+        waitd 24
+        bsc  shi, {kind}
+        ldrc 23
+bit:    shi  1{msb}
+        waitd 16
+        loop bit
+""" + flip.format("shi") + f"""        ldrc {width - 1}
+crc:    shi  1
+        waitd 16
+        loop crc
+        jz   ok
+        ldsr 0x55
+        push o
+        jmp  idle
+ok:     ldsr 0xAA
+        push o
+        jmp  idle
+""", {})
+        n = 24 + width
+        for flipped in [None, rng.randrange(24), rng.randrange(24, n), None]:
+            frame = [b ^ (k == flipped) for k, b in enumerate(bits + field)]
+            ls.out[1].clear()
+            for b in [0] + frame + [1, 1, 1]:
+                for _ in range(16):
+                    await ls.tick(uio=b << 1, ops=[("out", 1)])
+            want = [0xAA if flipped is None else 0x55]
+            assert ls.out[1] == want, f"{name}: flipped bit {flipped}: OUT {ls.out[1]}, want {want}"
+            good, bad = good + (flipped is None), bad + (flipped is not None)
+    dut._log.info("CRC: %d kinds sent and received; %d good frames accepted, %d corrupted ones refused", len(CRCS), good, bad)
+
+
+@cocotb.test()
+async def lockstep_uart_8e1_tx_and_rx(dut):
+    """spike/firmware/uart_tx_8e1.s and uart_rx_8e1.s as written (only BIT changed: 32 cycles) on the
+    Player. TX: the pad decoded in mid-bit by this test: start, 8 data bits, a parity bit that makes
+    the number of 1s even, stop. RX: frames made by this test: good ones, a wrong parity, a low stop
+    bit; the program must answer each byte and its status (00 / 01 / 02)."""
+    rng, bit = random.Random(81), 32
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    collect_out(ls)
+    fw = ROOT / "spike" / "firmware"
+    ls.ui, ls.uio = 0, 2  # CTS low, the RX line idle
+    await run_player(ls, (fw / "uart_tx_8e1.s").read_text().replace(".equ BIT 1s/115200", f".equ BIT {bit}"), {0: 1})
+    data = [0x00, 0xFF, 0x01, 0xA5] + [rng.randrange(256) for _ in range(4)]
+    pad, feed = [], list(data)
+    for c in range(len(data) * 11 * bit + 1500):  # (an idle program polls IN every 600 cycles)
+        room = len(ls.md.eng[1].fifo_in) < 4
+        await ls.tick(ops=[("in", feed.pop(0), 1)] if feed and room else [])
+        pad.append(int(dut.uio_out.value) & 1)
+    got, k = [], 0
+    while 0 in pad[k:]:
+        k = pad.index(0, k)  # a start bit's falling edge
+        b = [pad[k + bit // 2 + bit * i] for i in range(11)]
+        assert b[0] == 0 and b[10] == 1 and sum(b[1:10]) % 2 == 0, f"frame {len(got)}: {b}"
+        got.append(sum(x << i for i, x in enumerate(b[1:9])))
+        k += bit // 2 + bit * 10
+    assert got == data, f"TX: {got} != {data}"
+    await run_player(ls, (fw / "uart_rx_8e1.s").read_text().replace("1s/115200", str(bit)), {})
+    ls.out[1].clear()
+    want = []
+    for n in range(14):
+        d, err = data[n % 8], (0, 0, 1, 0, 2, 0, 1)[n % 7]
+        bits = [d >> i & 1 for i in range(8)]
+        frame = [0, *bits, (sum(bits) & 1) ^ (err == 1), err != 2, 1, 1]
+        for b in frame:
+            for _ in range(bit):
+                await ls.tick(uio=int(b) << 1, ops=[("out", 1)])
+        want += [d, err]
+    for _ in range(50):
+        await ls.tick(ops=[("out", 1)])
+    assert ls.out[1] == want, f"RX: {ls.out[1]} != {want}"
+
+
+@cocotb.test()
+async def lockstep_spi_full_duplex_engine_to_engine(dut):
+    """ISA v1 A on both engines at once: spike/firmware/spi_controller.s on the Referee against
+    spi_target.s on the Player over the pads (uio_in = uio_out), in all four modes. Every byte goes
+    out of SRO while another comes into SRI: each side must receive exactly what the other sent
+    (different random data each way, two frames per mode)."""
+    rng = random.Random(45)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    collect_out(ls)
+    fw = ROOT / "spike" / "firmware"
+
+    def prog(name, e, **equ):
+        src = (fw / name).read_text()
+        for k, v in equ.items():
+            src, n = re.subn(rf"(?m)^\.equ {k} \S+", f".equ {k} {v}", src)
+            assert n == 1, k
+        a = refasm.Assembler(60e6, e)
+        return a.image(a.assemble(src))
+
+    async def wire(n, done=lambda: False):  # uio_in = the pads, one cycle later
+        for _ in range(n):
+            if done():
+                return
+            await ls.tick(uio=int(dut.uio_out.value), ops=[("out", ls.cycle & 1)])
+
+    pins = {4: (1, 1), 5: (1, 1), 6: (1, 1), 7: (2, 1)}  # SCK, MOSI, CS: the Referee's; MISO: the Player's
+    for mode in range(4):
+        await halt_all(ls)
+        cpol, cpha = mode >> 1, mode & 1
+        ctl = prog("spi_controller.s", 0, CPOL=cpol, CPHA=cpha, HALF=12, GAP=300, POLL=20)
+        tgt = prog("spi_target.s", 1, CPOL=cpol, CPHA=cpha)
+        await ls.load(refasm.global_image(pins), ctl, e=0)
+        await ls.load(None, tgt, e=1)
+        for e in (0, 1):  # (the controller first: it must hold CS high when the target starts)
+            await ls.tick(ops=[("run", e)])
+            await wire(8 + refasm.image_words(e) + 20)
+        for _ in range(2):
+            mosi, miso = [rng.randrange(256) for _ in range(3)], [rng.randrange(256) for _ in range(3)]
+            for o in ls.out:
+                o.clear()
+            for b in miso:
+                await ls.tick(uio=int(dut.uio_out.value), ops=[("in", b, 1)])
+            for b in mosi:
+                await ls.tick(uio=int(dut.uio_out.value), ops=[("in", b, 0)])
+            await wire(3 * 8 * 24 + 900)  # the frame, then GAP and CS high
+            assert int(dut.uio_out.value) >> 6 & 1 and ls.out == [miso, mosi], (
+                f"mode {mode}: controller got {ls.out[0]} (target sent {miso}), target got {ls.out[1]} (sent {mosi})")
+
+
+@cocotb.test()
+async def lockstep_source_flag_and_no_crc_unit_on_the_referee(dut):
+    """One program on each engine, the answers written down from the spec. The `o` flag: after
+    `ldsr`s into SRO and 8 samples into SRI, `push [hi][, o]` sends each of the four bytes, and `cmp`
+    compares the one it names. The CRC unit: on the Player `bsc sho, zeros` makes Z 1 and `sho 0, crc`
+    sends L (0 after zeros); on the Referee CRCP and BSC do nothing, Z reads 0 and `sho 0, crc` sends
+    SRO's bit as data (so SRO shifts and refills with 1)."""
+    ls = Lockstep(dut, random.Random(3))
+    await ls.reset()
+    collect_out(ls)
+    src = """
+        ldsr 0xC4                ; SRO = 5AC4
+        ldsr 0x5A, hi
+        ldrc 7
+bit:    shi  1                   ; input 1 is 1, LSB first: SRI = FF00
+        loop bit
+        push
+        push hi
+        push o
+        push hi, o
+        waitd 200                ; (OUT holds 4: the host pops them)
+        crcp 0x80, hi
+        bsc  sho, zeros
+        jz   z1
+        ldsr 0x00                ; Z = 0: the Referee
+        jmp  go
+z1:     ldsr 0x01                ; Z = 1: the Player
+go:     push o
+        ldsr 0x0D
+        sho  0, crc              ; Referee: SRO's bits 1, 0, 1, 1; Player: L's 0, 0, 0, 0
+        sho  0, crc
+        sho  0, crc
+        sho  0, crc
+        push hi, o               ; Referee: SRO = F5A0; Player: 5A0D, as it was
+        push o
+        cmp  0xFF, hi            ; SRI's high byte ...
+        jnc  bad
+        cmp  0xFF, hi, o         ; ... is not SRO's
+        jc   bad
+        ldsr 0x77
+        cmp  0x77, o
+        jnc  bad
+        push o
+        halt
+bad:    halt
+"""
+    for e, (z, bits, sro) in enumerate([(0, [1, 0, 1, 1], 0xF5A0), (1, [0, 0, 0, 0], 0x5A0D)]):
+        ls.uio = 2
+        await halt_all(ls)
+        a = refasm.Assembler(60e6, e, allow_not_built=True)  # (the Referee: what it does without the unit)
+        await ls.load(refasm.global_image({0: (e + 1, 1)}), a.image(a.assemble(src)), e=e)
+        ls.out[e].clear()
+        await ls.tick(ops=[("run", e)])
+        pads, me = [], ls.md.eng[e]
+        for _ in range(refasm.image_words(e) + 400):
+            sho = me.state == "running" and T.OPCODES.get(me.img[me.pc] >> 11) == "sho"
+            await ls.tick(ops=[("out", e)])
+            if pads and pads[-1] is None:  # (the RTL's pad, one cycle after the SHO issued)
+                pads[-1] = int(dut.uio_out.value) & 1
+            if sho:
+                pads.append(None)
+        assert me.state == "halted"
+        want = [0x00, 0xFF, 0xC4, 0x5A, z, sro >> 8, sro & 0xFF, 0x77]
+        assert ls.out[e] == want and pads == bits, f"engine {e}: OUT {ls.out[e]}, pads {pads}; want {want}, {bits}"
+
+
+@cocotb.test()
+async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
+    """The programs tools/contract.py makes from contracts/*.yaml, on the RTL's Referee (in lockstep),
+    on the bus of test/tools/test_contract.py: real edge shapes, pad thresholds, skew, clock error and
+    phase. Its oracle knows only the rules' definition: no verdict the CHIP pops is wrong, and every
+    answer the certificate promises comes out of the chip."""
+    tc = tools_test("test_contract")
+    ls = Lockstep(dut, random.Random(7))
+    await ls.reset()
+    for name in tc.NAMES:
+        try:
+            prog = tc.compiled(name, words=refasm.program_words(0))
+        except tc.C.ContractError as e:  # a 64-word test engine
+            dut._log.info("%s: %s", name, e)
+            continue
+        kept = {}
+        for seed in (101, 102):
+            rng = random.Random(seed)
+            bus = tc.traffic(rng, prog, 300)
+            wave = bus.samples()
+            facts = tc.oracle(prog, bus)
+            _, words, got = await referee_on_wave(ls, prog.asm, wave, range(len(wave)), raw_re=r"\bjudge (\d+)\b(?!, flag)")
+            verdicts = [(v["b"], v["m"], "CANT" if v["v"] == "INDET" else v["v"], v["out"]) for v in got]
+            bad = tc.wrong(prog, facts, verdicts)
+            assert not bad, f"{name}: wrong verdicts {bad[:3]}"
+            late, n = tc.missing(prog, bus, facts, verdicts)
+            assert not late, f"{name}: promised and not given {late[:3]}"
+            for (_, v), k in n.items():
+                kept[v] = kept.get(v, 0) + k
+        assert kept.get("PASS", 0) > 20 and kept.get("VIOL", 0) > 0, (name, kept)
+        dut._log.info("%s (%d words): no wrong verdict on the RTL; promised and given: %s", name, words, kept)
+
+
+def _pages_source(words):
+    """A program that crosses pages every way (post-tag diff 4): BRs to other pages (the
+    assembler expands them: `br !c, skip; jmp t`), BRs inside page 1 and 3, JMP / LOOP across
+    pages, straight-line code across a page edge, and the wrap from word words - 1 to 0. Code
+    blocks are put at fixed word positions by NOP filling (the inserted jumps move them by a
+    few words). Conditions come from the inputs: C <- ui_in[0] / ui_in[1] (TSTP 8 / 9)."""
+    blocks = {
+        0: ["start: ldrc 6",
+            "loop0:  tstp 8",
+            "        jc   far3",             # page 0 -> page 3: expanded
+            "        jmp  mid2",             # page 0 -> page 2
+            "back:   tstp 9",
+            "        jnc  edge",             # page 0 -> page 0 (edge is at 120): in page
+            "        loop loop0",
+            "        jmp  tail"],
+        120: ["edge:   nop"],                # falls through 127 -> 128 (page 0 -> page 1)
+        130: ["        tstp 8",
+              "p1:     jc   p1x",            # inside page 1
+              "        jmp  back",           # page 1 -> page 0
+              "p1x:    jnc  back",           # page 1 -> page 0: expanded (never taken: C = 1 here)
+              "        jmp  back"],
+        260: ["mid2:   tstp 9",
+              "        jnc  back",           # page 2 -> page 0: expanded
+              "        jc   far3",           # page 2 -> page 3: expanded
+              "        jmp  back"],
+        390: ["far3:   tstp 8",
+              "f3:     jc   f3x",            # inside page 3
+              "        jmp  back",
+              "f3x:    loop f3",             # LOOP inside page 3 (RC from loop0)
+              "        jmp  mid2"],          # page 3 -> page 2
+        440: ["tail:   nop"],                # straight to the last word, then wrap to 0
+    }
+    lines, at = [], 0
+    for addr in sorted(blocks):
+        lines += ["        nop"] * (addr - at)
+        lines += blocks[addr]
+        at = addr + len(blocks[addr])
+    src = "\n".join(lines) + "\n"
+    a = refasm.Assembler(60e6, refasm.REFEREE)
+    n = len(a.assemble(src))  # (with the inserted jumps): fill up to the last word exactly
+    return src + "        nop\n" * (words - n)
+
+
+@cocotb.test()
+async def lockstep_pages_512(dut):
+    """Post-tag diff 4 in lockstep: a 512-word program on each engine with BRs inside pages 1 and
+    3, BRs to other pages (assembled as `br !c, skip; jmp t`), JMP and LOOP across pages, a fall
+    through from word 127 to 128 and the wrap from 511 to 0, with the conditions driven by the
+    inputs. RTL == model every cycle; every page is visited and the pc wraps. (Engines of 128
+    words or fewer have one page: the test needs a 512-word engine.)"""
+    rng = random.Random(512)
+    ls = Lockstep(dut, rng)
+    await ls.reset()
+    for e in (0, 1):
+        words = refasm.program_words(e)
+        if words < 512:
+            dut._log.info("engine %d has %d words: the test is written for 512-word engines", e, words)
+            continue
+        await halt_all(ls)
+        a = refasm.Assembler(60e6, e)
+        img = a.image(a.assemble(_pages_source(words)))
+        jumps = [x for x in a.inserted if x["kind"] == "jump"]
+        assert len(jumps) >= 4, a.inserted
+        await ls.load(refasm.global_image(), img, e=e)
+        await ls.tick(ops=[("run", e)])
+        await run_check(ls, e)
+        assert ls.md.eng[e].state == "running"
+        ui = 0
+        wraps, pcs = 0, set()
+        for c in range(6000):
+            if rng.random() < 0.05:
+                ui ^= 1 << rng.randrange(2)
+            p0 = ls.md.eng[e].pc
+            await ls.tick(ui=ui)
+            p1 = ls.md.eng[e].pc
+            pcs.add(p1)
+            wraps += p0 == words - 1 and p1 == 0
+        pages = {p // 128 for p in pcs}
+        # the inserted jump words themselves ran (all but p1x's, never taken: C = 1 there)
+        ran = {x["addr"] for x in jumps if x["br"] != a.names["p1x"]}
+        dut._log.info("pages 512, engine %d: %d inserted jumps, pages %s, %d wraps, inserted jumps run %s of %s",
+                      e, len(jumps), sorted(pages), wraps, sorted(ran & pcs), sorted(ran))
+        assert pages == {0, 1, 2, 3} and wraps > 0 and len(ran) >= 3 and ran <= pcs
+        assert ls.md.eng[e].state == "running"

@@ -3,9 +3,12 @@
 // Gate-level simulation only (make GATES=yes GL_POWERUP=0|1|rand; test/README.md).
 // NOT part of the design: it is never in info.yaml's source_files.
 //
-// A behavioural model of sg13cmos5l_dfrbpq_1, the only flip-flop cell the
-// hardened netlist uses, that powers up at a DEFINED value instead of X. The
-// Makefile compiles it in place of the PDK's model (it removes that one module
+// A behavioural model of sg13cmos5l_dfrbpq_1 and sg13cmos5l_dfrbpq_2, the only
+// flip-flop cells the hardened netlist uses, that powers up at a DEFINED value
+// instead of X. _2 is the same flop with a stronger output (the PDK's two models
+// have the same ports and the same function; drive strength does not exist in
+// this simulation); the timing repair uses it since the SRAM program memory. The
+// Makefile compiles this file in place of the PDK's two models (it removes them
 // from a copy of the PDK's cell file; every other cell stays the PDK's).
 //
 // Why: the required gate-level run starts every flop at X (the PDK model), and
@@ -41,7 +44,7 @@ module gl_powerup_seed;
   integer seed;
   initial begin
     if (!$value$plusargs("GL_SEED=%d", seed)) seed = 1;
-    $display("GL_POWERUP rand: every sg13cmos5l_dfrbpq_1 powers up at a random bit, GL_SEED=%0d", seed);
+    $display("GL_POWERUP rand: every sg13cmos5l_dfrbpq_1 / _2 powers up at a random bit, GL_SEED=%0d", seed);
   end
 endmodule
 `endif
@@ -72,6 +75,14 @@ module sg13cmos5l_dfrbpq_1 (Q, CLK, D, RESET_B);
   always @(posedge CLK or negedge RESET_B)
     if (!RESET_B) Q <= 1'b0;
     else Q <= D;
+endmodule
+
+// The stronger-output version: the same flop (one instance of the model above,
+// so it powers up the same way and draws its own random bit).
+module sg13cmos5l_dfrbpq_2 (Q, CLK, D, RESET_B);
+  output Q;
+  input CLK, D, RESET_B;
+  sg13cmos5l_dfrbpq_1 ff (.Q(Q), .CLK(CLK), .D(D), .RESET_B(RESET_B));
 endmodule
 
 `default_nettype wire

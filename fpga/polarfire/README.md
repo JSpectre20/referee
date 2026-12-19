@@ -1,7 +1,8 @@
 # Referee on the PolarFire SoC Discovery Kit
 
-*Status (9 December 2026): written and checked in simulation only. Nothing here has been
-through Libero or run on a board yet ("What is not verified" below).*
+*Status (19 December 2026): written and checked in simulation only, now with the current chip
+(the SRAM program memory, which becomes FPGA block RAM: `fpga/rtl/sram_512x16_fpga.v`). Nothing here
+has been through Libero or run on a board yet ("What is not verified" below).*
 
 This build puts the Referee chip (`src/`, the RTL that hardens for Tiny Tapeout, unchanged) in
 the FPGA fabric of Microchip's **PolarFire SoC Discovery Kit** (MPFS095T-1FCSG325E), at its own
@@ -57,22 +58,30 @@ The RISC-V cores of the board (the MSS) are not used: everything is in the fabri
    install it with the default options (it is large: several GB).
 2. Request the free **Silver** licence on Microchip's licensing portal (the Discovery Kit
    includes it); you get a licence file by email. Save it somewhere permanent, e.g.
-   `C:\Microchip\License.dat`.
+   `D:\Microchip\License.dat`.
 3. Tell Libero where it is: Windows Settings > System > About > Advanced system settings >
    Environment Variables > New (user variable): name `LM_LICENSE_FILE`, value the full path of
-   the file. Sign out and in again.
+   the file. Add a second one, `SNPSLMD_LICENSE_FILE`, with the same value (Synplify, the
+   synthesis tool inside Libero, reads that one). Sign out and in again.
 4. Start Libero once from the Start menu: it should open without a licence error.
 
 If anything in this step differs on your PC, tell Claude what Libero shows; the licence
 details vary between Libero versions.
 
+### 1b. First test: LEDs and a hello over USB (5 minutes)
+
+Before the full build, build and program the tiny test design in `blinky/` (its README):
+it checks Libero, the licence, the programmer and the USB-UART, and tells you which COM
+port the chip will use.
+
 ### 2. Build (Libero, about 15-30 minutes)
 
-Open a Windows **Command Prompt** in the repository's folder and run (adjust the path to where
-Libero is installed; the version folder name differs):
+Open a Windows **Command Prompt** in the repository's folder on a Windows drive (how to get it
+there: `blinky/README.md`, step 1) and run (find Libero's path with
+`where /r D:\Microchip libero.exe`; the version folder name differs):
 
 ```bat
-"C:\Microchip\Libero_SoC_v2024.2\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl
+"D:\Microchip\Libero_SoC_2026.1\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl
 ```
 
 Or in the Libero window: **Project > Execute Script**, pick `fpga\polarfire\build.tcl`, Run.
@@ -94,7 +103,7 @@ Connect the USB-C cable. Either let the script program it (it runs the build aga
 programs):
 
 ```bat
-"C:\Microchip\Libero_SoC_v2024.2\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl "SCRIPT_ARGS:PROGRAM"
+"D:\Microchip\Libero_SoC_2026.1\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl "SCRIPT_ARGS:PROGRAM"
 ```
 
 or open the project in Libero and double-click **Run PROGRAM Action** in the Design Flow, or
@@ -128,8 +137,12 @@ The Pi header is mounted **rotated by 180 degrees** on this board: find pin 1 on
 
 ### 5. Talk to the chip
 
-**DIP1 off** (the USB-UART goes to the chip). The board shows up as **four COM ports** (the
-FTDI chip's interfaces A-D); the fabric is on **interface D**, usually the highest-numbered one.
+**DIP1 off** (the USB-UART goes to the chip). Before Libero (and its FlashPro drivers) is
+installed, Windows lists the board's USB chip as four **Embedded FlashPro5** entries under
+"Other devices" with a warning sign; that is expected. After the install, unplug and replug the
+board: the programmer is then recognised and the UART interfaces appear as COM ports (the
+FTDI chip's interfaces A-D; Bluetooth COM ports are something else). The fabric is on
+**interface D**, usually the highest-numbered one.
 Find it with `id` (try each port until one answers):
 
 ```bat
@@ -260,10 +273,11 @@ through the UART switch, and writes the capture in its dump format; `cap_dump.py
   (`-RES_PULL Up`) are assumed. Which COM port is interface D is from the board's documentation, not
   tried.
 - **The resources**: `sim/run.sh yosys` gives Yosys's PolarFire estimate, not Synplify's. On
-  9 December (rtl-v1 7132c96, Referee 112 / Player 96 words): 7,325 flip-flops (SLE), 7,113 LUTs
-  (CFG1-4), 2,998 4-input muxes (MX4), 1,046 carry cells (ARI1), 30 large RAM blocks (RAM1K20: the
-  capture's 8192 x 71 bits) and 8 small ones (RAM64x12): roughly 12-15% of the MPFS095T's 93,000
-  logic elements. Libero's own numbers replace these after step 2.
+  19 December (the chip with its two 512-word SRAM program memories, which become block RAM):
+  3,909 flip-flops (SLE), 6,676 LUTs (CFG1-4), 1,065 carry cells (ARI1) and 34 large RAM blocks
+  (RAM1K20: 30 for the capture's 8192 x 71 bits, 4 for the two program memories): well under 10%
+  of the MPFS095T's 93,000 logic elements. (The 9 December build, before the SRAM, kept the
+  programs in flip-flops: 7,325 SLE.) Libero's own numbers replace these after step 2.
 - The simulation models the I2C devices and the UART at their pins, and stands in for the PLL; the
   capture's 115200-baud dump of a full buffer is not simulated (too slow): the format is checked by
   `tb_cap.v`, and the full system's dump is written from the core's RAM.

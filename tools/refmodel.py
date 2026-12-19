@@ -17,6 +17,8 @@ engine), not a model of its own (docs/rtl-v1-plan.md, "Lockstep model"):
     is at or above the engine's size halts the engine as HALT does (the pc stays on the jump, RC is
     not decremented) and sets the sticky PC_FAULT: status bit 8, which the host reads and clears
     with 'Q' e 2 (fault_clear); a RUN clears it too, the 'Q' e 0 clear does not;
+  - post-tag diff 4 (SRAM step 2, in spike/model_v1.py itself): 9-bit JMP / LOOP targets, BR inside
+    its own 128-word page, sizes up to 512 words, image format 6;
   - the image as the chip stores it (format 5: the Player keeps only its program and the
     claimed-pin mask, the Referee 12 bits of each configuration word; ISA-V1-DIFF 7, diffs 1, 2),
     the engine sizes and STATS_MINMAX of the variant under test (tools/refasm.py: isa.yaml's
@@ -38,9 +40,9 @@ from refasm import BOUNDS, ENGINES, program_words, stats_minmax  # noqa: E402
 import asm_v1  # noqa: E402
 import model_v1  # noqa: E402
 
-# The engine sizes are a chip parameter (multiples of 16, 64..128); the tag's tools list the
-# sizes of its design (64, 96, 112, 128). Variant C's 80-word Player needs 80 as well.
-asm_v1.ENGINE_SIZES = model_v1.ENGINE_SIZES = tuple(range(64, 129, 16))
+# The engine sizes are a chip parameter (multiples of 16, 64..512 since SRAM step 2, post-tag diff 4:
+# 512 / 512 is the default; variant C's 80-word Player and the 112 / 128 variants stay supported).
+asm_v1.ENGINE_SIZES = model_v1.ENGINE_SIZES = tuple(range(64, 513, 16))
 
 M16 = 0xFFFF
 UO_PINS = model_v1.UO_PINS
@@ -63,9 +65,11 @@ SLICES = {
     "STATS": 10,  # count-only stats for all 16 bounds + the poisoned counter (off: bounds 0-3)
     "G": 10,     # non-PASS pulse (off: global word 7 is ignored)
     "A": 11,     # separate SRO / SRI and `o` (off: one shift register SR)
-    "C2": 11,    # the Player's CRC / parity / stuffing unit (off: CRCP / BSC NOP, Z / U read 0)
+    "C2": 11,    # the Player's CRC / parity unit (off: CRCP / BSC NOP, Z / U read 0)
+    "C3": 99,    # bit stuffing: DROPPED (2 Dec), no slice builds it. Off: SHO / SHI with sm = stuff act as
+                 # data (as on the Referee, and as the reserved sm = 3), BSC's `st` is ignored, U reads 0
 }
-BUILT = 10  # the last RTL v1 slice built
+BUILT = 11  # the last RTL v1 slice built
 
 
 def switches(built=BUILT):
@@ -136,6 +140,11 @@ class V1Engine(model_v1.Model):
         if (m in ("resync", "desync") and not sw["QP"]) or (m == "tsts" and not sw["E2"]) \
                 or (m == "trigq" and not sw["K"]):
             return _NOP
+        if not sw["C3"]:
+            if m in ("sho", "shi") and f["sm"] == E["sm"]["stuff"]:
+                return _field(w, "sm", 0)
+            if m == "bsc":
+                return _field(w, "st", 0)
         if m == "tsget" and f["e"] == E["e"]["any"] and not sw["T"]:
             return _field(w, "e", 1)  # v0.3: e & 1, the fall
         return w
@@ -304,6 +313,8 @@ class V1Engine(model_v1.Model):
             o.update(SRO=self.SRO, SRI=self.SRI)
         else:
             o["SR"] = self.SR
+        if self.sw["C2"] and not self.referee:  # the CRC / parity unit (slice 11); Z: the flag a BR reads
+            o.update(L=self.L, POLY=self.POLY, tap=self.tap, inv=self.inv, Z=int(self.L == 0))
         return o
 
 
@@ -351,6 +362,8 @@ class Model:
         if not self.all_halted0():
             return False
         self.glob[addr] = word & M16
+        for en in self.eng:  # post-tag diff 5: released until the next passed RUN check
+            en.ran = 0
         return True
 
     def write_engine(self, addr, word, e=0):
@@ -429,7 +442,8 @@ class Model:
 
     def pins(self):
         """-> (uio_out, uio_oe, uo_out_bits): each pin follows its owner, once that owner has had
-        a RUN start since reset (and, with G, the non-PASS pulse pin)."""
+        a RUN start since reset and since the last global-config write (post-tag diff 5), and, with G, the
+        non-PASS pulse pin."""
         uio_out = uio_oe = uo = 0
         for p in range(8):
             owner, mode = self.pin_cfg(p)

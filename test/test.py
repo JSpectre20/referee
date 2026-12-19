@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import referee_host as host  # noqa: E402
+import shmoo  # noqa: E402
 from bus_models import I2CTarget, SPITarget  # noqa: E402
 
 CLOCK_HZ = host.CLOCK_HZ
@@ -56,6 +57,11 @@ U = 2  # the verdict rule's uncertainty, cycles
 BAUD = host.BAUD
 FAST_BAUD = CLOCK_HZ // host.FAST_DIV  # 3 Mbaud at 60 MHz
 GL = os.environ.get("REFEREE_GL") == "1"  # gate-level: fewer events, skip timing-only tests
+# skip=SLOW_GL: a test too slow for Tiny Tapeout's own gl_test job, which runs every test in ONE
+# job (GitHub stops a job at 6 hours; at 512-word programs the whole suite needs ~9 h there).
+# test/gl_parts.py names these, so they still run at gate level, from every start (X, 0, 1,
+# random), in the parted jobs of .github/workflows/gds.yaml. skip=GL tests never run at gate level.
+SLOW_GL = GL
 FW = ROOT / "firmware" / "engine"
 
 
@@ -129,6 +135,21 @@ class Host:
 
     async def word16(self, pkt_lo, pkt_hi):
         return (await self.must(pkt_hi)) << 8 | await self.must(pkt_lo)
+
+    async def read(self, sel, addr):
+        """A word: sel 0 global (8-bit address), sel 1 + e engine e's image at its 10-bit address
+        (format 6: the bank is set first with 'H', and set back to 0 afterwards)."""
+        if sel == 0:
+            return await self.word16(host.pkt_read(0, addr, 0), host.pkt_read(0, addr, 1))
+        bank, lo, hi = host.engine_read_packets(sel - 1, addr)
+        await self.must(bank)
+        w = await self.word16(lo, hi)
+        await self.must(host.pkt_bank(sel - 1, 0))
+        return w
+
+    async def write_engine(self, e, addr, word):
+        for p in host.engine_write_packets(e, addr, [word]):
+            await self.must(p)
 
     async def drain(self):
         status, n, extra = await self.transact(host.pkt_drain(8))
@@ -277,11 +298,11 @@ async def identify_and_fast_baud(dut):
     assert await h.must(host.pkt_status(port=True)) == 0x00, "no overrun"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def load_readback_and_run_check(dut):
     """Image writes, readback, the RUN check (CRC and pin claims), and write protection.
-    Image format 5 (docs/isa-timing.md 0b, diff 24): every address of both images, up to
-    P + 38 (150 for the 112-word Referee), is in range of the 8-bit 'W' / 'w' / 'r' address;
+    Image format 6 (post-tag diff 4): every address of both images, up to P + 38 (550 for a
+    512-word engine), is reached through the engine's bank ('H') and the 8-bit 'W' / 'w' / 'r' address;
     the Referee keeps 12 bits of a configuration word, the Player none of its bound and
     configuration words."""
     h = await start(dut)
@@ -290,14 +311,14 @@ async def load_readback_and_run_check(dut):
     pw, ca = host.refasm.program_words(0), host.refasm.claims_addr(0)
     for sel, addr, word in [(0, 0, glob[0]), (0, 2, glob[2]), (1, 0, img[0]), (1, 5, img[5]), (1, pw - 1, img[pw - 1]),
                             (1, ca, img[ca]), (1, len(img) - 1, img[-1])]:
-        got = await h.word16(host.pkt_read(sel, addr, 0), host.pkt_read(sel, addr, 1))
+        got = await h.read(sel, addr)
         assert got == word, f"readback sel {sel} addr {addr}: {got:#06x} != {word:#06x}"
     # the words past 127 and the configuration words: written, read back as kept
     for e, addr, word, kept in [(0, pw + 31, 0xBEEF, 0xBEEF), (0, ca + 1, 0xF5A3, 0x05A3), (0, len(img) - 1, 0x0ABC, 0x0ABC),
                                 (1, host.refasm.program_words(1), 0x1234, 0), (1, host.engine_words(1) - 1, 0x0123, 0),
                                 (1, host.refasm.program_words(1) - 1, 0xCAFE, 0xCAFE)]:
-        await h.must(host.pkt_write_engine(addr, word, e))
-        got = await h.word16(host.pkt_read(1 + e, addr, 0), host.pkt_read(1 + e, addr, 1))
+        await h.write_engine(e, addr, word)
+        got = await h.read(1 + e, addr)
         assert got == kept, f"engine {e} word {addr}: wrote {word:#06x}, read {got:#06x}, expected {kept:#06x}"
     await h.load(glob, img)
 
@@ -326,11 +347,11 @@ async def load_readback_and_run_check(dut):
     await h.must(host.pkt_run(False))
     for sel, words in ((0, glob), (1, img)):
         a = host.GLOBAL_CRC if sel == 0 else host.ENGINE_CRC
-        crc = await h.word16(host.pkt_read(sel, a, 0), host.pkt_read(sel, a, 1))
+        crc = await h.read(sel, a)
         assert crc == host.refasm.crc16(words), f"computed CRC sel {sel}: {crc:#06x}"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def no_image_writes_around_run(dut):
     """A13 at chip level: a RUN followed back to back by image and expected-CRC writes.
     A packet takes far longer than the 159-cycle check, so it can't land inside it (the
@@ -351,10 +372,10 @@ async def no_image_writes_around_run(dut):
         assert replies[i + 1] in {w[0] for w in writes}, f"a NAK's data must be its command byte (diff 23): {replies.hex()}"
     await h.must(host.pkt_run(False))
     for sel, addr, word in [(1, 0, img[0]), (0, 2, glob[2])]:
-        assert await h.word16(host.pkt_read(sel, addr, 0), host.pkt_read(sel, addr, 1)) == word
+        assert await h.read(sel, addr) == word
     for sel, words in ((0, glob), (1, img)):
         a = host.GLOBAL_CRC if sel == 0 else host.ENGINE_CRC
-        crc = await h.word16(host.pkt_read(sel, a, 0), host.pkt_read(sel, a, 1))
+        crc = await h.read(sel, a)
         assert crc == host.refasm.crc16(words)
     assert await h.run(), "the expected CRCs are still the original ones"
 
@@ -370,19 +391,29 @@ async def rejects_bad_commands(dut):
     h = await start(dut)
     assert (await h.transact(bytes([0x7A, 1, 2, 3])))[:2] == (host.NAK, 0x7A), "unknown command"
     n0, n1 = host.engine_words(0), host.engine_words(1)
-    assert (await h.transact(host.pkt_write_engine(n0, 0)))[0] == host.NAK, f"Referee address {n0} is out of range"
+    # (image format 6: an address past the image is reached through the engine's bank, 'H')
+    for e, n in ((0, n0), (1, n1), (0, host.ENGINE_CRC)):
+        await h.must(host.pkt_bank(e, n >> 8))
+        assert (await h.transact(host.pkt_write_engine(n & 0xFF, 0, e)))[0] == host.NAK, f"engine {e} address {n} is out of range"
+        await h.must(host.pkt_bank(e, 0))
     assert (await h.transact(host.pkt_write_global(8, 0)))[0] == host.NAK, "global address 8 is out of range"
     assert (await h.transact(host.pkt_run(True, e=2)))[0] == host.NAK, "there is no engine 2"
-    assert (await h.transact(host.pkt_write_engine(n1, 0, e=1)))[0] == host.NAK, f"Player address {n1} is out of range"
-    assert (await h.transact(bytes([0x57, 0xFF, 0, 0])))[0] == host.NAK, "Referee address 255 is out of range"
+    for p in (host.pkt_bank(2), host.pkt_bank(2, 0), host.pkt_bank(0, 4), host.pkt_bank(1, 0xFF), bytes([0x48, 0, 2, 0])):
+        assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: no engine 2, no bank 4, no 'H' op 2"
+    assert await h.must(host.pkt_bank(0)) == 0 and await h.must(host.pkt_bank(1)) == 0, "a refused 'H' changes nothing"
     for p in (host.pkt_drain(8, e=1), host.pkt_stats_latch(0, e=1), host.pkt_stats_read(0, 0, e=1),
               host.pkt_stats_clear(0, e=1), host.pkt_lost(e=1), host.pkt_read(3, 0, 0), host.pkt_crc(3, 0)):
         assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: the Player has no verdicts / stats / LOST; no sel 3"
     # reads refused for their address, in a fresh image (nothing written): the NAK must
     # not carry the addressed (unwritten) word: the first word past each image, global 8,
-    # an engine address between the image and the CRC (0xFF), a global CRC address past 0x81
-    for p in (host.pkt_read(1, n0, 0), host.pkt_read(2, n1, 1), host.pkt_read(0, 8, 0), host.pkt_read(1, 0xFE, 0),
-              host.pkt_read(0, 0x82, 0)):
+    # an engine address between the image and the CRC (1022, bank 3), a global CRC address past 0x81
+    for e, n in ((0, n0), (1, n1), (0, host.ENGINE_CRC - 1)):
+        bank, lo, hi = host.engine_read_packets(e, n)
+        await h.must(bank)
+        for p in (lo, hi):
+            assert (await h.transact(p))[0] == host.NAK, f"engine {e} address {n}: out of range"
+        await h.must(host.pkt_bank(e, 0))
+    for p in (host.pkt_read(0, 8, 0), host.pkt_read(0, 0x82, 0)):
         assert (await h.transact(p))[0] == host.NAK, f"{p.hex()}: address out of range"
     assert (await h.transact(host.pkt_pop()))[0] == host.NAK, "OUT is empty"
     assert (await h.transact(host.pkt_baud(5)))[0] == host.NAK, "bit period below 6"
@@ -405,7 +436,7 @@ async def engine_uart_tx(dut):
     assert bytes(out.read_nowait(out.count())) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def engine_uart_rx(dut):
     """firmware/engine/uart_rx.s: a 115200 8N1 stream on uio_in[1] arrives in OUT."""
     h = await start(dut)
@@ -424,7 +455,7 @@ async def engine_uart_rx(dut):
     assert bytes(got) == data
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_oracle(dut):
     """Independent oracle for the referee (firmware/engine/setup_oracle.s).
 
@@ -578,11 +609,14 @@ async def referee_oracle(dut):
         assert st["indet"] == sum(hd["verdict"] == "INDETERMINATE" for hd, _ in mine), (b, st)
         ms = [m for hd, m in mine if not (hd["FX"] or hd["FY"] or hd["ORD"] or hd["TAG"])]
         to16 = lambda x: x & 0xFFFF  # noqa: E731
-        assert st["min"] == to16(min(ms)) and st["max"] == to16(max(ms)), (b, st, min(ms), max(ms))
+        if host.refasm.stats_minmax():  # (variant C has no min / max counters: they read 0)
+            assert st["min"] == to16(min(ms)) and st["max"] == to16(max(ms)), (b, st, min(ms), max(ms))
+        else:
+            assert st["min"] == 0 and st["max"] == 0, (b, st)
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at this pace"
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def stats_slot15_through_the_host(dut):
     """Slice 10's counters reach the pins (review 11, H1): a program judges against bound
     slot 15 (firmware/engine/stats_slot15.s); the host latches slot 15 ('S'), reads all six
@@ -668,19 +702,17 @@ async def pop_out(h, timeout_us=2000, e=0):
     raise AssertionError("no byte in OUT")
 
 
-async def serial_byte(h, byte, cmd=None, e=0):
-    """One byte through i2c_controller.s ('X') or an SPI controller: spread in, gather out."""
-    if cmd is not None:
-        await push_in(h, cmd, e)
-    for b in host.spread(byte):
-        await push_in(h, b, e)
-    return host.gather(await pop_out(h, e=e), await pop_out(h, e=e))
+async def serial_byte(h, byte, cmd=host.SPI_DATA, e=0):
+    """One byte through i2c_controller.s ('X') or an SPI controller (SPI_DATA): its marker and
+    the byte in, the 8 samples out (ISA v1 A: SRO and SRI, one plain byte each way)."""
+    await push_in(h, cmd, e)
+    await push_in(h, byte, e)
+    return await pop_out(h, e=e)
 
 
 async def i2c_bit(h, cmd, e=0):
     """'A' (SDA released, sampled) or 'K' (SDA low): one clock; returns the SDA sample."""
     await push_in(h, cmd, e)
-    await pop_out(h, e=e)
     return (await pop_out(h, e=e)) & 1
 
 
@@ -694,6 +726,7 @@ async def i2c_write(h, addr, ptr, data, e=0):
         if acks[-1]:
             break
     await push_in(h, host.I2C_STOP, e)
+    assert await pop_out(h, e=e) == 0, "STOP done"
     return acks
 
 
@@ -712,6 +745,7 @@ async def i2c_read(h, addr, ptr, n, e=0):
         got.append(await serial_byte(h, 0xFF, host.I2C_XFER, e))  # SDA released: the target drives it
         await i2c_bit(h, host.I2C_ACK if k < n - 1 else host.I2C_NACK, e)
     await push_in(h, host.I2C_STOP, e)
+    assert await pop_out(h, e=e) == 0, "STOP done"
     return got
 
 
@@ -729,7 +763,7 @@ async def i2c_session(dut, stretch_ns):
     return t
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller(dut):
     """firmware/engine/i2c_controller.s at 400 kHz against an EEPROM target model: write,
     read back through a repeated START, NACK for a wrong address. The model checks every
@@ -739,7 +773,7 @@ async def i2c_controller(dut):
     dut._log.info("i2c: %d STARTs, %d events, no timing violations", starts, len(t.events))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def i2c_controller_clock_stretching(dut):
     """The same with a target that holds SCL low for 3 us after every byte: the firmware
     waits for SCL to be seen high, so every high phase still lasts tHIGH."""
@@ -747,7 +781,55 @@ async def i2c_controller_clock_stretching(dut):
     assert t.stretches > 5, "the target must actually stretch"
 
 
-@cocotb.test()
+@cocotb.test(skip=GL)
+async def i2c_controller_slow_host_and_stuck_clock(dut):
+    """Through the pins and the serial port: a host that sends the byte 400 us after its 'X' (longer
+    than the 273 us stretching budget) still gets all eight clocks when a target stretches the first one;
+    then a target that holds SCL low for good makes the controller release both lines and halt. (Until
+    19 December the budget ran from the command: a slow host used it up, the stretched byte got seven
+    clocks and was reported as sent. An outside review found it.)"""
+    h = await start(dut)
+    await load_and_run(h, "i2c_controller.s", {2: (1, 2), 3: (1, 2)})
+    rises, hold = [], {"ns": 0}
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.scl_bus)
+            rises.append(get_sim_time("ns"))
+
+    async def stretch():  # hold SCL low `hold` ns from the next time the chip pulls it low
+        await FallingEdge(dut.scl_bus)
+        dut.i2c_scl_low.value = 1
+        await Timer(hold["ns"], unit="ns")
+        dut.i2c_scl_low.value = 0
+
+    tasks = [cocotb.start_soon(watch())]
+    await push_in(h, host.I2C_START)
+    await push_in(h, host.I2C_XFER)
+    await Timer(400, unit="us")  # the slow host
+    hold["ns"] = 2000
+    tasks.append(cocotb.start_soon(stretch()))
+    t0 = get_sim_time("ns")
+    await push_in(h, 0xA5)
+    assert await pop_out(h) == 0xA5
+    assert len([r for r in rises if r > t0]) == 8, f"eight clocks: {len(rises)}"
+    assert all(b - a >= 2500 for a, b in zip(rises, rises[1:])), "fSCL <= 400 kHz"
+
+    hold["ns"] = 10**9  # for good
+    tasks.append(cocotb.start_soon(stretch()))
+    await push_in(h, host.I2C_XFER)
+    await push_in(h, 0x3C)
+    await Timer(600, unit="us")
+    st = await engine_status(h, 0)
+    assert not st["running"], st
+    assert int(dut.uio_oe.value) & 0b1100 == 0, "both lines released"
+    assert (await h.transact(host.pkt_pop(0)))[0] == host.NAK, "no byte reported for the stuck one"
+    dut.i2c_scl_low.value = 0
+    for k in tasks:
+        k.cancel()
+
+
+@cocotb.test(skip=SLOW_GL)
 async def spi_controller_modes(dut):
     """firmware/engine/spi_cpha0.s / spi_cpha1.s in all four modes (CPOL by .equ) against an
     SPI target model: multi-byte full-duplex frames with CS held low; the model checks the
@@ -794,7 +876,7 @@ async def engine_status(h, e):
     return host.decode_status(await h.must(host.pkt_status(e=e)))
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def pin_ownership_two_engines(dut):
     """Two engines can never drive one pin (A17). The global config gives uio[0] to the
     Referee and uio[1] to the Player, both push-pull. RUN(e) is refused while e's image
@@ -853,6 +935,99 @@ async def pin_ownership_two_engines(dut):
 
 
 @cocotb.test()
+async def a_new_config_releases_every_pin(dut):
+    """Post-tag diff 5 (owner, 19 Dec, after an outside review): an accepted global-config write releases every
+    engine pin until that engine's next RUN check passes on the new config. Before, a pin reassigned
+    after a RUN drove its old level at once, before any check, and kept doing so if the check failed.
+    Through the pins: reassignment after a RUN, a wrong CRC, an interrupted load, both engines
+    restarting independently, HALT alone (levels kept), a write refused while an engine runs,
+    open-drain, the G pulse pin and the uo_out pins (which cannot float: released, they read 0)."""
+    h = await start(dut)
+
+    def pads():
+        return int(dut.uio_oe.value), int(dut.uio_out.value), int(dut.uo_out.value) & 0xEF  # (uo_out[4]: host TX)
+
+    # Referee: uio[0] push-pull high, uio[2] open-drain low, uo_out[0] (pin 8) high; Player: uio[1] high.
+    # G pulse on uio[5] (owner 3, push-pull): driven, low, once the Referee has run.
+    pins = {0: (1, 1), 2: (1, 2), 8: (1, 1), 1: (2, 1), 5: (3, 1)}
+    glob = host.refasm.global_image(pins, g=(5, 4, 0))
+    ref = assemble("        set  0, 1\n        set  2, 0\n        set  8, 1\n        halt\n", 0)
+    ply = assemble("        set  1, 1\nloop:   jmp  loop\n", 1)
+    for p in host.load_system_packets(glob, {0: ref, 1: ply}):
+        await h.must(p)
+    assert await run_engine(h, 0) and await run_engine(h, 1)
+    await ClockCycles(dut.clk, 30)
+    oe, out, uo = pads()
+    # HALT keeps push-pull levels (uio[0], uo_out[0]) and releases open-drain (uio[2]); G drives uio[5] low
+    assert oe == 0b100011 and out & 0b100011 == 0b000011 and uo & 1, (bin(oe), bin(out), bin(uo))
+
+    # a write while the Player runs is refused and changes nothing
+    assert (await h.transact(host.pkt_write_global(2, 0)))[0] == host.NAK
+    assert pads() == (oe, out, uo) and (await engine_status(h, 1))["running"]
+
+    # halt the Player: both halted, nothing changes yet (HALT alone keeps the levels)
+    await h.must(host.pkt_run(False, 1))
+    await ClockCycles(dut.clk, 10)
+    assert pads() == (oe, out, uo), "HALT alone keeps push-pull levels"
+
+    # an interrupted load: ONE accepted word of a new config (uio[0] now the Player's) is enough
+    new = host.refasm.global_image({0: (2, 1), 2: (1, 2), 8: (1, 1), 1: (2, 1), 5: (3, 1)}, g=(5, 4, 0))
+    await h.must(host.pkt_write_global(2, new[2]))
+    await ClockCycles(dut.clk, 3)
+    assert pads() == (0, 0, 0), f"released at once: {pads()}"
+
+    # a wrong expected CRC: RUN refused, still nothing driven
+    for p in host.load_system_packets(new, {0: ref, 1: ply}):
+        if p[0] != ord("C") or p[1] != 0:
+            await h.must(p)
+    await h.must(host.pkt_crc(0, host.refasm.crc16(new) ^ 1))
+    assert not await run_engine(h, 1), "a wrong global CRC"
+    await ClockCycles(dut.clk, 30)
+    assert pads() == (0, 0, 0), f"a refused RUN drives nothing: {pads()}"
+
+    # the right CRC, only the Player runs: only the Player's pins, none of the Referee's, no G pulse
+    await h.must(host.pkt_crc(0, host.refasm.crc16(new)))
+    ply2 = assemble("        set  0, 0\n        set  1, 1\nloop:   jmp  loop\n", 1)
+    for p in host.load_engine_packets(ply2, 1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    await ClockCycles(dut.clk, 30)
+    assert pads() == (0b11, 0b10, 0), f"the Player's uio[0] (low) and uio[1] only: {pads()}"
+
+    # then the Referee too (a program without uio[0], now the Player's), on its own RUN: its pins and G come back
+    ref2 = assemble("        set  2, 0\n        set  8, 1\n        halt\n", 0)
+    for p in host.load_engine_packets(ref2, 0):
+        await h.must(p)
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    oe, out, uo = pads()
+    assert oe == 0b100011 and out & 0b100011 == 0b10 and uo & 1, (bin(oe), bin(out), bin(uo))
+
+
+@cocotb.test()
+async def a_passed_run_releases_open_drain_pins(dut):
+    """Post-tag diff 6 (owner, 19 Dec, after a review of diff 5): a pin that was push-pull and low when
+    its engine halted, then made open-drain by a new config, must not hold its line low once the next
+    RUN passes, even if the new program never touches it. HALT alone still keeps push-pull levels."""
+    h = await start(dut)
+    low = assemble("        set  3, 0\n        halt\n", 0)
+    glob = host.refasm.global_image({3: (1, 1)})
+    for p in host.load_system_packets(glob, {0: low}):
+        await h.must(p)
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    assert int(dut.uio_oe.value) >> 3 & 1 and not int(dut.uio_out.value) >> 3 & 1, "push-pull low, kept after HALT"
+    idle = assemble("loop:   jmp  loop\n", 0)  # never touches uio[3]
+    glob2 = host.refasm.global_image({3: (1, 2)})  # uio[3] now open-drain
+    for p in host.load_system_packets(glob2, {0: idle}):
+        await h.must(p)
+    assert int(dut.uio_oe.value) == 0, "a new config: released"
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    assert int(dut.uio_oe.value) >> 3 & 1 == 0, "the old low must not come back as an open-drain pull-down"
+
+
+@cocotb.test(skip=SLOW_GL)
 async def player_referee_instructions(dut):
     """The Player has no referee hardware; its referee instructions do what
     docs/isa-timing.md 0b diff 17 says: TRIG, REL and JUDGE do nothing, WAITS can only
@@ -871,17 +1046,17 @@ async def player_referee_instructions(dut):
         waits                ; S never comes: ends by the timeout
         jnt  bad
         js   bad
-        push                 ; 0x11: WAITS timed out, S = 0
+        push o               ; 0x11: WAITS timed out, S = 0
         jmp  far
 bad:    ldsr 0xEE
-        push
+        push o               ; (o: from SRO, where ldsr put it; ISA v1 A)
         halt
 far:    nop
 """ + "        nop\n" * 47 + """        ldsr 0x22           ; word 63
-        push                 ; word 64: reached by falling through
+        push o               ; word 64: reached by falling through
         judge 1
         ldsr 0x33
-        push
+        push o
         halt
 """
     img = assemble(src, 1)
@@ -906,19 +1081,85 @@ far:    nop
         assert (await h.transact(p))[0] == host.NAK
 
 
+@cocotb.test(skip=SLOW_GL)
+async def player_full_duplex_with_crc(dut):
+    """RTL v1 slice 11 (ISA v1 A and C2) through the pins and the host port: for each byte the host
+    pushes, the Player sends it on uio[0], MSB first, while it samples another byte from uio_in[1]
+    (SRO and SRI at once), then sends the CRC-8 (x^8 + x^2 + x + 1) of the byte it sent (`sho 0,
+    crc`). OUT gets the byte received (SRI) and then 0x5A (SRO: `push o`) if Z = 1, i.e. the CRC
+    register is empty once its 8 bits are out. The CRC expected is a polynomial division done here."""
+    h = await start(dut)
+    src = """
+        set  0, 1
+        crcp 0x07, hi        ; CRC-8, left-aligned
+wait:   pull hi
+        je   wait
+        bsc  sho, zeros      ; L follows the bits SHO sends
+        mark
+        set  0, 0            ; the sync the test waits for
+        waitd 120            ; 2 us per bit
+        ldrc 7
+data:   sho  0, msb
+        waitd 60
+        shi  1, msb          ; the other way, in mid-bit
+        waitd 60
+        loop data
+        push                 ; the byte received
+        ldrc 7
+crc:    sho  0, crc
+        waitd 120
+        loop crc
+        ldsr 0x5A
+        jnz  bad
+        push o
+        set  0, 1
+        jmp  wait
+bad:    halt
+"""
+    for p in host.load_packets(host.refasm.global_image({0: (2, 1)}), assemble(src, 1), e=1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    rng = random.Random(11)
+    bit_ns = 120 * P_NS
+
+    async def far_end(rx):
+        """The other end of the two wires: from the sync on, drive rx and sample the 16 bits sent."""
+        await FallingEdge(dut.eng_pin0)
+        await Timer(round(bit_ns), unit="ns")
+        bits = []
+        for k in range(16):
+            dut.uio_rx1.value = rx >> (7 - k) & 1 if k < 8 else 1
+            await Timer(round(0.75 * bit_ns), unit="ns")
+            bits.append(int(dut.eng_pin0.value))
+            await Timer(round(0.25 * bit_ns), unit="ns")
+        return int("".join(map(str, bits)), 2)
+
+    for tx in (0xA5, 0x01) if GL else (0xA5, 0x00, 0xFF, 0x01, 0x80, rng.randrange(256)):
+        rx, rem = rng.randrange(256), tx << 8
+        for k in range(15, 7, -1):  # the remainder of tx * x^8 divided by x^8 + x^2 + x + 1
+            rem ^= (0x107 << (k - 8)) if rem >> k & 1 else 0
+        wire = cocotb.start_soon(far_end(rx))
+        await push_in(h, tx, 1)
+        sent = await wire
+        assert sent == (tx << 8 | rem), f"sent {sent:#06x}, want {tx:#04x} and its CRC-8 {rem:#04x}"
+        got = [await pop_out(h, e=1), await pop_out(h, e=1)]
+        assert got == [rx, 0x5A], f"OUT {got}, want the byte received {rx:#04x} and 0x5a (Z = 1)"
+
+
 @cocotb.test()
 async def pc_fault_halts_and_the_host_reads_it(dut):
     """ISA-V1-DIFF 7, post-tag diff 3 (owner, 2 Dec): a taken jump to a word at or above the
     engine's size halts the engine with the sticky PC_FAULT, never a silent restart. The image
     is made by hand (the assembler refuses such a target). The host reads PC_FAULT with 'Q' e 2,
     which clears it; the 'Q' e 0 status read (which clears the other sticky bits) leaves it set.
-    Both engines (the Referee only if it has fewer than 128 words: a 7-bit target cannot miss)."""
+    Both engines, if they have fewer than 512 words (post-tag diff 4: a 9-bit target cannot miss
+    a 512-word engine; the 112 / 96 variants run this test)."""
     h = await start(dut)
     for e in (0, 1):
         words = host.refasm.program_words(e)
-        if words >= 128:
+        if words >= 512:
             continue
-        img = assemble("        ldsr 0x5A\n        push\nloop:   jmp  loop\n", e)
+        img = assemble("        ldsr 0x5A\n        push o\nloop:   jmp  loop\n", e)
         img[2] = host.refasm.encode_word("jmp", {"a": words})  # the first word past the program
         for p in host.load_packets(host.refasm.global_image(), img, e=e):
             await h.must(p)
@@ -931,6 +1172,46 @@ async def pc_fault_halts_and_the_host_reads_it(dut):
         assert await h.must(host.pkt_status(e=e, fault=True)) == 0x80, f"engine {e}: PC_FAULT set, kept by 'Q' e 0"
         assert await h.must(host.pkt_status(e=e, fault=True)) == 0x00, f"engine {e}: 'Q' e 2 cleared it"
         assert not (await engine_status(h, e))["running"], "still halted"
+
+
+
+@cocotb.test(skip=SLOW_GL)
+async def bank_command_and_pages(dut):
+    """Post-tag diff 4 (SRAM step 2) through the pins. 'H' e op bank: reset leaves both banks 0;
+    op 1 sets one engine's bank and its ACK data is the bank, op 0 reads it back; the other
+    engine's bank is separate; a RUN and the program's own HALT leave the bank as it was (host addressing state).
+    A full image (P + 39 words, banked) loads, reads back at the first and last word of every bank
+    and passes the RUN check, and the engine's computed CRC reads at image address 1023 (bank 3,
+    'r' 0xFF). The program runs across pages: word 0 jumps to page 2, a BR there goes back to
+    page 0 (the assembler inserts `br !c, skip; jmp`), and the two bytes it pushes come out."""
+    h = await start(dut)
+    for e in (0, 1):
+        assert await h.must(host.pkt_bank(e)) == 0, f"engine {e}: bank 0 after reset"
+    assert await h.must(host.pkt_bank(1, 2)) == 2
+    assert await h.must(host.pkt_bank(1)) == 2 and await h.must(host.pkt_bank(0)) == 0, "per engine"
+    await h.must(host.pkt_bank(1, 0))
+    for e in (0, 1):
+        words = host.refasm.program_words(e)
+        far = min(300, words - 20)
+        src = ("        jmp  far\n" + "back:   ldsr 0x99\n        push o\n        halt\n" + "        nop\n" * (far - 4)
+               + "far:    ldsr 0x3C\n        push o\n        jnt  back\n")
+        a = host.refasm.Assembler(host.CLOCK_HZ, e)
+        img = a.image(a.assemble(src))
+        assert (len([x for x in a.inserted if x["kind"] == "jump"]) == 1) == (words > 256), a.inserted
+        for p in host.load_packets(host.refasm.global_image(), img, e=e):
+            await h.must(p)
+        assert await h.must(host.pkt_bank(e)) == 0, "a banked load leaves the bank at 0"
+        for addr in sorted({0, 255, 256, 511, 512, len(img) - 1} & set(range(len(img)))):
+            assert await h.read(1 + e, addr) == img[addr], f"engine {e} word {addr}"
+        await h.must(host.pkt_bank(e, 3))  # the bank survives RUN and halt
+        assert await run_engine(h, e), f"engine {e}: RUN refused"
+        assert [await pop_out(h, e=e), await pop_out(h, e=e)] == [0x3C, 0x99], "page 0 -> 2 -> 0"
+        await ClockCycles(dut.clk, 20)
+        assert not (await engine_status(h, e))["running"], "halted at the end"
+        assert await h.must(host.pkt_bank(e)) == 3, "RUN and HALT leave the bank alone"
+        crc = await h.word16(host.pkt_read(1 + e, 0xFF, 0), host.pkt_read(1 + e, 0xFF, 1))  # bank 3: address 1023
+        assert crc == host.refasm.crc16(img), f"engine {e}: computed CRC {crc:#06x}"
+        await h.must(host.pkt_bank(e, 0))
 
 
 async def watch_i2c(dut, rises):
@@ -950,7 +1231,7 @@ async def watch_i2c(dut, rises):
         scl, sda = nscl, nsda
 
 
-@cocotb.test()
+@cocotb.test(skip=SLOW_GL)
 async def referee_judges_player_i2c(dut):
     """The Player speaks a bus and the Referee judges it, on one chip.
 
@@ -1018,5 +1299,255 @@ loop:   tmon 1023, x16
     assert must_pass <= s1["pass"] <= sum(x >= N for x in true), (s1, must_pass)
     assert must_viol <= s1["viol"] <= sum(x < N for x in true), (s1, must_viol)
     to_s = lambda v: v - 0x10000 if v & 0x8000 else v  # noqa: E731
-    assert abs(to_s(s1["min"]) * P_NS - min(true)) < U * P_NS and abs(to_s(s1["max"]) * P_NS - max(true)) < U * P_NS, s1
+    if host.refasm.stats_minmax():  # (variant C has no min / max counters)
+        assert abs(to_s(s1["min"]) * P_NS - min(true)) < U * P_NS and abs(to_s(s1["max"]) * P_NS - max(true)) < U * P_NS, s1
     assert await h.must(host.pkt_lost()) == 0, "no trigger lost at 400 kHz"
+
+
+@cocotb.test(skip=GL)  # (two more image loads, no hardware the other tests don't reach)
+async def timing_sweep_finds_a_devices_limit(dut):
+    """tools/shmoo.py on the chip: the Player sweeps a pulse width, a device on the wires accepts pulses
+    longer than a limit only it knows, the Referee measures what reached the pin. The bracket the tool
+    reports must hold the device's true limit, and its word on a claim must be right: for a claim well
+    above the limit, one well below, and one so close that nothing can be said."""
+    h = await start(dut)
+    dut.uio_rx1.value = 0
+    rng = random.Random(4)
+    limit = {"ns": 0.0}
+
+    async def device():
+        while True:
+            await FallingEdge(dut.eng_pin0)
+            t = get_sim_time("ns")
+            await RisingEdge(dut.eng_pin0)
+            ok = get_sim_time("ns") - t >= limit["ns"]
+            await Timer(50, unit="ns")
+            dut.uio_rx1.value = int(ok)
+            await Timer(1500, unit="ns")
+            dut.uio_rx1.value = 0
+
+    async def sweep(widths, claim):
+        s, answer = shmoo.session(widths, claim), None
+        try:
+            while True:
+                answer = (await h.transact(s.send(answer)))[:2]
+                answer = (answer[0] == host.ACK, answer[1])
+        except StopIteration as done:
+            return done.value
+
+    async def pad():  # the pin's own level comes back to the chip's input, as on a real bidirectional pad
+        while True:
+            await Edge(dut.eng_pin0)
+            dut.uio_in_pins.value = int(dut.eng_pin0.value)
+
+    if not host.refasm.stats_minmax():  # variant C: the tool must refuse, not read zeros
+        try:
+            next(shmoo.session([20], 320.0))
+        except host.HostError as e:
+            dut._log.info("refused: %s", e)
+            return
+        raise AssertionError("a sweep without min / max counters")
+    tasks = [cocotb.start_soon(device()), cocotb.start_soon(pad())]
+    # What an interrupted run leaves behind: answers nobody read, and a byte the Player never took
+    for p in host.load_packets(host.refasm.global_image(), assemble("        ldsr 0x77\n        push o\n        push o\n        halt\n", 1), e=1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    await ClockCycles(dut.clk, 20)
+    await h.must(host.pkt_push(0xEE, 1))
+    limit["ns"] = rng.uniform(235, 285)
+    mid = round(limit["ns"] / P_NS)
+    rows = await sweep(list(range(mid - 3, mid + 4)), 250.0)
+    low, high = shmoo.bracket(rows)
+    assert low * P_NS < limit["ns"] <= high * P_NS, (low, high, limit)
+    assert high - low <= 2 * shmoo.U + 1, "one step, and the uncertainty on both sides"
+    assert all(r["min"] == r["max"] == r["w"] for r in rows), "the Player's pulses are exact, and read exactly"
+    for r in rows:  # the Referee's own verdicts on these pulses, against the 250 ns bound it was given
+        assert not (r["viol"] and r["w"] * P_NS >= 250) and not (r["pass"] and r["w"] * P_NS < 250), r
+    for claim, want in ((320.0, "holds"), (200.0, "is broken"), (limit["ns"] + 3, "CAN'T TELL")):
+        text = shmoo.report(rows, claim)
+        assert want in text.splitlines()[-1], text
+    dut._log.info("device limit %.1f ns\n%s", limit["ns"], shmoo.report(rows, 320.0))
+    for t in tasks:
+        t.cancel()
+    # Nothing connected: an answer line stuck high is an error, one stuck low supports no claim
+    tasks = [cocotb.start_soon(pad())]
+    dut.uio_rx1.value = 1
+    try:
+        await sweep([mid, mid + 1], 250.0)
+        raise AssertionError("a stuck answer line was taken for a device")
+    except host.HostError as e:
+        assert "before a pulse" in str(e), e
+    dut.uio_rx1.value = 0
+    rows = await sweep([mid, mid + 1], 250.0)
+    assert "CAN'T TELL" in shmoo.report(rows, 250.0).splitlines()[-1] and "check the wiring" in shmoo.report(rows, 250.0)
+    tasks[0].cancel()
+
+
+@cocotb.test(skip=SLOW_GL)
+async def referee_i2c_fast_mode_through_the_pins(dut):
+    """The I2C Fast-mode referee (spike/firmware/i2c_fm_referee.s as written: eight of the nine
+    rules, STATELESS, every SCL edge plus START and STOP as events) on the chip, through its pins.
+
+    The host loads the program over the UART and runs it; the test drives SDA (ui_in[4]) and SCL
+    (ui_in[5]) with the spike's I2C traffic (spike/tests/test_ref_i2c.py): legal transfers, then
+    transfers with intervals down to half their minimum, then transfers with 1-5 cycle glitches,
+    every edge in the middle of a clock cycle. Afterwards the host reads the counters of the nine
+    rule slots (PASS, VIOLATION, CAN'T TELL, min, max, poisoned) and LOST.
+
+    The expected counts come from the reference model run on the same waveform (the spike's runner
+    makes every JUDGE raw, which changes what is pushed, not the counters or the timing), and the test first
+    checks every one of the model's verdicts with the spike's independent oracle (the rules and true
+    intervals read from the waveform alone): a PASS or VIOLATION must name a pair of edges the oracle
+    found and give the answer its true interval gives. The chip's counters must then equal those
+    verdicts' counts exactly; this checks the chip's verdicts per rule slot, not one by one. (The engine lockstep compares every
+    verdict of the same program cycle by cycle; this test adds the real pins, the input
+    synchronizers, the pin mux, the image load over the host UART and the host's counter reads.)"""
+    for p in (str(ROOT / "spike" / "tests"), str(ROOT / "spike")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import asm_v1  # noqa: E402
+    import test_ref_i2c as ri  # noqa: E402
+
+    words = host.refasm.program_words(0)
+    rng = random.Random(4242)
+    n = (2, 2, 2) if GL else (4, 6, 4)
+    sda, scl = ri.i2c_wave(rng, n[0], 0.0)
+    for spread, k, glitches in ((0.5, n[1], 0), (0.3, n[2], 3 * n[2])):
+        s, c = ri.i2c_wave(rng, k, spread)
+        if glitches:
+            s, c = ri.glitchy(s, c, rng, glitches)
+        sda, scl = sda + s, scl + c
+
+    # the expected verdicts: the model on this waveform, every verdict checked against the oracle
+    a_m, md, _, verdicts = ri.run_referee(sda, scl, ri.PK, depth=2, words=words)
+    exp = ri.oracle_for(ri.PK, sda, scl)
+    ri.check(a_m, exp, verdicts, ri.VARIANTS[ri.PK], latency=ri.LATENCY * 3, due=ri.judge_due(scl, exp))
+    rules = sorted(ri.VARIANTS[ri.PK])
+    kinds = {v: sum(x["v"] == v for x in verdicts) for v in ("PASS", "VIOL", "INDET")}
+    assert kinds["PASS"] > 20 and kinds["VIOL"] > 5, kinds
+
+    # the chip: the program as written (no raw m: the counters are the check)
+    a = asm_v1.Assembler(CLOCK_HZ, words)
+    img = a.image(a.assemble((ROOT / "spike" / "firmware" / ri.PK).read_text()))
+    h = await start(dut)
+    dut.ui_in_pins.value = (1 << 4) | (1 << 5)  # the bus idles high
+    await h.load(host.refasm.global_image(), img)
+    assert await h.run(), "RUN of i2c_fm_referee.s refused"
+    await ClockCycles(dut.clk, 300)
+    await FallingEdge(dut.clk)  # every edge mid-cycle: the chip samples it at the next rising edge
+    prev = None
+    for lv in zip(sda, scl):
+        if lv != prev:
+            dut.ui_in_pins.value = (lv[0] << 4) | (lv[1] << 5)
+            prev = lv
+        await FallingEdge(dut.clk)
+    await ClockCycles(dut.clk, 200)
+
+    st = await engine_status(h, 0)
+    assert st["running"] and st["ni"], st  # NI: it judges input-only pins (ui_in), so it cannot disturb the bus
+    slots = rules if not GL else [0, 1, 3, 4]  # (at gate level: the slots with the most verdicts)
+    minmax = host.refasm.stats_minmax()  # variant C has no min / max counters: they read 0
+    for b in slots:
+        got = await h.stats(b)
+        want = dict(zip(["pass", "viol", "indet", "min", "max", "poisoned"],
+                        [md.stats[b][0], md.stats[b][1], md.stats[b][2],
+                         ((md.stats[b][3] or 0) & 0xFFFF) if minmax else 0,
+                         ((md.stats[b][4] or 0) & 0xFFFF) if minmax else 0, md.stats[b][5]]))
+        mine = [x for x in verdicts if x["b"] == b]
+        assert [want["pass"], want["viol"], want["indet"]] == [sum(x["v"] == v for x in mine) for v in ("PASS", "VIOL", "INDET")]
+        assert got == want, f"rule {ri.RULES[b]} (slot {b}): chip {got}, the model's checked verdicts {want}"
+    lost = await h.must(host.pkt_lost())
+    assert lost == min(md.lost, 255), f"LOST: chip {lost}, model {md.lost}"
+    dut._log.info("i2c_fm_referee through the pins: %d cycles of traffic, %d verdicts %s, LOST %d; "
+                  "chip counters == the checked verdicts on slots %s", len(sda), len(verdicts), kinds, lost, slots)
+
+
+# -----------------------------------------------------------------------------
+# Protocol pairs: the Player speaks a protocol, the Referee judges the same wires
+# -----------------------------------------------------------------------------
+
+
+async def bus_cycles(dut, nets, devices):
+    """Join the chip's uio pads to nets and devices, every clock cycle: nets {name: (uio number, pull)},
+    devices from spike/bench.py. A net is 0 if the chip or a device drives 0, else its pull (or the chip's
+    level). Every net's level per cycle is kept in the returned dict as it runs."""
+    waves = {n: [] for n in nets}
+
+    async def run():
+        c, rest = 0, 0xFF
+        while True:
+            await FallingEdge(dut.clk)
+            out, oe, pads = int(dut.uio_out.value), int(dut.uio_oe.value), rest
+            level, driven = {}, [d.drive(c) for d in devices]
+            for n, (bit, pull) in nets.items():
+                drv = [x[n] for x in driven if x.get(n) is not None] + ([out >> bit & 1] if oe >> bit & 1 else [])
+                assert len(set(drv)) < 2, f"net {n}: two levels driven at once"
+                level[n] = drv[0] if drv else pull
+                pads = pads & ~(1 << bit) | level[n] << bit
+                waves[n].append(level[n])
+            dut.uio_in_pins.value, dut.uio_rx1.value = pads, pads >> 1 & 1
+            for d in devices:
+                d.sample(c, level)
+            c += 1
+    return waves, cocotb.start_soon(run())
+
+
+async def load_pair(h, program, pins, contract_name, mux):
+    """The Player with firmware/protocols/<program>, the Referee with the compiled contracts/<name>.yaml:
+    loaded, not started (run_pair)."""
+    import contract
+    prog = contract.Program(contract.Contract((ROOT / "contracts" / f"{contract_name}.yaml").read_text()),
+                            words=host.refasm.program_words(0))
+    img1 = assemble((ROOT / "firmware" / "protocols" / program).read_text(), 1)
+    glob = host.refasm.global_image({p: (2, m) for p, m in pins.items()}, host.mux_config(mux))
+    for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: img1}):
+        await h.must(p)
+    return prog
+
+
+async def run_pair(h):
+    assert await run_engine(h, 0) and await run_engine(h, 1)
+
+
+async def rule_counts(h, prog):
+    return {r.name: await h.stats(prog.idx[r.name]) for r in prog.rules}
+
+
+@cocotb.test(skip=GL)  # (cycle by cycle in Python: too slow at gate level; no hardware the other tests miss)
+async def can_spoken_and_judged(dut):
+    """CAN on the chip: the host feeds frames over its serial port, the Player sends them at 500 kbit/s to
+    a CAN node that acknowledges, the Referee judges the bus with the compiled contract. Then a node that
+    breaks the stuffing rule, and one that starts too early: the Referee must say so."""
+    if host.refasm.program_words(1) < 256:
+        dut._log.info("the CAN transmitter needs 215 words, this variant's Player has %d", host.refasm.program_words(1))
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    import test_proto_can as tp
+    h = await start(dut)
+    node = tp.CanRx("can", tp.BIT, tol=tp.GRID)
+    puller = tp.Puller("can", [])
+    prog = await load_pair(h, "can_tx.s", {0: 2, 1: 1}, "can_500k", "0:uio0")
+    waves, task = await bus_cycles(dut, {"can": (0, 1), "s": (1, 1)}, [node, puller])
+    await ClockCycles(dut.clk, 10)
+    await run_pair(h)
+    frames = [(0x123, [0x11, 0x22, 0x33]), (0x000, [0] * 8), (0x7FF, [0xFF] * 8)]
+    for f in frames:
+        for byte in tp.host_bytes(*f):
+            await push_in(h, byte, e=1)
+        assert await pop_out(h, e=1) == tp.OK
+    await ClockCycles(dut.clk, 12 * tp.BIT)
+    assert node.errors == [] and node.frames == frames
+    good = await rule_counts(h, prog)
+    assert all(s["viol"] == 0 and s["pass"] > 0 for s in good.values()), good
+    t = tp.judged("can_500k", waves["can"])  # the reference model on the recorded bus
+    assert {r: (s["pass"], s["viol"], s["indet"]) for r, s in good.items()} == {r: (k["PASS"], k["VIOL"], k["CANT"]) for r, k in t.items()}, (good, t)
+    if tp.have_sigrok():
+        assert tp.decoded(waves["can"]) == [(i, d, True) for i, d in frames]
+    now = len(waves["can"])
+    puller.spans = [(now + 100, now + 100 + 6 * tp.BIT), (now + 100 + 13 * tp.BIT, now + 100 + 14 * tp.BIT)]
+    await ClockCycles(dut.clk, 30 * tp.BIT)
+    bad = await rule_counts(h, prog)
+    assert bad["dom_max"]["viol"] == 1 and bad["idle"]["viol"] == 1 and bad["dom_min"]["viol"] == 0, bad
+    assert await h.must(host.pkt_lost()) == 0
+    dut._log.info("CAN: %d frames, %s; then two faults: %s", len(frames), good, bad)
+    task.cancel()

@@ -1,0 +1,17 @@
+# I2C Fast-mode, seven rules, written from UM10204's table (fSCL, a period, cannot be judged: the chip keeps one
+# timestamp per line and direction). A START is SDA falling while SCL is high, a
+# STOP is SDA rising while SCL is high. `before` picks the case the rule is about.
+name: I2C Fast-mode (400 kHz)
+source: NXP UM10204, table of SDA and SCL timing, Fast-mode
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606, tsp: 50ns}
+lines:
+  SDA: {rise: rc 2200 100e-12, fall: scope 20ns}
+  SCL: {rise: rc 2200 100e-12, fall: scope 20ns}
+rules:
+  tLOW:   {from: SCL fall, to: SCL rise, min: 1300ns, doc: clock low}
+  tHIGH:  {from: SCL rise, to: SCL fall, min: 600ns, when: [SDA any before SCL rise], doc: clock high}
+  tSUDAT: {from: SDA any, to: SCL rise, min: 100ns, doc: data setup}
+  tSUSTA: {from: SCL rise, to: SDA fall, min: 600ns, while: SCL high, when: [SDA rise before SCL rise], doc: repeated START setup}
+  tHDSTA: {from: SDA fall, to: SCL fall, min: 600ns, when: [SCL rise before SDA fall, SDA rise before SDA fall], doc: START hold}
+  tSUSTO: {from: SCL rise, to: SDA rise, min: 600ns, while: SCL high, doc: STOP setup}
+  tBUF:   {from: SDA rise, to: SDA fall, min: 1300ns, while: SCL high, when: [SCL rise before SDA rise], doc: bus free between STOP and START}

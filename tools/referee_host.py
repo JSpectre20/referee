@@ -15,6 +15,13 @@ the command-line tool, so the two can't drift apart.
     python3 tools/referee_host.py --port /dev/ttyUSB0 stats-clear 0       # RUN does not clear stats
     python3 tools/referee_host.py --port /dev/ttyUSB0 halt
     python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 status       # the Player
+    python3 tools/referee_host.py --port /dev/ttyUSB0 readback --source firmware/engine/uart_tx.s
+
+Engine images are up to 551 words (format 6: 512 program words + 39), so the image address is
+10 bits: 'H' e 1 bank sets engine e's bank (the top 2 bits) for the following 'W' / 'w' / 'r'
+of that engine, and the packet carries the low 8 bits. Every load here sets the bank itself
+(bank 0 first, then 1, 2 as the address grows) and leaves it at 0; the engine's computed CRC
+is read at image address 1023 (bank 3, 'r' address 0xFF).
 
 Two engines at once (engine 0 = the Referee, engine 1 = the Player): the Player speaks a
 bus, and the Referee judges it through the judge-channel mux (channel ch on uio_in[k]):
@@ -23,6 +30,12 @@ bus, and the Referee judges it through the judge-channel mux (channel ch on uio_
         firmware/engine/i2c_controller.s --pin1 2:od,3:od --mux 0:uio3,1:uio2 --run
     python3 tools/referee_host.py --port /dev/ttyUSB0 --engine 1 i2c-write 50 10 a5
     python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
+
+A timing contract is the Referee's program too (compiled by tools/contract.py; its lines are judge
+channels 0, 1, ... in order):
+
+    python3 tools/referee_host.py --port /dev/ttyUSB0 load2 contracts/can_500k.yaml \
+        firmware/protocols/can_tx.s --pin1 0:od,1:pp --mux 0:uio0 --run
 
 Bit-serial controllers (load the firmware first, then talk to the bus through it):
 
@@ -59,12 +72,14 @@ BAUD = 115200
 POWER_UP_DIV = round(CLOCK_HZ / BAUD)  # the chip's power-up bit period (src/project.v CLKS_PER_BIT)
 FAST_DIV = 20  # clock / 20: 3 Mbaud at 60 MHz
 REFEREE, PLAYER = refasm.REFEREE, refasm.PLAYER  # engine numbers e
-ENGINE_CRC = 0xFF  # 'r' engine address of the CRC its last RUN check computed (0x80 until format 5)
+ENGINE_CRC = 1023  # engine image address of the CRC its last RUN check computed: bank 3, 'r' 0xFF (format 6;
+#                   0xFF in format 5, 0x80 before)
+BANK_WORDS = 256  # image words per bank: the packet's 8-bit address
 GLOBAL_CRC = 0x80  # 'r' global address 0x80 + e: the global CRC engine e's last check computed
 
 
 def engine_words(e):
-    """Engine e's image words (format 5: P + 39; 151 / 135 at the default sizes)."""
+    """Engine e's image words (format 6: P + 39; 551 at the default 512-word size)."""
     return refasm.image_words(e)
 GLOBAL_WORDS = refasm.GLOBAL_WORDS  # 8
 VERDICT = {0: "INDETERMINATE", 1: "PASS", 2: "VIOLATION", 3: "?"}
@@ -92,17 +107,52 @@ def pkt_write_global(addr, word):
 
 
 def pkt_write_engine(addr, word, e=0):
-    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the 8-bit address
-    (image format 5: docs/isa-timing.md 0b, diff 24)."""
+    """'W' (0x57) writes the Referee's image, 'w' (0x77) the Player's; A = the low 8 bits of the
+    image address (format 6: the engine's bank, set by pkt_bank, is the top 2 bits). `addr` must
+    be 0..255 here; engine_write_packets() handles any address."""
     if e not in (REFEREE, PLAYER):
         raise HostError(f"no engine {e}")
+    if not 0 <= addr < BANK_WORDS:
+        raise HostError(f"'W' / 'w' address {addr} is 8 bits: set the bank (pkt_bank) and send addr % 256")
     return _p(0x77 if e else 0x57, addr, word >> 8, word)
 
 
+def pkt_bank(e=0, bank=None):
+    """'H' (0x48) e op bank (post-tag diff 4, SRAM step 2): op 1 sets engine e's bank (0..3: the top
+    2 bits of its 10-bit image address for the following 'W' / 'w' / 'r'), op 0 (bank None) reads it.
+    The ACK's data is the bank. Reset sets 0; RUN does not change it."""
+    if bank is None:
+        return _p(0x48, e, 0)
+    return _p(0x48, e, 1, bank)
+
+
+def engine_write_packets(e, start, words):
+    """Packets that write `words` into engine e's image from address `start` (any 10-bit
+    address): the bank is set before the first word and whenever it changes, and set back
+    to 0 at the end (so a later single 'W' / 'w' / 'r' means bank 0, as before format 6)."""
+    pkts, bank = [], None
+    for k, w in enumerate(words):
+        a = start + k
+        if a >> 8 != bank:
+            bank = a >> 8
+            pkts.append(pkt_bank(e, bank))
+        pkts.append(pkt_write_engine(a & 0xFF, w, e))
+    if bank:
+        pkts.append(pkt_bank(e, 0))
+    return pkts
+
+
+def engine_read_packets(e, addr):
+    """(set bank, read low byte, read high byte) for engine e's image word `addr` (10 bits;
+    ENGINE_CRC = the computed CRC). The bank stays at addr >> 8: set it back with pkt_bank(e, 0)."""
+    return pkt_bank(e, addr >> 8), pkt_read(1 + e, addr & 0xFF, 0), pkt_read(1 + e, addr & 0xFF, 1)
+
+
 def pkt_read(sel, addr, part):
-    """sel 0 global / 1 + e engine e; engine addr ENGINE_CRC (0xFF) = the CRC that engine's
-    last RUN check computed (global: GLOBAL_CRC + e, as computed by engine e); part 0 low /
-    1 high byte."""
+    """sel 0 global / 1 + e engine e; for an engine, addr is the low 8 bits of the image address
+    (the engine's bank is the top 2: engine_read_packets); image address ENGINE_CRC (1023: bank 3,
+    0xFF) = the CRC that engine's last RUN check computed (global: GLOBAL_CRC + e, as computed by
+    engine e); part 0 low / 1 high byte."""
     return _p(0x72, sel, addr, part)
 
 
@@ -186,27 +236,13 @@ def split_verdicts(slots):
 # ----------------------------------------------------------------------------
 # Bit-serial firmware (i2c_controller.s, spi_cpha0.s, spi_cpha1.s)
 # ----------------------------------------------------------------------------
-# SR is the engine's only shift register and each bit needs a shift out (sho) and a
-# shift in (shi). The host spreads each data byte over 16 bits with a 0 after every
-# data bit, so two shifts per bit bring the next data bit to SR[15]; the 8 samples
-# collect at the bottom as 1 s7 1 s6 ... 1 s0 and come back as two OUT bytes.
+# ISA v1 A (RTL v1 slice 11): the firmware sends from SRO and samples into SRI, so a byte
+# goes in and comes out as itself. Each byte to send follows a marker: 'X' for the I2C
+# controller, SPI_DATA for the SPI ones (whose frame ends with SPI_END); the 8 samples come
+# back as one OUT byte.
 
 I2C_START, I2C_STOP, I2C_XFER, I2C_ACK, I2C_NACK = 0x53, 0x50, 0x58, 0x4B, 0x41  # 'S' 'P' 'X' 'K' 'A'
-SPI_END = 0xFF  # end of frame: CS high (a spread byte never has bit 6 set)
-
-
-def spread(byte):
-    """Data byte -> the two IN bytes (high, low): t7 0 t6 0 t5 0 t4 0, t3 0 t2 0 t1 0 t0 0."""
-    w = 0
-    for k in range(8):
-        w |= (byte >> k & 1) << (2 * k + 1)
-    return w >> 8, w & 0xFF
-
-
-def gather(hi, lo):
-    """The two OUT bytes after 8 bits -> the byte sampled (bits 14, 12, ..., 0 of SR)."""
-    w = hi << 8 | lo
-    return sum((w >> (2 * k) & 1) << k for k in range(8))
+SPI_DATA, SPI_END = 0x00, 0xFF  # a data byte follows / end of frame: CS high
 
 
 def pin_config(spec, e=REFEREE):
@@ -243,7 +279,7 @@ def load_system_packets(glob, imgs):
     pkts = [pkt_run(False, e) for e in (REFEREE, PLAYER)]
     pkts += [pkt_write_global(a, w) for a, w in enumerate(glob)]
     for e, img in imgs.items():
-        pkts += [pkt_write_engine(a, w, e) for a, w in enumerate(img)]
+        pkts += engine_write_packets(e, 0, img)
     pkts.append(pkt_crc(0, refasm.crc16(glob)))
     pkts += [pkt_crc(1 + e, refasm.crc16(img)) for e, img in imgs.items()]
     return pkts
@@ -259,7 +295,7 @@ def load_engine_packets(img, e):
     other engine, which may keep running) are untouched."""
     _check_sizes(None, {e: img})
     pkts = [pkt_run(False, e)]
-    pkts += [pkt_write_engine(a, w, e) for a, w in enumerate(img)]
+    pkts += engine_write_packets(e, 0, img)
     pkts.append(pkt_crc(1 + e, refasm.crc16(img)))
     return pkts
 
@@ -288,6 +324,23 @@ def assemble(source_text, clock_hz=CLOCK_HZ, equ=None, engine=REFEREE):
     a = refasm.Assembler(clock_hz, engine)
     words = a.assemble(set_equ(source_text, equ))
     return a.image(words), a.notes
+
+
+def contract_image(path, clock_hz=None):
+    """A timing contract (contracts/*.yaml) -> (the Referee's image, notes). tools/contract.py writes
+    its program for spike/asm_v1.py (it needs `.bus`, `.line` and the guard bands, which this
+    module's assembler does not have), so the image comes from there; the size is the chip's."""
+    import contract
+
+    clock = clock_hz or CLOCK_HZ
+    try:
+        prog = contract.Program(contract.Contract(Path(path).read_text(), clock_hz=clock), words=refasm.program_words(REFEREE))
+    except contract.ContractError as exc:
+        raise HostError(f"{path}: {exc}") from None
+    img = prog.asmb.image(prog.words)
+    _check_sizes(None, {REFEREE: img})
+    lines = ", ".join(f"channel {k} = {ln}" for k, ln in enumerate(prog.c.lines))
+    return img, [f"{prog.c.name}: {len(prog.words)} words, {lines}"]
 
 
 # ----------------------------------------------------------------------------
@@ -326,6 +379,30 @@ class Referee:
         self.must(pkt_baud(FAST_DIV))
         self.ser.baudrate = CLOCK_HZ // FAST_DIV
 
+    def read_engine(self, addr, e=None):
+        """One word of engine e's image (10-bit address; ENGINE_CRC = its computed CRC) while
+        it is halted. Leaves the bank at 0."""
+        e = self.e if e is None else e
+        bank, lo, hi = engine_read_packets(e, addr)
+        self.must(bank)
+        word = self.must(hi) << 8 | self.must(lo)
+        if addr >> 8:
+            self.must(pkt_bank(e, 0))
+        return word
+
+    def read_image(self, e=None):
+        """Engine e's whole image (banked) and the CRC its last RUN check computed."""
+        e = self.e if e is None else e
+        words = []
+        for a in range(engine_words(e)):
+            if a % BANK_WORDS == 0:
+                self.must(pkt_bank(e, a >> 8))
+            words.append(self.must(pkt_read(1 + e, a & 0xFF, 1)) << 8 | self.must(pkt_read(1 + e, a & 0xFF, 0)))
+        self.must(pkt_bank(e, ENGINE_CRC >> 8))
+        crc = self.must(pkt_read(1 + e, ENGINE_CRC & 0xFF, 1)) << 8 | self.must(pkt_read(1 + e, ENGINE_CRC & 0xFF, 0))
+        self.must(pkt_bank(e, 0))
+        return words, crc
+
     # -- bit-serial firmware (i2c_controller.s, spi_cpha0.s, spi_cpha1.s) --------
     # The same sequences as the chip tests (test/test.py: push_in, pop_out, serial_byte,
     # i2c_write, i2c_read), for a real chip.
@@ -353,51 +430,72 @@ class Referee:
                 raise HostError("no byte in OUT: is the firmware running?")
             time.sleep(0.001)
 
-    def serial_byte(self, byte, cmd=None):
-        """One byte through the firmware: spread in, gather the 8 samples out."""
-        if cmd is not None:
-            self.push_in(cmd)
-        for b in spread(byte):
-            self.push_in(b)
-        return gather(self.pop_out(), self.pop_out())
+    def serial_byte(self, byte, cmd=SPI_DATA):
+        """One byte through the firmware: its marker (SPI_DATA or I2C_XFER) and the byte in,
+        the 8 samples out."""
+        self.push_in(cmd)
+        self.push_in(byte)
+        return self.pop_out()
+
+    def _i2c(self, step):
+        """Run one step of the I2C controller; if it gives no answer, say why (i2c_controller.s HALTS
+        when a target holds SCL low for more than 273 us)."""
+        try:
+            return step()
+        except HostError:
+            st = decode_status(self.must(pkt_status(e=self.e)))  # (this read clears the sticky bits: they are in the message)
+            if not st["running"]:
+                raise HostError("the I2C controller is not running. It halts when SCL is held low for more than "
+                                "1023 x 16 clock cycles (273 us at 60 MHz: a stuck bus), with both lines released; it was "
+                                f"also not running if it was never started, halted by the host or faulted. Status: {st}") from None
+            raise
+
+    def i2c_xfer(self, byte):
+        """'X': one byte on the bus -> the 8 SDA samples."""
+        return self._i2c(lambda: self.serial_byte(byte, I2C_XFER))
+
+    def i2c_stop(self):
+        """'P': STOP, and wait for the controller to say it is done."""
+        self.push_in(I2C_STOP)
+        if self._i2c(self.pop_out) != 0:
+            raise HostError("unexpected answer to STOP: is i2c_controller.s the firmware?")
 
     def i2c_bit(self, cmd):
         """I2C_NACK (SDA released, sampled) or I2C_ACK (SDA low): one clock; the SDA sample."""
         self.push_in(cmd)
-        self.pop_out()
-        return self.pop_out() & 1
+        return self._i2c(self.pop_out) & 1
 
     def i2c_write(self, addr, ptr, data):
         """START, address + W, pointer, data, STOP -> the target's ACK bits (0 = ACK)."""
         acks = []
         self.push_in(I2C_START)
         for b in [addr << 1, ptr] + list(data):
-            if self.serial_byte(b, I2C_XFER) != b:
+            if self.i2c_xfer(b) != b:
                 raise HostError(f"SDA did not read back {b:#04x}: another controller, or a stuck bus")
             acks.append(self.i2c_bit(I2C_NACK))
             if acks[-1]:
                 break
-        self.push_in(I2C_STOP)
+        self.i2c_stop()
         return acks
 
     def i2c_read(self, addr, ptr, n):
         """START, address + W, pointer, repeated START, address + R, n bytes, STOP."""
         self.push_in(I2C_START)
         for b in (addr << 1, ptr):
-            self.serial_byte(b, I2C_XFER)
+            self.i2c_xfer(b)
             if self.i2c_bit(I2C_NACK):
-                self.push_in(I2C_STOP)
+                self.i2c_stop()
                 raise HostError(f"no ACK for {b:#04x}")
         self.push_in(I2C_START)
-        self.serial_byte(addr << 1 | 1, I2C_XFER)
+        self.i2c_xfer(addr << 1 | 1)
         if self.i2c_bit(I2C_NACK):
-            self.push_in(I2C_STOP)
+            self.i2c_stop()
             raise HostError("no ACK for the read address")
         got = []
         for k in range(n):
-            got.append(self.serial_byte(0xFF, I2C_XFER))
+            got.append(self.i2c_xfer(0xFF))
             self.i2c_bit(I2C_ACK if k < n - 1 else I2C_NACK)
-        self.push_in(I2C_STOP)
+        self.i2c_stop()
         return got
 
     def spi_frame(self, data):
@@ -423,7 +521,7 @@ def main(argv=None):
     sc = sub.add_parser("stats-clear", help="clear one stats slot (RUN and load do not)")
     sc.add_argument("slot", type=int)
     ld = sub.add_parser("load", help="assemble firmware, load it with a pin config, optionally run")
-    ld.add_argument("source")
+    ld.add_argument("source", help="firmware (.s), or a timing contract (.yaml: the Referee's program)")
     ld.add_argument("--pin", default="", help="owned output pins, e.g. 0:pp,1:od")
     ld.add_argument("--run", action="store_true")
     ld.add_argument("--equ", action="append", default=[], help="override a .equ, e.g. CPOL=1 (SPI modes 2/3)")
@@ -431,12 +529,12 @@ def main(argv=None):
     ld.add_argument("--keep-global", action="store_true",
                     help="write only this engine's image (the other engine keeps running and the config stays)")
     l2 = sub.add_parser("load2", help="load both engines: the Referee and the Player, one global config")
-    l2.add_argument("referee_source")
+    l2.add_argument("referee_source", help="the Referee's firmware, or a timing contract (contracts/*.yaml)")
     l2.add_argument("player_source")
     l2.add_argument("--pin0", default="", help="the Referee's output pins, e.g. 0:pp")
     l2.add_argument("--pin1", default="", help="the Player's output pins, e.g. 2:od,3:od")
     l2.add_argument("--mux", default="", help="judge channels, e.g. 0:uio3,1:uio2")
-    l2.add_argument("--run", action="store_true", help="run the Player, then the Referee")
+    l2.add_argument("--run", action="store_true", help="run the Referee, then the Player (so the Referee sees its first edge)")
     hexb = lambda x: int(x, 16)  # noqa: E731
     iw = sub.add_parser("i2c-write", help="through i2c_controller.s: write data at a pointer")
     iw.add_argument("addr", type=hexb)
@@ -446,6 +544,8 @@ def main(argv=None):
     ir.add_argument("addr", type=hexb)
     ir.add_argument("ptr", type=hexb)
     ir.add_argument("n", type=int)
+    rb = sub.add_parser("readback", help="read engine --engine's image (halted) and its computed CRC")
+    rb.add_argument("--source", help="compare with this firmware's image")
     sp = sub.add_parser("spi", help="through spi_cpha0.s / spi_cpha1.s: one CS-low frame")
     sp.add_argument("data", type=hexb, nargs="+")
     args = ap.parse_args(argv)
@@ -473,6 +573,14 @@ def main(argv=None):
             print(" ".join(f"{b:02x}" for b in ref.i2c_read(args.addr, args.ptr, args.n)))
         elif args.cmd == "spi":
             print(" ".join(f"{b:02x}" for b in ref.spi_frame(args.data)))
+        elif args.cmd == "readback":
+            words, crc = ref.read_image(e)
+            print(" ".join(f"{w:04x}" for w in words))
+            print(f"computed crc16 {crc:04x} (of the image the last RUN check read); image now {refasm.crc16(words):04x}")
+            if args.source:
+                img, _ = assemble(Path(args.source).read_text(), engine=e)
+                bad = [a for a, (x, y) in enumerate(zip(words, img)) if x != y]
+                print("matches the source" if not bad else f"{len(bad)} words differ, first at {bad[0]}")
         elif args.cmd == "stats":
             ref.must(pkt_stats_latch(args.slot))
             names = ["pass", "viol", "indet", "min", "max", "poisoned"]  # min / max 0 for slots 4..15
@@ -482,20 +590,28 @@ def main(argv=None):
             ref.must(pkt_stats_clear(args.slot))  # the Referee's stats, as `stats`
             print(f"stats slot {args.slot} cleared")
         elif args.cmd == "load2":
-            img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
+            if args.referee_source.endswith((".yaml", ".yml")):
+                img0, n0 = contract_image(args.referee_source)
+            else:
+                img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
             img1, n1 = assemble(Path(args.player_source).read_text(), engine=PLAYER)
             pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
             glob = refasm.global_image(pins, mux_config(args.mux))
             for p in load_system_packets(glob, {REFEREE: img0, PLAYER: img1}):
                 ref.must(p)
             if args.run:
-                for en in (PLAYER, REFEREE):
+                for en in (REFEREE, PLAYER):
                     if not ref.transact(pkt_run(True, en))[0]:
                         raise HostError(f"RUN of engine {en} refused: {decode_status(ref.must(pkt_status(e=en)))}")
             print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))
         else:
             equ = dict(x.split("=", 1) for x in args.equ)
-            img, notes = assemble(Path(args.source).read_text(), equ=equ, engine=e)
+            if args.source.endswith((".yaml", ".yml")):
+                if e != REFEREE or equ:
+                    raise HostError("a contract is a program for the Referee (engine 0), without --equ")
+                img, notes = contract_image(args.source)
+            else:
+                img, notes = assemble(Path(args.source).read_text(), equ=equ, engine=e)
             if args.keep_global:
                 pkts = load_engine_packets(img, e)
             else:
