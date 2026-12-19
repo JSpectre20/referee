@@ -11,7 +11,9 @@ The build takes about 5 minutes.
 | LED2 to LED7 | one light running back and forth; twice as fast with **DIP1 on** |
 | USB-UART | `Hello from the PolarFire (DIP1 off)` (or `on`) once a second, 115200 baud; anything you type is echoed back |
 
-Checked in simulation only (`tb_blinky.v`, below); not yet built in Libero or run on the board.
+Built with Libero 2026.1 and run on the board on 19 December 2026: LEDs as described, the
+hello line every second and the echo on interface D (COM13 there). DIP1 is active low on the
+board; `blinky.v` inverts it.
 
 ## 1. Build and program
 
@@ -25,27 +27,23 @@ git clone -b fpga-polarfire https://github.com/JSpectre20/referee D:\referee
 or, from WSL, `git clone -b fpga-polarfire <your local repository> /mnt/d/referee`.
 For this test alone, a copy of the `fpga\polarfire\blinky` folder anywhere is enough.
 
-Find Libero's program (the folder name depends on the version and the drive you installed to):
+Edit the two paths at the top of `fpga\polarfire\libero.bat` once (where `libero.exe` and the
+licence file are; `where /r D:\Microchip libero.exe` finds the first). Then, in a **Command
+Prompt** in the repository folder (`cd /d D:\referee`):
 
 ```bat
-where /r D:\Microchip libero.exe
+fpga\polarfire\libero.bat fpga/polarfire/blinky/build_blinky.tcl
+fpga\polarfire\libero.bat fpga/polarfire/program.tcl SCRIPT_ARGS:BLINKY
 ```
 
-Then open a **Command Prompt** in the repository folder (`cd /d D:\referee`) and run, with the
-path `where` printed:
-
-```bat
-"D:\Microchip\Libero_SoC_2026.1\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/blinky/build_blinky.tcl "SCRIPT_ARGS:PROGRAM"
-```
+The first builds (about 5 minutes, ends with `DONE`), the second programs the board (about
+1 minute, the log `fpga\polarfire\libero_last.log` ends with `PROGRAM PASSED`).
 
 Verify Timing lists the switch, UART and LED pins as unconstrained: expected, they have no
 timing requirement here.
 
-With the board plugged in, it builds and then programs the board. It ends with `DONE`.
-If it stops, copy the last 20 lines for Claude. To build again, delete
-`fpga\polarfire\blinky\build` first.
-
-Without `"SCRIPT_ARGS:PROGRAM"` it only builds. You can then program with **FlashPro Express**
+If a step stops, copy the last 20 lines of the log for Claude. To build again, delete
+`fpga\polarfire\blinky\build` first. You can also program with **FlashPro Express**
 (installed with Libero): open `fpga\polarfire\blinky\build\blinky.job` and click **RUN**.
 
 Programming replaces Microchip's demo design. Microchip publishes it if you want it back.

@@ -6,7 +6,7 @@ module tb_blinky;
   reg clk = 0, dip = 0, rx = 1;
   always #10 clk = ~clk;
   wire tx; wire [6:0] led;
-  blinky dut (.REF_CLK_50MHz(clk), .DIP1(dip), .UART_RX(rx), .UART_TX(tx), .LED(led));
+  blinky dut (.REF_CLK_50MHz(clk), .DIP1_N(~dip), .UART_RX(rx), .UART_TX(tx), .LED(led));
   reg [8*40-1:0] got; integer n, k; reg [7:0] c;
   task rx_line;  // collect characters until \n
     begin

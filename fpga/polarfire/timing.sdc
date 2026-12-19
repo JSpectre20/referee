@@ -11,7 +11,7 @@ set_false_path -from [get_clocks {*OUT1*}] -to [get_clocks {*OUT0*}]
 
 # Asynchronous inputs (switches, the host UART, the engine pins): each goes through a
 # synchroniser (the chip's own, the capture's, or the reset synchroniser in pf_top).
-set_false_path -from [get_ports {UART_RX USER_RST_N MARK_BTN DIP1 GPIO_UIO*}]
+set_false_path -from [get_ports {UART_RX USER_RST_N MARK_BTN DIP1_N GPIO_UIO*}]
 set_false_path -to [get_ports {UART_TX LED* GPIO_UO* GPIO_UIO*}]
 
 # The judged pads. Their delay to the capture's first sampling flops sets how well the capture

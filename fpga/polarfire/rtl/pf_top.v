@@ -30,7 +30,7 @@
 // all three are good (asynchronous assert, synchronous release). The capture
 // gets its own synchronised reset in the 240 MHz domain.
 //
-// LEDs (polarity assumed active high: not verified on the board)
+// LEDs (active high, checked on the board on 19 December 2026)
 //   LED1 heartbeat (~1 Hz from the 60 MHz chip clock, off in reset)
 //   LED2 the chip's UART TX was active in the last ~17 ms
 //   LED3 SCL low in the last ~17 ms (I2C activity)
@@ -50,7 +50,7 @@ module pf_top #(
     output wire       UART_TX,      // to the FTDI (its RXD)
     input  wire       USER_RST_N,   // SWITCH2, pressed = 0
     input  wire       MARK_BTN,     // SWITCH1: recorded as the capture's mark probe
-    input  wire       DIP1,         // 1: the USB-UART talks to the capture
+    input  wire       DIP1_N,       // DIP switch 1, active low (0 = on): on = the USB-UART talks to the capture
     inout  wire       I2C_SCL,      // Pi header pin 5
     inout  wire       I2C_SDA,      // Pi header pin 3
     inout  wire [5:0] GPIO_UIO,     // uio[0, 1, 4, 5, 6, 7]
@@ -123,6 +123,8 @@ module pf_top #(
   // ---------------------------------------------------------------- the UART switch
   // DIP1 off: the PC talks to the chip; on: to the capture. (Flip it only while
   // the link is idle; the side not selected sees an idle-high line.)
+  // DIP1 is active low on the board (checked 19 Dec 2026: the switch off reads 1).
+  wire DIP1 = ~DIP1_N;
   wire host_rx = DIP1 ? 1'b1 : UART_RX;
   wire cap_rx = DIP1 ? UART_RX : 1'b1;
   wire cap_tx;

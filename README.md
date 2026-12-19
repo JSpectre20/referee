@@ -98,7 +98,7 @@ reference model, not in the RTL yet), **not done**.
 | A timing sweep brackets a device's limit, and does not answer without a device | chip test | `cd test && COCOTB_TESTCASE=timing_sweep_finds_a_devices_limit make` | pass at 512 / 512 and 112 / 96 words | tested |
 | On recordings of real buses no verdict says more than the recording | each verdict against the recording's samples | `python3 -m pytest -q test/tools/test_capture.py` | 0 of 14,960 (seven recordings; three are in the repository) | modelled |
 | CRC and parity (the Player) and full-duplex shifting (both engines) are right | CRC-15, three CRC-16s, CRC-5, CRC-8 and parity, sent and received, against a polynomial division checked on published values; UART 8E1 both ways; the SPI controller against the SPI target, four modes; all in the engine lockstep | `cd test && COCOTB_TEST_FILTER='long_division\|uart_8e1\|full_duplex' pytest engine -q` | pass (RTL v1 slice 11, 16 December); **built, not yet hardened** | tested |
-| A run on real hardware (FPGA board, real bus) | `fpga/README.md` | - | build scripts exist; never run on a board | not done |
+| A run on real hardware (FPGA board, real bus) | `fpga/polarfire/README.md` | `fpga/polarfire/README.md`, steps 2-5 | PolarFire SoC Discovery Kit, 19 December 2026: the chip at 60 MHz in the FPGA, host link, program load with CRC check, both engines running, its Player driving I2C on real pads, 10 verdicts, all PASS (no device, no external pull-ups, no independent capture yet) | component evidence only |
 | Protocols and rules nobody planned for | held-out round, 8 protocols drawn on 5 January | - | planned | not done |
 
 The proof tasks also run in CI, by hand and on pull requests to `main`
@@ -154,7 +154,7 @@ those rules involve a falling edge (an I2C START, a UART start bit): the proof c
 two edges a program picks, while the program's choice of edges rests on tests and the model. Rules with intervals over 273 µs
 (a 1-Wire reset pulse, infrared remote codes) wait for long-interval timestamps.
 
-## Status (16 December 2026)
+## Status (19 December 2026)
 
 | Part | State |
 | --- | --- |
@@ -174,7 +174,7 @@ two edges a program picks, while the program's choice of edges rests on tests an
 | Timing sweep with both engines (17 December) | **The chip measures a device's timing limit** (`tools/shmoo.py`, RTL simulation against a simulated device): the Player sends pulses one clock cycle longer each step and notes whether the device took them, the Referee measures what reached the pin, the host draws the conclusion. The limit lies within 2 cycles of the two measurements around it; a data sheet's claim then holds, is broken, or the answer is CAN'T TELL. Written to drive a board too; not tried on one |
 | Tests | 28 chip-level tests through the pins (cocotb), two of them with an independent oracle that checks every verdict against the interval it generated, and one that runs the I2C Fast-mode referee and compares its counters with verdicts checked by an oracle; 181 unit tests of the tools and protocol programs (one skipped) and 24 tests that run the engine RTL in lockstep with the reference model (`pytest`) |
 | Proofs | verdict soundness, edge timestamps, engine properties, UART; each has negative controls that must fail |
-| Real hardware | **none yet**: no chip, no board run, no bench measurement. An FPGA build for ZedBoard / PYNQ-Z2 exists ([`fpga/README.md`](fpga/README.md)) but has not been through Vivado |
+| Real hardware | **An FPGA board run (19 December 2026)**: the unchanged chip RTL on a PolarFire SoC Discovery Kit at 60 MHz, timing met with +7.8 ns, loaded and run over its own host link, judging I2C traffic its Player drove on real pins ([`fpga/polarfire/README.md`](fpga/polarfire/README.md), "First board run"). Not yet: an independent capture cross-check on the board, a real I2C device, a bench measurement, and of course the chip itself. The ZedBoard / PYNQ-Z2 build ([`fpga/README.md`](fpga/README.md)) has not been through Vivado |
 
 ## What we are doing next
 
@@ -194,7 +194,8 @@ All of this is planned work, not results.
    beacon draws 8 of them ([`heldout/README.md`](heldout/README.md)).
 5. **An SPI recording.** The accuracy sweep (above), the timing sweep (`tools/shmoo.py`) and recordings of
    I2C and UART parts ([`docs/captures.md`](docs/captures.md)) were done on 17 December, in simulation.
-6. **The FPGA board run**, judging a real bus, with the raw logs kept.
+6. **The FPGA board run**: begun on 19 December (the chip runs on a PolarFire board and judges I2C
+   its Player drives); next, a real I2C device and the 240 MHz capture cross-check, with the raw logs kept.
 7. **6 - 15 January 2027:** final hardening, write-up, video; submission on 15 January (the
    deadline is 18 January).
 
@@ -263,7 +264,7 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 | `firmware/engine/` | protocol and referee programs |
 | `tools/` | assembler, reference model, host tool |
 | `test/`, `formal/` | cocotb tests and SymbiYosys proofs |
-| [`fpga/`](fpga/README.md) | the FPGA build (not yet run on a board) |
+| [`fpga/`](fpga/README.md) | the FPGA builds: PolarFire SoC Discovery Kit ([`fpga/polarfire/`](fpga/polarfire/README.md), run on the board) and ZedBoard / PYNQ-Z2 (not yet run) |
 
 ## License
 

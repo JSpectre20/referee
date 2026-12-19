@@ -8,7 +8,8 @@
 #   MPFS_DISCOVERY_RPi.pdc                the 40-pin Pi header's fabric pins (LVCMOS33)
 # The Pi header pin numbers assume the standard Raspberry Pi numbering of those GPIO names; the
 # header is mounted rotated by 180 degrees on this board: find pin 1 on the silkscreen first.
-# Not verified on a board: the LED polarity, SWITCH1's polarity, the pull-up syntax (-RES_PULL).
+# Checked on the board (19 December 2026): LEDs active high, DIP1 active low, the UART pins.
+# Not checked yet: SWITCH1's polarity.
 
 set_iobank -bank_name Bank0 -vcci 1.80 -fixed true -update_iostd true
 set_iobank -bank_name Bank1 -vcci 3.30 -fixed true -update_iostd true
@@ -24,7 +25,8 @@ set_io -port_name {USER_RST_N} -pin_name U18 -fixed true -DIRECTION INPUT
 # SWITCH1 (polarity not verified: recorded only, as the capture's mark probe)
 set_io -port_name {MARK_BTN} -pin_name T19 -fixed true -DIRECTION INPUT
 # DIP switch 1: on = the USB-UART talks to the capture
-set_io -port_name {DIP1} -pin_name U17 -fixed true -DIRECTION INPUT
+# active low: on = 0 (checked on the board)
+set_io -port_name {DIP1_N} -pin_name U17 -fixed true -DIRECTION INPUT
 # Pi header pin 5 (RPI_I2C_SCL)
 set_io -port_name {I2C_SCL} -pin_name F18 -fixed true -DIRECTION INOUT -io_std LVCMOS33 -RES_PULL Up
 # Pi header pin 3 (RPI_I2C_SDA)

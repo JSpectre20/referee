@@ -6,7 +6,7 @@ set_iobank -bank_name Bank1 -vcci 3.30 -fixed true -update_iostd true
 set_io -port_name {REF_CLK_50MHz} -pin_name R18 -fixed true -DIRECTION INPUT -io_std LVCMOS18
 set_io -port_name {UART_RX} -pin_name W21 -fixed true -DIRECTION INPUT
 set_io -port_name {UART_TX} -pin_name Y21 -fixed true -DIRECTION OUTPUT
-set_io -port_name {DIP1} -pin_name U17 -fixed true -DIRECTION INPUT
+set_io -port_name {DIP1_N} -pin_name U17 -fixed true -DIRECTION INPUT
 set_io -port_name {LED[0]} -pin_name T18 -fixed true -DIRECTION OUTPUT
 set_io -port_name {LED[1]} -pin_name V17 -fixed true -DIRECTION OUTPUT
 set_io -port_name {LED[2]} -pin_name U20 -fixed true -DIRECTION OUTPUT

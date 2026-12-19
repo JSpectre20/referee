@@ -1,8 +1,29 @@
 # Referee on the PolarFire SoC Discovery Kit
 
-*Status (19 December 2026): written and checked in simulation only, now with the current chip
-(the SRAM program memory, which becomes FPGA block RAM: `fpga/rtl/sram_512x16_fpga.v`). Nothing here
-has been through Libero or run on a board yet ("What is not verified" below).*
+*Status (19 December 2026): **built with Libero 2026.1 and run on the board.** The chip answers
+over the USB-UART, loads both engines' programs (CRC checked), runs them, and judged real I2C
+traffic driven by its own Player on the header pins ("First board run" below). Not yet done on
+the board: the run with external pull-ups and an I2C device, and the capture cross-check of
+step 6.*
+
+## First board run (19 December 2026)
+
+| Check | Result |
+| --- | --- |
+| Libero 2026.1 build (`build.tcl`) | no errors; derived clocks 60 MHz and 240 MHz as intended |
+| Timing, all three corners | 60 MHz setup **+7.755 ns** (slow corner); 240 MHz setup **+0.125 ns**; hold +0.080 ns and +0.075 ns (fast corner); **no violations** |
+| Resources (Libero) | 10,045 4LUT (10.7 %), 5,397 DFF (5.8 %), 37 LSRAM (12 %), 32 uSRAM |
+| Programming over USB | PROGRAM PASSED (about 1 minute) |
+| Identify, raw bytes on the UART | `49 00 00 00` answered `06 52` |
+| `referee_host.py id` / `status`, both engines | `Referee`; status clean |
+| `load2 i2c_setup_referee_raw.s i2c_controller.s --pin1 2:od,3:od --run` | loaded, CRC passed, both engines running |
+| `--engine 1 i2c-write 50 10 a5 3c`, no device, only the FPGA's weak pull-ups | `NACK after 0 bytes` (expected: nothing at 0x50) |
+| `stats 0` (the Referee's tSU;DAT check at every SCL rise) | **10 PASS, 0 VIOLATION, 0 CAN'T TELL**, 0 poisoned |
+
+Board facts learned on the way: **DIP1 is active low** (the switch off reads 1; `pf_top.v` and
+`pins.pdc` now use `DIP1_N`); the LEDs are active high; the fabric UART is FTDI interface D, which
+Windows named **COM13** here (interfaces B, C, D appear as three COM ports; A is the programmer).
+The first test design in `blinky/` built and ran the same day.
 
 This build puts the Referee chip (`src/`, the RTL that hardens for Tiny Tapeout, unchanged) in
 the FPGA fabric of Microchip's **PolarFire SoC Discovery Kit** (MPFS095T-1FCSG325E), at its own
@@ -44,8 +65,9 @@ The RISC-V cores of the board (the MSS) are not used: everything is in the fabri
 
 - The Discovery Kit and its **USB-C cable** (the one USB-C port powers the board, programs it
   and carries the UARTs).
-- A Windows PC with **Libero SoC** (2024.1 or later) and its free **Silver licence**
-  (step 1). Libero runs on Windows directly; nothing here needs WSL.
+- A Windows PC with **Libero SoC** (run with 2026.1; 2024.1 or later should do) and its free
+  **Silver licence** (step 1). Libero runs on Windows directly; nothing here needs WSL. It needs
+  about 30 GB of disk: install it on a drive with room.
 - **Python 3** on that PC with `pip install pyserial`, and this repository checked out.
 - **Two 4.7 kohm resistors** (pull-ups for SCL and SDA to 3.3 V) and a few jumper wires.
   Optional: a **24C02 EEPROM** (address 0x50) so the I2C transfers are ACKed.
@@ -54,16 +76,29 @@ The RISC-V cores of the board (the MSS) are not used: everything is in the fabri
 
 ### 1. Install Libero and its licence (once)
 
-1. On Microchip's site, download **Libero SoC Design Suite** for Windows (2024.1 or later) and
-   install it with the default options (it is large: several GB).
-2. Request the free **Silver** licence on Microchip's licensing portal (the Discovery Kit
-   includes it); you get a licence file by email. Save it somewhere permanent, e.g.
-   `D:\Microchip\License.dat`.
+1. On Microchip's site (FPGA software downloads), download the Windows **Full Installer** of
+   **Libero SoC Design Suite** (about 15 GB: one `.exe` and several `.7z` archives in one folder).
+   Start the `.exe` **from that folder** (double-click it in File Explorer): started from
+   elsewhere it cannot find its archives ("Cannot open archive ... smarthls.7z"). Choose the
+   installation folder (for example `D:\Microchip`; the installer adds a version folder) and the
+   IP vault folder (for example `D:\Microchip\Common`; it grows to several GB).
+2. Request the free licence on microchipdirect.com (FPGA software products, Register Free FPGA
+   license): **Libero Silver Nodelocked 1 Year License for Windows**. It asks for the **Disk ID**,
+   the serial number of drive C even if Libero is on another drive: `vol C:` in a Command Prompt
+   prints it, enter it as `XXXX-XXXX`. The licence file arrives by email within minutes (an
+   attachment). Save it somewhere permanent, e.g. `D:\Microchip\License.dat`.
 3. Tell Libero where it is: Windows Settings > System > About > Advanced system settings >
    Environment Variables > New (user variable): name `LM_LICENSE_FILE`, value the full path of
    the file. Add a second one, `SNPSLMD_LICENSE_FILE`, with the same value (Synplify, the
    synthesis tool inside Libero, reads that one). Sign out and in again.
-4. Start Libero once from the Start menu: it should open without a licence error.
+4. **Install the board's programmer driver.** Libero copies it but may not install it: if
+   Device Manager still shows four "Embedded FlashPro5" entries with a warning sign, run
+   `Designer\fp_drivers\FP5_drivers\dpinst_x64.exe` (in Libero's folder) as administrator,
+   then unplug and replug the board. Afterwards there are three "FlashPro5 Port (COMn)" entries.
+5. Edit the two paths at the top of **`fpga\polarfire\libero.bat`** (Libero's `libero.exe` and the
+   licence file). Every Libero step below goes through it: it sets the licence itself (a Command
+   Prompt started from another program may not see the Windows variables) and writes the log to
+   `fpga\polarfire\libero_last.log`.
 
 If anything in this step differs on your PC, tell Claude what Libero shows; the licence
 details vary between Libero versions.
@@ -77,14 +112,14 @@ port the chip will use.
 ### 2. Build (Libero, about 15-30 minutes)
 
 Open a Windows **Command Prompt** in the repository's folder on a Windows drive (how to get it
-there: `blinky/README.md`, step 1) and run (find Libero's path with
-`where /r D:\Microchip libero.exe`; the version folder name differs):
+there: `blinky/README.md`, step 1) and, after editing `libero.bat` (step 1.5), run:
 
 ```bat
-"D:\Microchip\Libero_SoC_2026.1\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl
+fpga\polarfire\libero.bat fpga/polarfire/build.tcl
 ```
 
 Or in the Libero window: **Project > Execute Script**, pick `fpga\polarfire\build.tcl`, Run.
+(On 19 December it took about 10 minutes.)
 
 It prints each stage (`==== SYNTHESIZE`, `==== PLACEROUTE`, ...). Two things to look at:
 
@@ -99,16 +134,17 @@ To build again, delete `fpga\polarfire\build` first.
 
 ### 3. Program the board
 
-Connect the USB-C cable. Either let the script program it (it runs the build again, then
-programs):
+Connect the USB-C cable and program the build (no rebuild; about 1 minute):
 
 ```bat
-"D:\Microchip\Libero_SoC_2026.1\Designer\bin\libero.exe" SCRIPT:fpga/polarfire/build.tcl "SCRIPT_ARGS:PROGRAM"
+fpga\polarfire\libero.bat fpga/polarfire/program.tcl
 ```
 
-or open the project in Libero and double-click **Run PROGRAM Action** in the Design Flow, or
+Its log ends with `PROGRAM PASSED`. Or open the project in Libero and double-click
+**Run PROGRAM Action** in the Design Flow, or
 open `fpga\polarfire\build\referee_pf.job` in **FlashPro Express** (installed with Libero) and
 click RUN. This replaces the board's demo design (Microchip publishes it if you want it back).
+The design is kept in the FPGA's flash: it is still there after the board is unplugged.
 
 After programming, **LED1 blinks** about once a second: the chip runs at 60 MHz and is out of
 reset. Pressing **SWITCH2** holds the chip in reset (LED1 off).
@@ -142,7 +178,7 @@ installed, Windows lists the board's USB chip as four **Embedded FlashPro5** ent
 "Other devices" with a warning sign; that is expected. After the install, unplug and replug the
 board: the programmer is then recognised and the UART interfaces appear as COM ports (the
 FTDI chip's interfaces A-D; Bluetooth COM ports are something else). The fabric is on
-**interface D**, usually the highest-numbered one.
+**interface D**, usually the highest-numbered one (COM13 on the first board).
 Find it with `id` (try each port until one answers):
 
 ```bat
@@ -262,27 +298,35 @@ through the UART switch, and writes the capture in its dump format; `cap_dump.py
 `tools/ila_check.py` must say PASSED, and FAILED against a 30 ns bound (the negative control).
 `sim/tb_cap.v` checks the capture core's own UART dump character by character against its RAM.
 
-## What is not verified
+## What is verified and what is not
 
-- **Nothing here has been through Libero or on a board.** In particular: the Libero Tcl commands
-  and options (written from Microchip's reference design scripts and documentation, not run); the
-  PLL configuration (the exported parameter set with the outputs changed: `build.tcl` prints the
-  derived clocks, check them); timing at 60 MHz and 240 MHz on the -1 part; the SDC object names
-  (`get_clocks {*OUT0*}`, `get_cells {u_cap/s1[0] ...}`: SmartTime warns if a name matches nothing).
-- The pins are Microchip's, but the **LED and SWITCH1 polarity** and the **pull-up option**
-  (`-RES_PULL Up`) are assumed. Which COM port is interface D is from the board's documentation, not
-  tried.
-- **The resources**: `sim/run.sh yosys` gives Yosys's PolarFire estimate, not Synplify's. On
-  19 December (the chip with its two 512-word SRAM program memories, which become block RAM):
-  3,909 flip-flops (SLE), 6,676 LUTs (CFG1-4), 1,065 carry cells (ARI1) and 34 large RAM blocks
-  (RAM1K20: 30 for the capture's 8192 x 71 bits, 4 for the two program memories): well under 10%
-  of the MPFS095T's 93,000 logic elements. (The 9 December build, before the SRAM, kept the
-  programs in flip-flops: 7,325 SLE.) Libero's own numbers replace these after step 2.
+Verified on the board on 19 December 2026 (Libero 2026.1): the Tcl flow of `build.tcl`,
+`blinky/build_blinky.tcl` and `program.tcl`; the PLL (60 MHz and 240 MHz derived as intended);
+timing on the -1 part at both clocks; the pins of the UART, LEDs and DIP1; DIP1 (active low) and
+LED (active high) polarity; the fabric UART on FTDI interface D; the chip's host protocol, program
+load, CRC check, RUN, Player-driven I2C and the Referee's verdicts ("First board run" above). The
+I2C pads are in use (the Player drives the pads the Referee reads; the bus toggled on the FPGA's
+own pull-ups, so `-RES_PULL Up` is on, strength not measured); that they are Pi header pins 3
+and 5 is not yet checked with a probe or a device.
+
+Not yet verified:
+
+- **External parts**: the run with 4.7 kohm pull-ups and a 24C02 (ACKed transfers), and slowed
+  edges (47 kohm plus a capacitor) giving VIOLATION verdicts.
+- **The capture on the board**: arming, the dump through `cap_dump.py` and the `ila_check.py`
+  cross-check of step 6. The SDC object names of the capture path are accepted by Libero (timing
+  met, no warnings); the pad-to-capture skew bound of 3 ns is a constraint, not yet compared with
+  the timing report.
+- SWITCH1's polarity.
+- **Resources**: Libero reports 10,045 4LUT, 5,397 DFF, 37 LSRAM and 32 uSRAM. Yosys's
+  `sim/run.sh yosys` estimate (3,909 SLE, 6,676 LUTs, 34 RAM1K20) counts differently; Libero's
+  numbers are the ones that hold.
 - The simulation models the I2C devices and the UART at their pins, and stands in for the PLL; the
   capture's 115200-baud dump of a full buffer is not simulated (too slow): the format is checked by
   `tb_cap.v`, and the full system's dump is written from the core's RAM.
-- The Player-driven traffic of step 5 (`load2` with `i2c_controller.s`) is checked at chip level by
-  the cocotb chip tests (`test/test.py`), not in this board simulation.
+- `program.tcl`: if the board is unplugged during the step that follows programming, Libero
+  reports the PROGRAMDEVICE step as failed although its log says `PROGRAM PASSED`; run it again
+  with the board connected to be sure.
 
 ## Scope: what this shows and what it does not
 

@@ -41,7 +41,7 @@ module tb_pf;
 
   pf_top dut (
       .REF_CLK_50MHz(ref_clk), .UART_RX(uart_pc_to_fpga), .UART_TX(uart_fpga_to_pc),
-      .USER_RST_N(user_rst_n), .MARK_BTN(mark), .DIP1(dip1), .I2C_SCL(i2c_scl), .I2C_SDA(i2c_sda),
+      .USER_RST_N(user_rst_n), .MARK_BTN(mark), .DIP1_N(~dip1), .I2C_SCL(i2c_scl), .I2C_SDA(i2c_sda),
       .GPIO_UIO(gpio_uio), .GPIO_UO(gpio_uo), .LED(led)
   );
 

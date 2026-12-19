@@ -15,12 +15,13 @@
 `default_nettype none
 module blinky (
     input  wire       REF_CLK_50MHz,
-    input  wire       DIP1,
+    input  wire       DIP1_N,       // DIP switch 1, active low: on = 0 (checked on the board)
     input  wire       UART_RX,      // echoed to UART_TX between messages
     output wire       UART_TX,
     output wire [6:0] LED
 );
   wire clk = REF_CLK_50MHz;
+  wire DIP1 = ~DIP1_N;  // 1 = the switch is on
 
   // one tick per second, and a faster one for the running light
   reg [25:0] sec_cnt;
