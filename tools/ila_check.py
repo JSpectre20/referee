@@ -547,16 +547,31 @@ def check(cfg, csv_path, log_path, strict=False, brief=False, emit=print):
     else:
         emit(f"  clocks   self-calibration: {n_gaps} chip-side gaps fit f_ila / f_chip = {p.Tc / p.T:.4f} "
              f"(worst {worst_res:.2f} samples)")
-    if cfg.get("firmware") and cfg.get("image_crc16") is not None:
+    # The loaded image's identity: run.json's firmware must assemble to the CRC the run loaded (the
+    # "image crc16 referee" line `referee_host.py load2` prints; the chip's RUN check compared it).
+    # A record that names an identity it cannot back (a placeholder, a malformed value, a file that
+    # is missing or does not assemble) fails in every mode; a record with no identity at all fails
+    # under --strict and is noted otherwise.
+    fw, want_raw = cfg.get("firmware"), cfg.get("image_crc16")
+    if not fw or want_raw is None:
+        (problems if strict else warnings).append(
+            "run.json gives no firmware / image_crc16: the loaded image's identity is not checked")
+    elif not isinstance(want_raw, str) or not re.fullmatch(r"(0x)?[0-9a-f]{1,4}", want_raw.strip().lower()):
+        problems.append(f"image_crc16 {want_raw!r} is not a 16-bit hex CRC string: copy the 'image crc16 "
+                        f"referee' line that referee_host.py load2 printed, in quotes")
+    else:
+        want = int(str(want_raw).strip(), 16)
         try:
-            img, _ = host.assemble((Path(__file__).resolve().parent.parent / cfg["firmware"]).read_text(),
+            img, _ = host.assemble((Path(__file__).resolve().parent.parent / fw).read_text(),
                                    clock_hz=float(cfg["chip_clock_hz"]))
-            crc = host.refasm.crc16(img)
-            want = int(str(cfg["image_crc16"]), 16)
-            if crc != want:
-                problems.append(f"{cfg['firmware']} assembles to CRC {crc:04x}, the run loaded {want:04x}")
         except (OSError, host.refasm.AsmError, ValueError) as e:
-            warnings.append(f"could not re-assemble {cfg['firmware']}: {e}")
+            problems.append(f"could not re-assemble {fw} to check the image identity: {e}")
+        else:
+            crc = host.refasm.crc16(img)
+            if crc != want:
+                problems.append(f"{fw} assembles to CRC {crc:04x}, the run loaded {want:04x}")
+            else:
+                emit(f"  image    {fw} assembles to CRC {crc:04x}, the CRC the run loaded")
 
     # Envelope notes: pulses shorter than 2 chip cycles, the chip channel's own count
     runt_total = 0

@@ -38,8 +38,10 @@ fpga/runs/
 
 `ila_clock_hz` is required. `build_args` and `bitstream_sha256` are compared with the run's
 `ila_info.txt` (copy both values from it), as are `ila_clock_hz`, `chip_clock_hz` and `skew_ns`
-(which must be at least the build's). `image_crc16` (the "image crc16" line `referee_host.py load`
-prints) is compared with the CRC of `firmware` assembled again. The rest says what bus the
+(which must be at least the build's). `image_crc16` (a string: the "image crc16 referee" line `referee_host.py load2`
+prints, or "image crc16" from `load`) is compared with the CRC of `firmware` assembled again; a
+missing, malformed or unbacked value fails the check (missing: only under `--strict`).
+`fpga/polarfire/board_run.py` fills all of this in for a PolarFire run. The rest says what bus the
 verdicts were given on. Unknown keys are kept and ignored.
 
 ```json
@@ -50,7 +52,7 @@ verdicts were given on. Unknown keys are kept and ignored.
   "bitstream_sha256": "<sha256sum fpga/build/zedboard/referee_zedboard.bit>",
   "build_args": "zedboard",
   "firmware": "firmware/engine/i2c_setup_referee_raw.s",
-  "image_crc16": "d3e9",
+  "image_crc16": "b082",
   "push": "nonpass",
   "chip_clock_hz": 60000000,
   "ila_clock_hz": 240000000,

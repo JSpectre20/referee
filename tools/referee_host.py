@@ -603,7 +603,11 @@ def main(argv=None):
                 for en in (REFEREE, PLAYER):
                     if not ref.transact(pkt_run(True, en))[0]:
                         raise HostError(f"RUN of engine {en} refused: {decode_status(ref.must(pkt_status(e=en)))}")
-            print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))
+            # The image identity a run record needs (tools/ila_check.py checks image_crc16 against the
+            # firmware file): the CRCs the chip's RUN check compared, one per engine, and the config's.
+            ids = [f"image crc16 referee {refasm.crc16(img0):04x}", f"image crc16 player {refasm.crc16(img1):04x}",
+                   f"global crc16 {refasm.crc16(glob):04x}"]
+            print("\n".join(n0 + n1 + ids) + ("\nloaded, running" if args.run else "\nloaded"))
         else:
             equ = dict(x.split("=", 1) for x in args.equ)
             if args.source.endswith((".yaml", ".yml")):
@@ -623,6 +627,8 @@ def main(argv=None):
                 if not ok:
                     raise HostError(f"RUN refused: {decode_status(ref.must(pkt_status(e=e)))}")
             notes = notes + [f"image crc16 {refasm.crc16(img):04x}"]
+            if not args.keep_global:
+                notes.append(f"global crc16 {refasm.crc16(refasm.global_image(pin_config(args.pin, e), mux_config(args.mux))):04x}")
             print("\n".join(notes) + ("\nloaded, running" if args.run else "\nloaded"))
     except (HostError, refasm.AsmError) as e:
         sys.exit(str(e))

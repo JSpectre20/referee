@@ -274,6 +274,27 @@ def test_image_crc_checked(tmp_path):
     assert not ok and "assembles to CRC" in text
 
 
+@pytest.mark.parametrize("crc, fw, why", [
+    ("<the crc load2 printed>", "firmware/engine/i2c_setup_referee.s", "not a 16-bit hex CRC"),
+    ("12345", "firmware/engine/i2c_setup_referee.s", "not a 16-bit hex CRC"),
+    ("", "firmware/engine/i2c_setup_referee.s", "not a 16-bit hex CRC"),
+    ("ffcf", "firmware/engine/no_such_file.s", "could not re-assemble"),
+    (1234, "firmware/engine/i2c_setup_referee.s", "not a 16-bit hex CRC"),
+])
+def test_an_identity_that_cannot_be_backed_fails_in_every_mode(tmp_path, crc, fw, why):
+    """A placeholder, a malformed CRC or a missing firmware file used to pass with a warning."""
+    ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], {"firmware": fw, "image_crc16": crc})
+    assert not ok and why in text
+
+
+@pytest.mark.parametrize("cfg", [{}, {"image_crc16": None}, {"firmware": "firmware/engine/i2c_setup_referee.s"}])
+def test_no_identity_is_noted_and_fails_under_strict(tmp_path, cfg):
+    ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], cfg)
+    assert ok and "identity is not checked" in text
+    ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], cfg, strict=True)
+    assert not ok and "identity is not checked" in text
+
+
 def test_stats_without_slot_noted(tmp_path):
     st = stats(4)
     del st["slot"]

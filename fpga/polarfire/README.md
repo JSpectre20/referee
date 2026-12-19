@@ -59,6 +59,10 @@ The RISC-V cores of the board (the MSS) are not used: everything is in the fabri
 | `rtl/pf_top.v` | the board top: PLL, reset, the UART switch, the pads, the chip, the capture, LEDs |
 | `../rtl/cap_core.v` | the capture core (vendor-neutral; its dump format is in its header) |
 | `cap_dump.py` | arm / stop / dump the capture; converts the dump to the CSV `tools/ila_check.py` reads |
+| `board_run.py` | the guided evidence run of step 6: load, capture armed on the first SCL fall, traffic, dump, `run.json`, `ila_check.py --strict` |
+| `libero.bat`, `program.tcl` | run a Libero script with the licence set; program a built project without rebuilding |
+| `blinky/` | a first test design: LEDs, DIP1, a hello and an echo over the USB-UART |
+| `demo/` | the Referee program with the tSU;DAT limit moved to 1320 ns and 1500 ns (step 6, CAN'T TELL and VIOLATION) |
 | `sim/run.sh` | local checks without Libero: lint, the capture's unit test, an end-to-end simulation, the capture checked by `ila_check.py` (and a negative control) |
 
 ## What you need
@@ -213,33 +217,40 @@ still toggles and every SCL rise is judged.
 ### 6. Capture and check every verdict
 
 This is the evidence run: the capture records the pins while the chip judges, and the checker
-compares each verdict with the capture.
+compares each verdict with the capture. **Use the guided script**; it runs the steps in the order
+that protects the capture's short recording window and refuses a run that cannot be evidence:
 
 ```bat
-set P=COM7
-set R=fpga\runs\2027-01-02_polarfire_i2c
-mkdir %R%
-copy fpga\polarfire\build\ila_info.txt %R%\
-:: 1. DIP1 off. Load and run as in step 5; empty and clear: drain, status, stats-clear 0.
-:: 2. DIP1 ON, then arm the capture:
-python fpga\polarfire\cap_dump.py --port %P% arm
-:: 3. DIP1 OFF, then the traffic:
-python tools\referee_host.py --port %P% --engine 1 i2c-write 50 10 a5 3c
-:: 4. The chip's side (DIP1 off), into the run folder:
-python tools\referee_host.py --port %P% drain   >> %R%\verdicts.txt
-python tools\referee_host.py --port %P% stats 0 >> %R%\verdicts.txt
-python tools\referee_host.py --port %P% status  >> %R%\verdicts.txt
-:: 5. DIP1 ON: stop and dump the capture (8192 samples take about 15 s at 115200 baud):
-python fpga\polarfire\cap_dump.py --port %P% stop
-python fpga\polarfire\cap_dump.py --port %P% dump %R%
-:: 6. Describe the run (run.json, below) and check:
-python tools\ila_check.py %R%
+python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_i2c --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
 ```
 
-Flip DIP1 only while nothing is being sent. LED4 is on while the capture records, LED5 when
-its buffer is full (then capture a shorter burst), LED6 while DIP1 is on.
+It asks for each DIP1 flip (Enter to go on; nothing is sent while it waits) and then:
 
-`run.json` for step 6 (in the run folder; the keys are explained in `fpga/runs/README.md`):
+1. (DIP1 off) identifies the chip, loads and runs both engines with `load2`, and keeps the
+   **image CRC** load2 prints (`image crc16 referee ...`): the chip's RUN check compared it, and
+   `run.json` records it so `ila_check.py` can check the firmware file against it;
+2. (DIP1 on) arms the capture **on the first SCL fall**, so nothing is stored while you flip the
+   switch;
+3. (DIP1 off) sends the traffic at once, then drains the verdicts, reads the stats and the status
+   into `verdicts.txt`; a sticky VERDICT_OVF (records lost) stops the run;
+4. (DIP1 on) stops and dumps the capture (`cap.txt`, `ila.csv`; about 15 s for a full buffer);
+5. writes `run.json`, copies `fpga\polarfire\build\ila_info.txt`, and runs
+   `tools\ila_check.py --strict`, which must end with **PASSED**.
+
+Every command and answer is kept in the run folder's `session.txt`; a stopped run's folder is
+kept as well (failed attempts are part of the record). Each run needs a new folder.
+
+Why the order matters: the capture holds 8,192 entries and stores a heartbeat every 2^18 samples
+(1.09 ms at 240 MHz) even on an idle bus, so armed at once it is full after about 9 s, less with
+traffic, and a slow switch flip could fill it before the first transaction. Armed on the first
+SCL fall, the window starts with the traffic. (The START condition's SDA fall comes just before
+that first SCL fall and is not in the trace; for the first judged rise the checker then knows
+only that the last SDA edge was before the trace, which is enough for a 100 ns minimum.) LED4 is
+on while the capture records, LED5 when its buffer is full, LED6 while DIP1 is on. The raw
+non-PASS firmware uses two queue slots per record and the queue holds eight: keep a run's
+non-PASS verdicts to four between drains (the script stops on an overflow).
+
+`run.json` (the script writes it; the keys are explained in `fpga/runs/README.md`):
 
 ```json
 {
@@ -247,7 +258,7 @@ its buffer is full (then capture a shorter burst), LED6 while DIP1 is on.
   "ila_clock_hz": 240000000,
   "chip_clock_hz": 60000000,
   "skew_ns": 3.0, "aperture_ns": 0.25, "ppm": 100,
-  "firmware": "firmware/engine/i2c_setup_referee_raw.s", "image_crc16": "<the crc load2 printed>",
+  "firmware": "firmware/engine/i2c_setup_referee_raw.s", "image_crc16": "b082",
   "push": "nonpass",
   "rule": {"name": "tSU;DAT", "trigger": "scl", "trigger_edge": "rise", "ref": "sda",
            "ref_edge": "last", "kind": "min", "bound_ns": 100, "slot": 0},
@@ -256,11 +267,49 @@ its buffer is full (then capture a shorter burst), LED6 while DIP1 is on.
 }
 ```
 
+`b082` is what `i2c_setup_referee_raw.s` assembles to at the default sizes (the Player's
+`i2c_controller.s` is `7ccc`); the script takes the value load2 printed. `ila_check.py` fails a
+run whose `image_crc16` is missing (under `--strict`), malformed, a placeholder, or does not
+match what the firmware file assembles to. `skew_ns` 3.0 is the bound `timing.sdc` puts on each
+pad-to-capture path, a configured bound: the 19 December timing report lists 1.993 ns (SDA) and
+1.955 ns (SCL) for the two sampling flops at one corner, which is not yet a worst-case
+differential skew.
+
 `ila_check.py` ends with **PASSED** (every judged SCL rise is in the capture, every verdict
 agrees with it) or **FAILED** with the reason. A healthy bus gives only PASS verdicts, each
 confirmed to about +-7.7 ns (240 MHz samples, 3 ns pad skew bound) against the chip's own +-33 ns.
-To see VIOLATIONs, slow SDA's edges down (a large pull-up, e.g. 47 kohm, plus a few nF from SDA to
-ground) and run step 6 again.
+
+**VIOLATION and CAN'T TELL on the same wires.** `i2c_controller.s` puts each data bit on SDA
+just after SCL falls and raises SCL tLOW (1.3 us) later, so the data setup time on the bus is
+about 1.3 us (the first board run's `stats 0` gave min 79 cycles = 1.32 us at 60 MHz, consistent
+with that). Only the rule's limit moves; the wires and the Player stay the same. The chip says
+CAN'T TELL within about +-68 ns of its limit (+-(2u + 1/16) cycles) and is sure outside it, so:
+
+| Referee program | Limit | Expected on the ~1.32 us setups |
+| --- | --- | --- |
+| `firmware/engine/i2c_setup_referee_raw.s` | 100 ns (Fast-mode) | PASS |
+| `fpga/polarfire/demo/tsu_1320ns_raw.s` | 1320 ns | CAN'T TELL |
+| `fpga/polarfire/demo/tsu_1500ns_raw.s` | 1500 ns | VIOLATION |
+
+Rises with no SDA change in the low phase before them measure a much longer setup and stay PASS.
+Keep the non-PASS records within the queue (four between drains): for the two demo programs use
+a short transfer to an address nothing answers, which ends after the address byte, and keep the
+address's top bit 1 (then SDA rises inside the capture, after its first-SCL-fall trigger):
+
+```bat
+python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_tsu1320 --referee fpga/polarfire/demo/tsu_1320ns_raw.s --write 40 00 00 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_tsu1500 --referee fpga/polarfire/demo/tsu_1500ns_raw.s --write 40 00 00 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+```
+
+(Address 0x40 sends 1000 0000: SDA changes before bit 7's and bit 6's rises, at the released ACK
+and at STOP: up to four non-PASS records. Not yet run on the board; the script stops on an
+overflow, then shorten further.) The script takes the limit from the program's `.bound 0` line
+into `run.json`, and the capture confirms each verdict against the same waveform.
+
+Do **not** slow SDA with a large RC (for example 47 kohm with nanofarads: a 47-470 us time
+constant against a 2.55 us bit): SDA then never reaches a valid high in time, and the result is
+broken traffic, not a clean setup violation. A slowed-edge run is a separate demonstration of a
+degraded bus; record what happens.
 
 ## The capture
 
@@ -311,12 +360,12 @@ and 5 is not yet checked with a probe or a device.
 
 Not yet verified:
 
-- **External parts**: the run with 4.7 kohm pull-ups and a 24C02 (ACKed transfers), and slowed
-  edges (47 kohm plus a capacitor) giving VIOLATION verdicts.
+- **External parts**: the run with 4.7 kohm pull-ups and a 24C02 (ACKed transfers), and the
+  VIOLATION / CAN'T TELL runs (step 6, a moved limit on the same waveform).
 - **The capture on the board**: arming, the dump through `cap_dump.py` and the `ila_check.py`
-  cross-check of step 6. The SDC object names of the capture path are accepted by Libero (timing
-  met, no warnings); the pad-to-capture skew bound of 3 ns is a constraint, not yet compared with
-  the timing report.
+  cross-check of step 6 (`board_run.py`). The SDC object names of the capture path are accepted
+  by Libero (timing met, no warnings); the pad-to-capture skew bound of 3 ns is a configured
+  bound (the report's per-path delays are below it, step 6).
 - SWITCH1's polarity.
 - **Resources**: Libero reports 10,045 4LUT, 5,397 DFF, 37 LSRAM and 32 uSRAM. Yosys's
   `sim/run.sh yosys` estimate (3,909 SLE, 6,676 LUTs, 34 RAM1K20) counts differently; Libero's
