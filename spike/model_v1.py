@@ -259,7 +259,7 @@ class Model:
         self.lost = 0
         self.sticky = {"OUT_OVF": 0, "VERDICT_OVF": 0, "IN_UNDERRUN": 0, "PIN_FAULT": 0}
         self.out_val = [1] * 15
-        self.ran = 0  # a RUN has started since reset: before that no pin is driven
+        self.ran = 0  # a RUN has started since reset and since the last global write (post-tag diff 5): else no pin is driven
         self.j_pend = None  # a JUDGE issued last cycle: its cycle 2 runs at the start of this step
         self._popped_v = 0  # a host verdict pop happened before this step (frees room only next cycle)
         self._reset_core()
@@ -339,6 +339,7 @@ class Model:
         if self._state0 != "halted":
             return False
         self.glob[addr] = word & M16
+        self.ran = 0  # post-tag diff 5 (19 Dec): released until the next passed RUN check
         return True
 
     def write_engine(self, addr, word):
@@ -427,7 +428,7 @@ class Model:
     def pins(self):
         """-> (uio_out, uio_oe, uo_out_bits) driven by the engine."""
         uio_out = uio_oe = uo = 0
-        if not self.ran:  # nothing is driven before the first RUN since reset
+        if not self.ran:  # nothing is driven before a RUN (since reset, and since the last global write)
             return 0, 0, 0
         for p in range(8):
             owner, mode = self.pin_cfg(p)
@@ -618,6 +619,9 @@ class Model:
         if start_core:
             self.ran = 1
             self.state = "running"
+            for p in range(8):  # post-tag diff 6 (19 Dec): a passed RUN check releases open-drain pins, as HALT does
+                if self.pin_cfg(p)[1] == 2:
+                    self.out_val[p] = 1
             self._reset_core()
             self.DL = self.TO = (now + 1) & M16
             for k in self.sticky:

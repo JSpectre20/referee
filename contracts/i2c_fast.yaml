@@ -1,4 +1,5 @@
-# I2C Fast-mode, eight rules, written from UM10204's table. A START is SDA falling while SCL is high, a
+# I2C Fast-mode, seven rules, written from UM10204's table (fSCL, a period, cannot be judged: the chip keeps one
+# timestamp per line and direction). A START is SDA falling while SCL is high, a
 # STOP is SDA rising while SCL is high. `before` picks the case the rule is about.
 name: I2C Fast-mode (400 kHz)
 source: NXP UM10204, table of SDA and SCL timing, Fast-mode

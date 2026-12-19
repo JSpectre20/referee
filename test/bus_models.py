@@ -7,7 +7,7 @@ from the outside:
 
 - I2CTarget: a 24Cxx-style EEPROM (one address byte pointer, sequential read / write),
   optionally stretching SCL after every byte, and checking every Fast-mode timing limit
-  (NXP UM10204 table 10: tLOW, tHIGH, tSU;STA, tHD;STA, tSU;STO, tBUF, tSU;DAT) on the
+  (NXP UM10204 table 10: fSCL as the period from one SCL rise to the next, tLOW, tHIGH, tSU;STA, tHD;STA, tSU;STO, tBUF, tSU;DAT) on the
   bus as it actually moves.
 - SPITarget: a full-duplex target in any of the four modes, replying with a given byte
   sequence and checking the clock's idle level, its half-periods, CS setup / hold and
@@ -24,8 +24,8 @@ import cocotb
 from cocotb.triggers import Edge, First, ReadOnly, Timer
 from cocotb.utils import get_sim_time
 
-# Fast-mode limits, ns (UM10204 rev. 7, table 10)
-I2C_FM = {"tLOW": 1300, "tHIGH": 600, "tSU;STA": 600, "tHD;STA": 600, "tSU;STO": 600, "tBUF": 1300, "tSU;DAT": 100}
+# Fast-mode limits, ns (UM10204 rev. 7, table 10). tSCL: 1 / fSCL, from one SCL rise to the next
+I2C_FM = {"tSCL": 2500, "tLOW": 1300, "tHIGH": 600, "tSU;STA": 600, "tHD;STA": 600, "tSU;STO": 600, "tBUF": 1300, "tSU;DAT": 100}
 
 
 def _ns():
@@ -90,6 +90,8 @@ class I2CTarget:
                 if nscl:  # SCL rises: the bit on SDA is sampled
                     if t_fall is not None:
                         self._check("tLOW", now - t_fall)
+                    if t_rise is not None:
+                        self._check("tSCL", now - t_rise)
                     if t_sda is not None and t_fall is not None and t_sda > t_fall:
                         self._check("tSU;DAT", now - t_sda)
                     t_rise = now

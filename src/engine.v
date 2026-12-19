@@ -1378,6 +1378,11 @@ module engine #(
       // ---- RUN starts (highest priority) ----------------------------------------
       if (start) begin
         st <= ST_RUN;
+        // post-tag diff 6 (owner, 19 Dec): a passed RUN check releases every open-drain pin, as
+        // HALT does. A level kept from before a config change (a push-pull pin left low, now
+        // open-drain) must not hold a line low that the new program never touches. With the
+        // config unchanged nothing changes: HALT already released them.
+        for (i = 0; i < 8; i = i + 1) if (od_mode[i]) out_val[i] <= 1'b1;
         // (crc_got_e takes crc_e_next in this cycle too: start is the last check cycle)
         {X, Y, SRO, SRI} <= 64'd0;  // (pc: pc_d = 0; the CRC unit: its own block)
         RC <= 8'd0;
@@ -1606,12 +1611,14 @@ module engine #(
       end
 
       // -- 5. an output value changes only one cycle after a SET / SHO to an
-      //       owned pin, or when a halt releases an open-drain pin
+      //       owned pin, or when a halt or a RUN start releases an open-drain pin
       if (f_pin != 4'd15 && out_val[f_pin] != $past(out_val[f_pin]))
         assert ($past(f_drive[f_pin]) ||
-                ($past(f_halting_now) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]]) && out_val[f_pin]));
+                (($past(f_halting_now) || $past(start)) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]]) && out_val[f_pin]));
       // -- 10. HALT releases open-drain pins
       if ($past(f_halting_now) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]])) assert (out_val[f_pin]);
+      // -- 10b. so does a RUN start (post-tag diff 6)
+      if ($past(start) && f_pin < 4'd8 && $past(od_mode[f_pin[2:0]])) assert (out_val[f_pin]);
 
       // -- 6. image writes only while halted
       if (f_widx < PROG_WORDS && f_pm_word != $past(f_pm_word))

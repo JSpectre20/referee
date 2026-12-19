@@ -568,18 +568,37 @@ class Program:
 
     def _speed(self, cost):
         """Lines whose every edge is an event, with a minimum for the high and for the low time: can the
-        program follow them for ever at those minimums?"""
+        program follow them for ever at those minimums?
+
+        "It keeps up" is a promise, so it rests only on rules that apply to EVERY high and low: no `when`,
+        no `while`. A conditional rule bounds only the levels it applies to; the bus may legally go faster
+        elsewhere. It can still show that the program does NOT keep up: a burst at its minimums is legal
+        whenever its conditions hold (an SPI clock while CS is low). A rule for long levels only (`CAN rise
+        -> CAN fall at least ...`) is left out of that too. (Until 19 December any conditional rule counted:
+        CAN's idle rule made a 20,460 ns cycle out of a 4,000 ns one, and a review built a contract with a
+        200 ns cycle reported as 5,100 ns and "keeps up".)"""
         out = []
         for ln in self.c.lines:
-            need = {}
+            need, need_all = {}, {}
             for r in self.rules:
-                if r.kind == "min" and r.one_line_pair() and r.to.line == ln and r.frm.line == ln:
-                    for d in ("rise", "fall") if r.to.dir == "any" else (r.to.dir,):
-                        need[d] = max(need.get(d, 0), self.asmb.bound_ends[self.idx[r.name]][1] / 16)
-            if len(need) == 2 and all((ln, d) in cost for d in need):
-                have, use = sum(need.values()), sum(cost[(ln, d)] for d in need)
-                out.append({"line": ln, "limit_ns": self.ns(have), "needs_ns": self.ns(use), "keeps_up": use <= have})
+                if r.kind != "min" or not r.one_line_pair() or r.frm.line != ln or self._self_timed(r):
+                    continue
+                lim = self.asmb.bound_ends[self.idx[r.name]][1] / 16
+                for d in ("rise", "fall") if r.to.dir == "any" else (r.to.dir,):
+                    need_all[d] = max(need_all.get(d, 0), lim)
+                    if not r.conds and not r.levels:
+                        need[d] = max(need.get(d, 0), lim)
+            for n, promise in ((need, True), (need_all, False)):
+                if len(n) == 2 and all((ln, d) in cost for d in n):
+                    have, use = sum(n.values()), sum(cost[(ln, d)] for d in n)
+                    if use > have or promise:
+                        out.append({"line": ln, "limit_ns": self.ns(have), "needs_ns": self.ns(use), "keeps_up": use <= have})
+                        break
         return out
+
+    @staticmethod
+    def _self_timed(r):
+        return any(" -> " in k.text and k.a.line == k.b.line == r.to.line for k in r.conds)  # (not "A before B")
 
     def _certificate(self):
         a, rows = self.asmb, []

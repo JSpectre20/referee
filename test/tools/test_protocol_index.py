@@ -26,8 +26,10 @@ def test_every_program_is_listed_and_fits_the_player():
     """Assembled for the chip's Player: the assembler refuses instructions the chip does not have."""
     found = {str(f.relative_to(ROOT)) for f in (ROOT / "firmware" / "protocols").glob("*.s")}
     assert found == {p["speaks"] for p in INDEX}
-    for f in found:
-        refasm.Assembler(60e6, engine=refasm.PLAYER).assemble((ROOT / f).read_text())
+    for f in found:  # (at the chip's 512-word Player: a smaller test variant need not hold them)
+        a = refasm.Assembler(60e6, engine=refasm.PLAYER)
+        a.words_max = 512
+        a.assemble((ROOT / f).read_text())
 
 
 def test_nothing_is_from_the_held_out_pool():
