@@ -1317,3 +1317,94 @@ async def referee_i2c_fast_mode_through_the_pins(dut):
     assert lost == min(md.lost, 255), f"LOST: chip {lost}, model {md.lost}"
     dut._log.info("i2c_fm_referee through the pins: %d cycles of traffic, %d verdicts %s, LOST %d; "
                   "chip counters == the checked verdicts on slots %s", len(sda), len(verdicts), kinds, lost, slots)
+
+
+# -----------------------------------------------------------------------------
+# Protocol pairs: the Player speaks a protocol, the Referee judges the same wires
+# -----------------------------------------------------------------------------
+
+
+async def bus_cycles(dut, nets, devices):
+    """Join the chip's uio pads to nets and devices, every clock cycle: nets {name: (uio number, pull)},
+    devices from spike/bench.py. A net is 0 if the chip or a device drives 0, else its pull (or the chip's
+    level). Every net's level per cycle is kept in the returned dict as it runs."""
+    waves = {n: [] for n in nets}
+
+    async def run():
+        c, rest = 0, 0xFF
+        while True:
+            await FallingEdge(dut.clk)
+            out, oe, pads = int(dut.uio_out.value), int(dut.uio_oe.value), rest
+            level, driven = {}, [d.drive(c) for d in devices]
+            for n, (bit, pull) in nets.items():
+                drv = [x[n] for x in driven if x.get(n) is not None] + ([out >> bit & 1] if oe >> bit & 1 else [])
+                assert len(set(drv)) < 2, f"net {n}: two levels driven at once"
+                level[n] = drv[0] if drv else pull
+                pads = pads & ~(1 << bit) | level[n] << bit
+                waves[n].append(level[n])
+            dut.uio_in_pins.value, dut.uio_rx1.value = pads, pads >> 1 & 1
+            for d in devices:
+                d.sample(c, level)
+            c += 1
+    return waves, cocotb.start_soon(run())
+
+
+async def load_pair(h, program, pins, contract_name, mux):
+    """The Player with firmware/protocols/<program>, the Referee with the compiled contracts/<name>.yaml:
+    loaded, not started (run_pair)."""
+    import contract
+    prog = contract.Program(contract.Contract((ROOT / "contracts" / f"{contract_name}.yaml").read_text()),
+                            words=host.refasm.program_words(0))
+    img1 = assemble((ROOT / "firmware" / "protocols" / program).read_text(), 1)
+    glob = host.refasm.global_image({p: (2, m) for p, m in pins.items()}, host.mux_config(mux))
+    for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: img1}):
+        await h.must(p)
+    return prog
+
+
+async def run_pair(h):
+    assert await run_engine(h, 0) and await run_engine(h, 1)
+
+
+async def rule_counts(h, prog):
+    return {r.name: await h.stats(prog.idx[r.name]) for r in prog.rules}
+
+
+@cocotb.test(skip=GL)  # (cycle by cycle in Python: too slow at gate level; no hardware the other tests miss)
+async def can_spoken_and_judged(dut):
+    """CAN on the chip: the host feeds frames over its serial port, the Player sends them at 500 kbit/s to
+    a CAN node that acknowledges, the Referee judges the bus with the compiled contract. Then a node that
+    breaks the stuffing rule, and one that starts too early: the Referee must say so."""
+    if host.refasm.program_words(1) < 256:
+        dut._log.info("the CAN transmitter needs 215 words, this variant's Player has %d", host.refasm.program_words(1))
+        return
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    import test_proto_can as tp
+    h = await start(dut)
+    node = tp.CanRx("can", tp.BIT, tol=tp.GRID)
+    puller = tp.Puller("can", [])
+    prog = await load_pair(h, "can_tx.s", {0: 2, 1: 1}, "can_500k", "0:uio0")
+    waves, task = await bus_cycles(dut, {"can": (0, 1), "s": (1, 1)}, [node, puller])
+    await ClockCycles(dut.clk, 10)
+    await run_pair(h)
+    frames = [(0x123, [0x11, 0x22, 0x33]), (0x000, [0] * 8), (0x7FF, [0xFF] * 8)]
+    for f in frames:
+        for byte in tp.host_bytes(*f):
+            await push_in(h, byte, e=1)
+        assert await pop_out(h, e=1) == tp.OK
+    await ClockCycles(dut.clk, 12 * tp.BIT)
+    assert node.errors == [] and node.frames == frames
+    good = await rule_counts(h, prog)
+    assert all(s["viol"] == 0 and s["pass"] > 0 for s in good.values()), good
+    t = tp.judged("can_500k", waves["can"])  # the reference model on the recorded bus
+    assert {r: (s["pass"], s["viol"], s["indet"]) for r, s in good.items()} == {r: (k["PASS"], k["VIOL"], k["CANT"]) for r, k in t.items()}, (good, t)
+    if tp.have_sigrok():
+        assert tp.decoded(waves["can"]) == [(i, d, True) for i, d in frames]
+    now = len(waves["can"])
+    puller.spans = [(now + 100, now + 100 + 6 * tp.BIT), (now + 100 + 13 * tp.BIT, now + 100 + 14 * tp.BIT)]
+    await ClockCycles(dut.clk, 30 * tp.BIT)
+    bad = await rule_counts(h, prog)
+    assert bad["dom_max"]["viol"] == 1 and bad["idle"]["viol"] == 1 and bad["dom_min"]["viol"] == 0, bad
+    assert await h.must(host.pkt_lost()) == 0
+    dut._log.info("CAN: %d frames, %s; then two faults: %s", len(frames), good, bad)
+    task.cancel()

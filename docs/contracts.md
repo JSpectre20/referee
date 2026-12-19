@@ -74,7 +74,7 @@ thresholds, delays and clock error; the reference model sees the sampled pads. T
 reads out of the model which two edges each verdict was about.
 
 - **No wrong verdict** on random traffic made to provoke wrong pairs, for the contracts in
-  [`contracts/`](../contracts) (SPI, UART, I2C Fast-mode and Standard-mode) and for random contracts: two to four lines,
+  [`contracts/`](../contracts) (SPI, UART, CAN, I2C Fast-mode and Standard-mode) and for random contracts: two to four lines,
   up to four rules with any mix of `at`, `while` and `when` (57 of them in the test file; 566 more on
   17 December: 55,810 PASS and VIOLATION verdicts, none wrong, and all 40,864 promised answers given).
 - **Every certain answer arrived**, for every rule and both answers.
