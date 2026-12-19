@@ -1,0 +1,26 @@
+# Universal Serial Bus Specification, Revision 2.0 (27 April 2000),
+# sections 7.1.9 through 7.1.13 and Table 7-10 (low-speed source).
+# Logic-side signals at the Player, before any PHY. These fast digital
+# edge assumptions do not describe the 75-300 ns edges on a USB cable.
+# At return to J, the later fall starts SE0. Select the last driven
+# polarity by ordering the two falls. Ignore ordinary K-to-J crossings
+# (one clock apart). Assumes complementary J/K outside SE0 and no SE1:
+# timing two falls cannot prove D+ stayed low. DM low spans either K,
+# K plus EOP, or EOP alone. DM high includes idle; skip long idle.
+# Run limits allow 1.5% rate error plus 125 ns digital margin.
+name: USB low-speed D- runs and end of packet
+source: USB 2.0 section 7.1.13.2.1 and Table 7-10, TLEOPT
+const: {BIT: 1s/1500000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  DP: {rise: scope 10ns, fall: scope 10ns}
+  DM: {rise: scope 10ns, fall: scope 10ns}
+rules:
+  dm_high_min: {from: DM rise, to: DM fall, min: BIT*1000/1015-125ns, when: [DM rise -> DM fall at most 6us]}
+  dm_high_max: {from: DM rise, to: DM fall, max: BIT*7*1000/985+125ns, when: [DM rise -> DM fall at most 6us]}
+  dm_low_min: {from: DM fall, to: DM rise, min: BIT*1000/1015-125ns}
+  dm_low_max: {from: DM fall, to: DM rise, max: BIT*7*1000/985+1625ns}
+  after_k_min: {from: DP fall, to: DM rise, min: 1250ns, when: [DM fall before DP fall, DP fall -> DM rise at least 300ns]}
+  after_k_max: {from: DP fall, to: DM rise, max: 1500ns, when: [DM fall before DP fall, DP fall -> DM rise at least 300ns]}
+  after_j_min: {from: DM fall, to: DM rise, min: 1250ns, when: [DP fall before DM fall]}
+  after_j_max: {from: DM fall, to: DM rise, max: 1500ns, when: [DP fall before DM fall]}
