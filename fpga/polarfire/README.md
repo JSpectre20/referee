@@ -221,8 +221,24 @@ compares each verdict with the capture. **Use the guided script**; it runs the s
 that protects the capture's short recording window and refuses a run that cannot be evidence:
 
 ```bat
-python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_i2c --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+python fpga\polarfire\board_run.py --port COM13 --experiment eeprom    fpga\runs\2026-12-20_pf_eeprom    --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+python fpga\polarfire\board_run.py --port COM13 --experiment limit100  fpga\runs\2026-12-20_pf_limit100  --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+python fpga\polarfire\board_run.py --port COM13 --experiment limit1320 fpga\runs\2026-12-20_pf_limit1320 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
+python fpga\polarfire\board_run.py --port COM13 --experiment limit1500 fpga\runs\2026-12-20_pf_limit1500 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
 ```
+
+| Experiment | Referee limit | Traffic | Bus must show | Expected verdicts | What it is |
+| --- | --- | --- | --- | --- | --- |
+| `eeprom` | 100 ns | write 0x50: 10 a5 3c | **ACK** (the 24C02 answers) | all PASS | interoperability with a real I2C target, judged against the Fast-mode tSU;DAT limit |
+| `limit100` | 100 ns | write 0x40: 00 00 | **NACK** at the address | all PASS | programmable-threshold demo, reference point |
+| `limit1320` | 1320 ns | identical | NACK | CAN'T TELL on the ~1.32 us setups | programmable-threshold demo (not an I2C requirement) |
+| `limit1500` | 1500 ns | identical | NACK | VIOLATION on the ~1.32 us setups | programmable-threshold demo (not an I2C requirement) |
+
+The CAN'T TELL and VIOLATION verdicts of the limit runs are the chip's answers to limits we set,
+not violations of the I2C specification: the bus meets I2C's 100 ns. The script checks the ACK
+or NACK the host saw and stops if it is wrong; `ila_check.py` checks the address byte and its
+ACK bit again from the captured pads (run.json `i2c`), independently of the chip and the host.
+It ends with `RESULT: ila_check PASSED; expected outcome ... seen`.
 
 It asks for each DIP1 flip (Enter to go on; nothing is sent while it waits) and then:
 
@@ -292,19 +308,13 @@ CAN'T TELL within about +-68 ns of its limit (+-(2u + 1/16) cycles) and is sure 
 | `fpga/polarfire/demo/tsu_1500ns_raw.s` | 1500 ns | VIOLATION |
 
 Rises with no SDA change in the low phase before them measure a much longer setup and stay PASS.
-Keep the non-PASS records within the queue (four between drains): for the two demo programs use
-a short transfer to an address nothing answers, which ends after the address byte, and keep the
-address's top bit 1 (then SDA rises inside the capture, after its first-SCL-fall trigger):
-
-```bat
-python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_tsu1320 --referee fpga/polarfire/demo/tsu_1320ns_raw.s --write 40 00 00 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
-python fpga\polarfire\board_run.py --port COM13 fpga\runs\2026-12-20_polarfire_tsu1500 --referee fpga/polarfire/demo/tsu_1500ns_raw.s --write 40 00 00 --pullups "4.7 kohm to 3.3 V" --device "24C02 at 0x50"
-```
-
-(Address 0x40 sends 1000 0000: SDA changes before bit 7's and bit 6's rises, at the released ACK
-and at STOP: up to four non-PASS records. Not yet run on the board; the script stops on an
-overflow, then shorten further.) The script takes the limit from the program's `.bound 0` line
-into `run.json`, and the capture confirms each verdict against the same waveform.
+The limit runs keep the non-PASS records within the queue (four between drains) with a short
+transfer to an address nothing answers, which ends after the address byte; the address's top bit
+is 1, so SDA rises inside the capture, after its first-SCL-fall trigger. (0x40 sends 1000 0000:
+SDA changes before bit 7's and bit 6's rises, at the released ACK and at STOP: up to four
+non-PASS records. Not yet run on the board; the script stops on an overflow.) The script takes
+the limit from the program's `.bound 0` line into `run.json`, and the capture confirms each
+verdict against the same waveform.
 
 Do **not** slow SDA with a large RC (for example 47 kohm with nanofarads: a 47-470 us time
 constant against a 2.55 us bit): SDA then never reaches a valid high in time, and the result is

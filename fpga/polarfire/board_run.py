@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A guided evidence run on the PolarFire board: load, capture, traffic, dump, check.
 
-    python fpga/polarfire/board_run.py --port COM13 fpga/runs/2026-12-20_polarfire_i2c --pullups "4.7 kohm to 3.3 V"
+    python fpga/polarfire/board_run.py --port COM13 --experiment eeprom fpga/runs/2026-12-20_pf_eeprom --pullups "4.7 kohm to 3.3 V"
 
 It does fpga/polarfire/README.md steps 5 and 6 in one go, in the order that protects the
 capture's short recording window (8192 entries; an idle bus alone fills them in about 9 s):
@@ -44,6 +44,29 @@ INFO = ROOT / "fpga" / "polarfire" / "build" / "ila_info.txt"
 
 REFEREE_FW = "firmware/engine/i2c_setup_referee_raw.s"
 PLAYER_FW = "firmware/engine/i2c_controller.s"
+
+# The four board experiments (fpga/polarfire/README.md step 6). "eeprom" is an interoperability
+# run against a real 24C02 at the I2C Fast-mode limit tSU;DAT >= 100 ns: the address must be
+# ACKed. The three "limit" runs send identical traffic to 0x40, where nothing answers (NACK
+# expected), and differ only in the Referee's limit: they demonstrate the chip's three answers
+# on one waveform with a programmable threshold; 1320 ns and 1500 ns are not I2C requirements,
+# so their CAN'T TELL / VIOLATION verdicts are not I2C specification violations.
+EXPERIMENTS = {
+    "eeprom": dict(referee=REFEREE_FW, write=["50", "10", "a5", "3c"], ack=True, expect="pass",
+                   claim="interoperability: a real I2C target (24C02 at 0x50) ACKs; every SCL rise "
+                         "judged against the Fast-mode limit tSU;DAT >= 100 ns (an I2C specification limit)"),
+    "limit100": dict(referee=REFEREE_FW, write=["40", "00", "00"], ack=False, expect="pass",
+                     claim="programmable-threshold demonstration, reference point: limit 100 ns (the Fast-mode "
+                           "value) on traffic to 0x40, where nothing answers"),
+    "limit1320": dict(referee="fpga/polarfire/demo/tsu_1320ns_raw.s", write=["40", "00", "00"], ack=False,
+                      expect="cant_tell",
+                      claim="programmable-threshold demonstration: limit 1320 ns, near the bus's ~1.32 us data "
+                            "setup; not an I2C requirement, so CAN'T TELL here is not an I2C violation"),
+    "limit1500": dict(referee="fpga/polarfire/demo/tsu_1500ns_raw.s", write=["40", "00", "00"], ack=False,
+                      expect="violation",
+                      claim="programmable-threshold demonstration: limit 1500 ns, above the bus's ~1.32 us data "
+                            "setup; not an I2C requirement, so VIOLATION here is not an I2C violation"),
+}
 
 
 class RunError(Exception):
@@ -105,14 +128,14 @@ def main(argv=None):
     ap.add_argument("run_dir", help="new folder for this run, e.g. fpga/runs/2026-12-20_polarfire_i2c")
     ap.add_argument("--port", required=True, help="the board's fabric UART (FTDI interface D), e.g. COM13")
     ap.add_argument("--pullups", required=True, help='the pull-up network as wired, e.g. "4.7 kohm to 3.3 V"')
+    ap.add_argument("--experiment", required=True, choices=sorted(EXPERIMENTS),
+                    help="eeprom (ACK at 0x50, 100 ns), then limit100 / limit1320 / limit1500 (the same traffic "
+                         "to 0x40, NACK expected, three limits)")
     ap.add_argument("--device", default="none", help='the I2C device on the bus, e.g. "24C02 at 0x50"')
-    ap.add_argument("--write", nargs="+", default=["50", "10", "a5", "3c"],
-                    help="i2c-write arguments: address, pointer, data bytes (hex)")
-    ap.add_argument("--referee", default=REFEREE_FW,
-                    help="the Referee program (a copy of i2c_setup_referee_raw.s with another .bound 0 for the "
-                         "CAN'T TELL / VIOLATION runs); its .bound 0 line goes into run.json")
     ap.add_argument("--note", default="", help="anything else about the set-up, kept in run.json")
     a = ap.parse_args(argv)
+    x = EXPERIMENTS[a.experiment]
+    a.referee, a.write = x["referee"], x["write"]
     try:
         bound_ns = referee_bound_ns(ROOT / a.referee)
     except (OSError, ValueError) as e:
@@ -130,8 +153,11 @@ def main(argv=None):
     except OSError:  # no git on PATH
         rev, dirty = "", ""
     s.note(f"board run {run_dir.name}, repository {rev or '?'}{' (modified)' if dirty else ''}, port {a.port}")
-    s.note(f"pull-ups: {a.pullups}; device: {a.device}; Referee {a.referee} (bound 0: min {bound_ns:g} ns)")
+    s.note(f"experiment {a.experiment}: {x['claim']}")
+    s.note(f"pull-ups: {a.pullups}; device: {a.device}; Referee {a.referee} (bound 0: min {bound_ns:g} ns); "
+           f"traffic i2c-write {' '.join(a.write)}, {'ACK' if x['ack'] else 'NACK'} expected")
     armed = False
+    crc, bus = None, None
     try:
         # 1. the chip: load and run both engines, record the image identity
         s.ask("DIP1 OFF (the PC talks to the chip)")
@@ -158,11 +184,18 @@ def main(argv=None):
         # 3. the traffic at once, then the chip's side of the record
         s.ask("DIP1 OFF")
         t0 = time.time()
-        s.host("--engine", "1", "i2c-write", *a.write)
+        bus = s.host("--engine", "1", "i2c-write", *a.write).strip()
         verdicts = [s.host("drain"), s.host("stats", "0"), s.host("status")]
         s.note(f"traffic and read-out took {time.time() - t0:.2f} s")
         (run_dir / "verdicts.txt").write_text("".join(verdicts))
         st = status_dict(verdicts[2])
+        acked = bus.splitlines()[-1].strip() == "ACK" if bus else False
+        nacked_addr = bool(re.search(r"NACK after 0 bytes", bus))
+        if x["ack"] and not acked:
+            raise RunError(f"the EEPROM did not ACK the whole write ({bus!r}): check its wiring, power, A0-A2 to "
+                           f"GND and the pull-ups before the interoperability run counts")
+        if not x["ack"] and not nacked_addr:
+            raise RunError(f"0x40 was expected to NACK its address, the host saw {bus!r}: something answers at 0x40")
         if st.get("verdict_ovf"):
             raise RunError("VERDICT_OVF is set: verdict records were lost (more non-PASS records than the "
                            "queue holds between drains); shorten the traffic")
@@ -192,6 +225,9 @@ def main(argv=None):
             "rule": {"name": "tSU;DAT", "trigger": "scl", "trigger_edge": "rise", "ref": "sda",
                      "ref_edge": "last", "kind": "min", "bound_ns": bound_ns, "slot": 0},
             "files": {"csv": "ila.csv", "verdicts": "verdicts.txt"},
+            "experiment": a.experiment, "claim": x["claim"],
+            "i2c": {"address": a.write[0], "ack": x["ack"], "host_saw": bus},
+            "expected_outcome": x["expect"],
             "pullups": a.pullups, "device": a.device, "traffic": "i2c-write " + " ".join(a.write),
             "note": a.note,
         }
@@ -204,14 +240,30 @@ def main(argv=None):
         else:
             s.note(f"note: {INFO.relative_to(ROOT)} not found (build first): --strict will fail without it")
         (run_dir / "run.json").write_text(json.dumps(cfg, indent=2) + "\n")
+        sm = re.search(r"\{.*\}", verdicts[1])
+        stt = ast.literal_eval(sm.group(0)) if sm else {}
+        seen = {"pass": stt.get("viol", 1) == 0 and stt.get("indet", 1) == 0,
+                "cant_tell": stt.get("indet", 0) > 0 and stt.get("viol", 1) == 0,
+                "violation": stt.get("viol", 0) > 0}[x["expect"]]
+        s.note(f"stats {stt}: the expected outcome ({x['expect']}) " + ("is seen" if seen else "is NOT seen"))
         r = subprocess.run([sys.executable, str(CHECK), str(run_dir), "--strict"], capture_output=True, text=True, cwd=ROOT)
         (run_dir / "ila_check.txt").write_text(r.stdout + r.stderr)
         for line in (r.stdout + r.stderr).strip().splitlines():
             s.note("  " + line)
-        s.note("RESULT: " + ("PASSED" if r.returncode == 0 else "FAILED") + f" (everything is in {run_dir})")
-        return r.returncode
+        s.note("RESULT: ila_check " + ("PASSED" if r.returncode == 0 else "FAILED") +
+               f"; expected outcome {x['expect']} " + ("seen" if seen else "NOT seen") + f" (everything is in {run_dir})")
+        return r.returncode if seen else max(r.returncode, 3)
     except (RunError, OSError) as e:
         s.note(f"STOPPED: {e}")
+        if not (run_dir / "run.json").exists():  # the configuration of a failed attempt is kept too
+            (run_dir / "run.json").write_text(json.dumps({
+                "attempt": f"failed: {e}", "experiment": a.experiment, "claim": x["claim"],
+                "revision": rev + (" (modified)" if dirty else ""),
+                "date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                "firmware": a.referee, "image_crc16": crc, "player_firmware": PLAYER_FW,
+                "rule_bound_ns": bound_ns, "i2c": {"address": a.write[0], "ack": x["ack"], "host_saw": bus},
+                "pullups": a.pullups, "device": a.device, "traffic": "i2c-write " + " ".join(a.write),
+                "note": a.note}, indent=2) + "\n")
         if armed:  # keep the trace of a failed attempt too
             try:
                 s.ask("DIP1 ON, to save the capture of this attempt")

@@ -295,6 +295,35 @@ def test_no_identity_is_noted_and_fails_under_strict(tmp_path, cfg):
     assert not ok and "identity is not checked" in text
 
 
+def test_i2c_first_byte_from_the_pads():
+    scl, sda = [1, 1], [1, 0]  # START
+    for bit in [1, 0, 1, 0, 0, 0, 0, 0, 0]:  # 0x50 write, ACK
+        scl += [0, 1]
+        sda += [bit, bit]
+    ts = list(range(len(scl)))
+    assert ic.i2c_first_byte(scl, sda, ts) == (0xA0, True)
+    assert ic.i2c_first_byte(scl[2:], sda[2:], ts[2:]) == (0xA0, True)  # armed on the first SCL fall
+    sda[-2:] = [1, 1]
+    assert ic.i2c_first_byte(scl, sda, ts) == (0xA0, False)
+    assert ic.i2c_first_byte(scl[:10], sda[:10], ts[:10]) is None
+
+
+def test_run_json_i2c_is_checked_against_the_pads(tmp_path):
+    write_csv(tmp_path / "probe.csv", trace([CLEAN] * 4))
+    cols = dict(ic.DEFAULTS["columns"]); cols.setdefault("scl", "scl"); cols.setdefault("sda", "sda")
+    ila = ic.read_ila_csv(tmp_path / "probe.csv", cols, None)
+    got = ic.i2c_first_byte(ila["scl"], ila["sda"], ila["ts"])
+    if got is None:
+        ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], {"i2c": {"address": "40", "ack": False}})
+        assert not ok and "no complete first I2C byte" in text
+        return
+    right = {"address": format(got[0] >> 1, "x"), "rw": got[0] & 1, "ack": got[1]}
+    ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], {"i2c": right})
+    assert ok, text
+    ok, text = run(tmp_path, [CLEAN] * 4, [stats(4)], {"i2c": {**right, "ack": not got[1]}})
+    assert not ok and "the pads show" in text
+
+
 def test_stats_without_slot_noted(tmp_path):
     st = stats(4)
     del st["slot"]

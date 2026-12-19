@@ -19,7 +19,7 @@ STATUS = "{'running': True, 'S': False, 'crc_fail': False, 'pin_fault': False, '
          "'verdict_ovf': %s, 'out_ovf': False, 'ni': True}\n"
 
 
-def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False):
+def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False, bus=None, viol=0, indet=0):
     calls, checks = [], []
 
     def call(self, script, *args):
@@ -40,7 +40,11 @@ def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False):
         if a[0] == "status" or a[-1] == "status":
             return STATUS % ovf
         if a[0] == "stats":
-            return "{'slot': 0, 'pass': 28, 'viol': 0, 'indet': 0, 'min': 79, 'max': 706, 'poisoned': 0}\n"
+            return "{'slot': 0, 'pass': 28, 'viol': %d, 'indet': %d, 'min': 79, 'max': 706, 'poisoned': 0}\n" % (viol, indet)
+        if "i2c-write" in a:
+            if bus is not None:
+                return bus
+            return "ACK\n" if a[a.index("i2c-write") + 1] == "50" else "NACK after 0 bytes\n"
         return "\n"
 
     real_run = subprocess.run
@@ -62,7 +66,7 @@ def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False):
 def test_a_run_records_the_loaded_image_and_checks_strictly(monkeypatch, tmp_path):
     calls, checks = fake_board(monkeypatch, tmp_path)
     d = tmp_path / "run1"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "4.7 kohm to 3.3 V", "--device", "24C02"]) == 0
+    assert br.main([str(d), "--port", "COM13", "--pullups", "4.7 kohm to 3.3 V", "--device", "24C02", "--experiment", "eeprom"]) == 0
     cfg = json.loads((d / "run.json").read_text())
     assert cfg["image_crc16"] == "b082" and cfg["firmware"] == br.REFEREE_FW
     assert cfg["pullups"] == "4.7 kohm to 3.3 V" and cfg["revision"] == "776aac8"
@@ -79,14 +83,15 @@ def test_a_run_records_the_loaded_image_and_checks_strictly(monkeypatch, tmp_pat
 def test_a_lost_verdict_record_stops_the_run(monkeypatch, tmp_path):
     fake_board(monkeypatch, tmp_path, ovf=True)
     d = tmp_path / "run2"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "x"]) == 2
-    assert "VERDICT_OVF" in (d / "session.txt").read_text() and not (d / "run.json").exists()
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 2
+    assert "VERDICT_OVF" in (d / "session.txt").read_text()
+    assert json.loads((d / "run.json").read_text())["attempt"].startswith("failed: VERDICT_OVF")
 
 
 def test_no_image_crc_from_load2_stops_the_run(monkeypatch, tmp_path):
     fake_board(monkeypatch, tmp_path, load2_out="loaded, running\n")
     d = tmp_path / "run3"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "x"]) == 2
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 2
     assert "image CRC" in (d / "session.txt").read_text()
 
 
@@ -95,7 +100,7 @@ def test_a_used_folder_is_refused(tmp_path):
     d.mkdir()
     (d / "old.txt").write_text("x")
     with pytest.raises(SystemExit):
-        br.main([str(d), "--port", "COM13", "--pullups", "x"])
+        br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"])
 
 
 def test_the_verdict_file_is_what_ila_check_reads(monkeypatch, tmp_path):
@@ -104,25 +109,51 @@ def test_the_verdict_file_is_what_ila_check_reads(monkeypatch, tmp_path):
     import ila_check as ic
     fake_board(monkeypatch, tmp_path)
     d = tmp_path / "run5"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "x"]) == 0
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 0
     text = (d / "verdicts.txt").read_text()
     assert text.count("\n") == 3  # drain (empty), stats, status: one line each
     log = ic.read_verdict_log(d / "verdicts.txt")
     assert len(log["stats"]) == 1 and len(log["status"]) == 1 and log["stats"][0]["pass"] == 28
 
 
-def test_the_demo_programs_set_the_limit_in_run_json(monkeypatch, tmp_path):
-    fake_board(monkeypatch, tmp_path)
-    d = tmp_path / "run6"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "x",
-                    "--referee", "fpga/polarfire/demo/tsu_1500ns_raw.s", "--write", "40", "00", "00"]) == 0
+@pytest.mark.parametrize("exp, bound, viol, indet", [
+    ("limit100", 100, 0, 0), ("limit1320", 1320, 0, 3), ("limit1500", 1500, 3, 0)])
+def test_the_three_limits_send_identical_traffic_and_expect_a_nack(monkeypatch, tmp_path, exp, bound, viol, indet):
+    calls, _ = fake_board(monkeypatch, tmp_path, viol=viol, indet=indet)
+    d = tmp_path / exp
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", exp]) == 0
     cfg = json.loads((d / "run.json").read_text())
-    assert cfg["rule"]["bound_ns"] == 1500 and cfg["firmware"] == "fpga/polarfire/demo/tsu_1500ns_raw.s"
-    assert br.referee_bound_ns(ROOT / br.REFEREE_FW) == 100
+    assert cfg["rule"]["bound_ns"] == bound and cfg["i2c"] == {"address": "40", "ack": False,
+                                                                 "host_saw": "NACK after 0 bytes"}
+    assert "not an I2C" in cfg["claim"] or exp == "limit100"
+    writes = [a for n, a in calls if "i2c-write" in a]
+    assert writes and writes[0][-3:] == ("40", "00", "00")
+
+
+def test_the_eeprom_run_requires_an_ack(monkeypatch, tmp_path):
+    fake_board(monkeypatch, tmp_path, bus="NACK after 0 bytes\n")
+    d = tmp_path / "eeprom"
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 2
+    assert "did not ACK" in (d / "session.txt").read_text() and (d / "cap.txt").exists()
+    cfg = json.loads((d / "run.json").read_text())
+    assert cfg["attempt"].startswith("failed") and cfg["image_crc16"] == "b082"
+
+
+def test_something_answering_at_0x40_stops_the_limit_runs(monkeypatch, tmp_path):
+    fake_board(monkeypatch, tmp_path, bus="ACK\n")
+    d = tmp_path / "l"
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "limit100"]) == 2
+
+
+def test_an_unexpected_outcome_is_reported(monkeypatch, tmp_path):
+    fake_board(monkeypatch, tmp_path)  # all PASS where VIOLATION is expected
+    d = tmp_path / "v"
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "limit1500"]) == 3
+    assert "NOT seen" in (d / "session.txt").read_text()
 
 
 def test_a_failed_run_after_arming_keeps_the_capture(monkeypatch, tmp_path):
     calls, _ = fake_board(monkeypatch, tmp_path, ovf=True)
     d = tmp_path / "run7"
-    assert br.main([str(d), "--port", "COM13", "--pullups", "x"]) == 2
+    assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 2
     assert (d / "cap.txt").exists()

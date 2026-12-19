@@ -168,6 +168,27 @@ def edges(levels, ts):
     return [(ts[i], levels[i] & 1) for i in range(1, len(levels)) if (levels[i] ^ levels[i - 1]) & 1]
 
 
+def i2c_first_byte(scl, sda, ts):
+    """The first I2C byte in the trace, read from the pads: (byte, acked) or None.
+
+    SDA is read at each SCL rise. After a START in the trace (SDA falls while SCL is high) the
+    next nine rises are the address byte and its ACK bit; without one (a capture armed on the
+    first SCL fall, which is the fall right after START) the first nine rises are.
+    """
+    start = 0
+    for i in range(1, len(scl)):
+        if scl[i] & 1 and scl[i - 1] & 1 and (sda[i - 1] & 1) and not (sda[i] & 1):
+            start = i
+            break
+    bits = [sda[i] & 1 for i in range(max(start, 1), len(scl)) if (scl[i] & 1) and not (scl[i - 1] & 1)]
+    if len(bits) < 9:
+        return None
+    byte = 0
+    for b in bits[:8]:
+        byte = byte << 1 | b
+    return byte, bits[8] == 0
+
+
 # ----------------------------------------------------------------------------
 # The chip's side: tools/referee_host.py output or JSON lines
 # ----------------------------------------------------------------------------
@@ -547,6 +568,22 @@ def check(cfg, csv_path, log_path, strict=False, brief=False, emit=print):
     else:
         emit(f"  clocks   self-calibration: {n_gaps} chip-side gaps fit f_ila / f_chip = {p.Tc / p.T:.4f} "
              f"(worst {worst_res:.2f} samples)")
+    # The bus transaction, read from the pads independently of the chip: run.json "i2c" says which
+    # address byte was sent and whether it had to be ACKed (an EEPROM interoperability run) or
+    # NACKed (traffic to an address nothing answers). board_run.py also checks what the host saw.
+    want_i2c = cfg.get("i2c")
+    if want_i2c:
+        got = i2c_first_byte(ila[trig_name], ila[ref_name], ts) if trig_name == "scl" and ref_name == "sda" else None
+        want_byte, want_ack = int(str(want_i2c["address"]), 16) << 1 | int(want_i2c.get("rw", 0)), bool(want_i2c["ack"])
+        if got is None:
+            problems.append("the trace holds no complete first I2C byte (address + ACK bit) to check run.json's i2c")
+        elif got != (want_byte, want_ack):
+            problems.append(f"the pads show address byte {got[0]:02x} {'ACK' if got[1] else 'NACK'}; run.json's i2c "
+                            f"expects {want_byte:02x} {'ACK' if want_ack else 'NACK'}")
+        else:
+            emit(f"  bus      first byte on the pads {got[0]:02x} ({got[0] >> 1:#04x} "
+                 f"{'read' if got[0] & 1 else 'write'}), {'ACK' if got[1] else 'NACK'}, as run.json expects")
+
     # The loaded image's identity: run.json's firmware must assemble to the CRC the run loaded (the
     # "image crc16 referee" line `referee_host.py load2` prints; the chip's RUN check compared it).
     # A record that names an identity it cannot back (a placeholder, a malformed value, a file that
