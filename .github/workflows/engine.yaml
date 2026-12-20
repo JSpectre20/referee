@@ -35,6 +35,7 @@ on:
       - "src/sram_512x16_bb.v"
       - "formal/engine*"
       - "formal/snapshot_formal.sv"
+      - "formal/isolation*"
       - "docs/isa-timing.md"
       - ".github/workflows/engine.yaml"
 
@@ -133,3 +134,12 @@ jobs:
           for t in snap_early tie_timeout; do
             grep -q '^FAIL' engine_$t/status || { echo "engine_$t should FAIL: $(cat engine_$t/status)"; exit 1; }
           done
+
+      - name: A passive Referee cannot change the Player (two-copy proof, covers, planted couplings must fail)
+        run: |
+          cd formal
+          sby -f isolation.sby prove memory reset cover boundary
+          for t in prove memory reset cover boundary; do
+            grep -q '^PASS' isolation_$t/status || { echo "isolation_$t: $(cat isolation_$t/status)"; exit 1; }
+          done
+          bash isolation_mutants.sh
