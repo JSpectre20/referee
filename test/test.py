@@ -1803,3 +1803,55 @@ async def sent_spoken_and_judged(dut):
         assert status["running"] and not status["out_ovf"] and not status["pin_fault"]
     finally:
         task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def smbus_spoken_and_judged(dut):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    import test_proto_smbus as tp
+    import contract
+
+    h = await start(dut)
+    g, img1, _ = host.build(tp.SOURCE.read_text(), {2: (2, 2), 3: (2, 2)},
+                            host.mux_config("0:uio3,1:uio2"), equ=tp.TIMING, engine=1)
+    prog = contract.Program(contract.Contract((ROOT / "contracts/smbus.yaml").read_text()),
+                            report="nonpass", words=host.refasm.program_words(0))
+    for pkt in host.load_system_packets(g, {0: prog.asmb.image(prog.words), 1: img1}):
+        await h.must(pkt)
+    assert await run_engine(h, 1)
+    target = tp.Target()
+    sda, scl = [], []
+
+    async def monitor():
+        # tb.v resolves uio2/3 on dedicated open-drain nets.
+        while True:
+            await FallingEdge(dut.clk)
+            c = len(sda)
+            dut.i2c_sda_low.value = int(target.drive(c)["sda"] == 0)
+            await ReadOnly()
+            scl.append(int(dut.scl_bus.value))
+            sda.append(int(dut.sda_bus.value))
+            target.sample(c, {"sda": sda[-1], "scl": scl[-1]})
+
+    task = cocotb.start_soon(monitor())
+    try:
+        assert await run_engine(h, 0)
+        assert await i2c_write(h, 0x2c, 0x10, [0xa5, 0x50], e=1) == [0] * 4
+        assert target.value == 0xa5
+        assert await i2c_read(h, 0x2c, 0x10, 2, e=1) == [0xa5, 0x2d]
+        await ClockCycles(dut.clk, 100)
+        assert target.acks == [0, 1] and (target.starts, target.stops) == (3, 2)
+        tp.check_wire(sda, scl)
+        if tp.have_sigrok():
+            tp.check_decode(sda, scl, 0xa5)
+        counts = await rule_counts(h, prog)
+        assert counts["tLOW"]["pass"] == counts["tSUDAT"]["pass"] == 84
+        assert counts["tSUSTA"]["pass"] == counts["tBUF"]["pass"] == 1
+        assert counts["tHDSTA"]["pass"] == 3 and counts["tSUSTO"]["pass"] == 2
+        assert all(s["pass"] > 0 and s["viol"] == s["indet"] == 0 for s in counts.values()), counts
+        assert await h.must(host.pkt_lost()) == 0
+        assert not (await engine_status(h, 0))["verdict_ovf"]
+        assert not (await engine_status(h, 1))["out_ovf"]
+    finally:
+        task.cancel()
+        dut.i2c_sda_low.value = 0

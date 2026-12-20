@@ -12,12 +12,13 @@ everything on this page.
 | Protocol | Program | Contract | Read by | Where it ran |
 | --- | --- | --- | --- | --- |
 | CAN 2.0A / 2.0B, transmit | [`can_tx.s`](../firmware/protocols/can_tx.s), 225 words | [`can_500k.yaml`](../contracts/can_500k.yaml), 3 rules | sigrok `can` | reference model; chip RTL with both engines at work. No hardware yet |
-| WS2812B, transmit | [`ws2812_tx.s`](../firmware/protocols/ws2812_tx.s), 46 words | [`ws2812.yaml`](../contracts/ws2812.yaml), 5 rules | sigrok `rgb_led_ws281x` | reference model at 60 MHz |
-| 1-Wire, standard-speed master | [`onewire_master.s`](../firmware/protocols/onewire_master.s), 72 words | [`onewire.yaml`](../contracts/onewire.yaml), [`onewire_presence.yaml`](../contracts/onewire_presence.yaml) | sigrok `onewire_link` | reference model at 60 MHz |
-| USB low-speed, digital packet transmit | [`usb_ls_tx.s`](../firmware/protocols/usb_ls_tx.s), 82 words | [`usb_ls.yaml`](../contracts/usb_ls.yaml), [`usb_ls_eop.yaml`](../contracts/usb_ls_eop.yaml) | sigrok `usb_signalling`, `usb_packet` | reference model at 60 MHz |
-| PS/2 device, both directions | [`ps2_device.s`](../firmware/protocols/ps2_device.s), 96 words | [`ps2.yaml`](../contracts/ps2.yaml), [`ps2_host.yaml`](../contracts/ps2_host.yaml) | sigrok `ps2` | reference model at 60 MHz |
-| DHT22 / AM2302, sensor and reader | [`dht22.s`](../firmware/protocols/dht22.s), 96 words | [`dht22.yaml`](../contracts/dht22.yaml), [`dht22_response.yaml`](../contracts/dht22_response.yaml), [`dht22_turnaround.yaml`](../contracts/dht22_turnaround.yaml) | sigrok `am230x` | reference model at 60 MHz |
-| SENT fast channel, transmit | [`sent_tx.s`](../firmware/protocols/sent_tx.s), 79 words | [`sent.yaml`](../contracts/sent.yaml), 6 rules | an independent receiver in the test (no sigrok decoder) | reference model at 60 MHz |
+| WS2812B, transmit | [`ws2812_tx.s`](../firmware/protocols/ws2812_tx.s), 46 words | [`ws2812.yaml`](../contracts/ws2812.yaml), 5 rules | sigrok `rgb_led_ws281x` | reference model; chip RTL with both engines at work. No hardware yet |
+| 1-Wire, standard-speed master | [`onewire_master.s`](../firmware/protocols/onewire_master.s), 72 words | [`onewire.yaml`](../contracts/onewire.yaml), [`onewire_presence.yaml`](../contracts/onewire_presence.yaml) | sigrok `onewire_link` | reference model; chip RTL with both engines at work. No hardware yet |
+| USB low-speed, digital packet transmit | [`usb_ls_tx.s`](../firmware/protocols/usb_ls_tx.s), 82 words | [`usb_ls.yaml`](../contracts/usb_ls.yaml), [`usb_ls_eop.yaml`](../contracts/usb_ls_eop.yaml) | sigrok `usb_signalling`, `usb_packet` | reference model; chip RTL with both engines at work. No hardware yet |
+| PS/2 device, both directions | [`ps2_device.s`](../firmware/protocols/ps2_device.s), 96 words | [`ps2.yaml`](../contracts/ps2.yaml), [`ps2_host.yaml`](../contracts/ps2_host.yaml) | sigrok `ps2` | reference model; chip RTL with both engines at work. No hardware yet |
+| DHT22 / AM2302, sensor and reader | [`dht22.s`](../firmware/protocols/dht22.s), 96 words | [`dht22.yaml`](../contracts/dht22.yaml), [`dht22_response.yaml`](../contracts/dht22_response.yaml), [`dht22_turnaround.yaml`](../contracts/dht22_turnaround.yaml) | sigrok `am230x` | reference model; chip RTL with both engines at work. No hardware yet |
+| SENT fast channel, transmit | [`sent_tx.s`](../firmware/protocols/sent_tx.s), 79 words | [`sent.yaml`](../contracts/sent.yaml), 6 rules | an independent receiver in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| SMBus Write Byte / Read Byte with PEC, 100 kHz class | reuses [`i2c_controller.s`](../firmware/engine/i2c_controller.s), 70 words, re-timed | [`smbus.yaml`](../contracts/smbus.yaml), 9 rules | sigrok `i2c`, PEC checked above it | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -53,8 +54,6 @@ each reply, which is not tested.
 
 An independent review (17 December) found that the first version could destroy another node's frame when both
 started within 46 cycles of each other, and that the tests could not see it. Both are fixed.
-
-
 
 ## WS2812B
 
@@ -235,3 +234,37 @@ class can pass, and the high range alone cannot check integer tick spacing.
 Use `decode` in `test/tools/test_proto_sent.py` for fall-to-fall timing,
 recalibration, pulse count and CRC. A frame in this profile spans 462–810 µs,
 longer than the 273 µs timestamp range.
+
+## SMBus Write Byte and Read Byte with PEC
+
+This pair uses the existing `firmware/engine/i2c_controller.s`. Assemble
+for the Player at 60 MHz with `TLOW=5100ns`, `THIGH=4850ns` and
+`TSU=5100ns` using `referee_host.build(..., equ=...)`. Keep uio2 (SCL)
+and uio3 (SDA) open drain. Route SDA to judge channel 0 and SCL to 1.
+Within a byte, 306 + 291 + 9 clocks give 10.1 µs per bit (99.01 kHz).
+Use the 100 kHz class in [SMBus 3.3.1, Table 2](https://www.smbus.org/specs/SMBus_3_3_1_20241020.pdf#page=18).
+
+The host computes PEC, CRC-8 with polynomial 0x07, initial zero, MSB first,
+including address and direction bytes. At address 0x2C, command 0x10,
+write A5 with PEC 50. To read it, send 58 10, repeated START, 59, read A5,
+ACK it, read PEC 2D, NACK it and STOP. Verify every address and write ACK,
+both STOP completions and the read PEC. See
+[Figures 27 and 30](https://www.smbus.org/specs/SMBus_3_3_1_20241020.pdf#page=40).
+The test queues a fixed exchange on a simulated target. A live host must
+stop on a NACK and handle a halted engine or missing reply.
+
+`contracts/smbus.yaml` checks the level widths, including the 50 µs clock
+high maximum on ordinary pulses, START, repeated START, STOP, bus free
+and data timing. The data hold minimum is zero (Table 2, Note 2).
+Near-coincident changes may leave no verdict. An early data change can
+look like START or STOP. Check the complete wire trace for clock frequency,
+framing and PEC. The example assumes a short digital bus with 2.2 kΩ,
+20 pF per line, 20 ns fall, 100 ppm clock error and 5 ns skew. The
+compiler uses 30/70% crossings. Verify actual voltage thresholds and
+edge rates separately.
+
+The controller releases the lines and halts on a stretch of about 273 µs
+at 60 MHz. It cannot implement SMBus millisecond timeout recovery.
+The monitor gives no low-width verdict until a rising edge. A very late
+rise can still pass the minimum low width. That result says nothing about
+timeouts or cumulative extensions.
