@@ -12,6 +12,13 @@ everything on this page.
 | Protocol | Program | Contract | Read by | Where it ran |
 | --- | --- | --- | --- | --- |
 | CAN 2.0A / 2.0B, transmit | [`can_tx.s`](../firmware/protocols/can_tx.s), 225 words | [`can_500k.yaml`](../contracts/can_500k.yaml), 3 rules | sigrok `can` | reference model; chip RTL with both engines at work. No hardware yet |
+| WS2812B, transmit | [`ws2812_tx.s`](../firmware/protocols/ws2812_tx.s), 46 words | [`ws2812.yaml`](../contracts/ws2812.yaml), 5 rules | sigrok `rgb_led_ws281x` | reference model; chip RTL with both engines at work. No hardware yet |
+| 1-Wire, standard-speed master | [`onewire_master.s`](../firmware/protocols/onewire_master.s), 72 words | [`onewire.yaml`](../contracts/onewire.yaml), [`onewire_presence.yaml`](../contracts/onewire_presence.yaml) | sigrok `onewire_link` | reference model; chip RTL with both engines at work. No hardware yet |
+| USB low-speed, digital packet transmit | [`usb_ls_tx.s`](../firmware/protocols/usb_ls_tx.s), 82 words | [`usb_ls.yaml`](../contracts/usb_ls.yaml), [`usb_ls_eop.yaml`](../contracts/usb_ls_eop.yaml) | sigrok `usb_signalling`, `usb_packet` | reference model; chip RTL with both engines at work. No hardware yet |
+| PS/2 device, both directions | [`ps2_device.s`](../firmware/protocols/ps2_device.s), 96 words | [`ps2.yaml`](../contracts/ps2.yaml), [`ps2_host.yaml`](../contracts/ps2_host.yaml) | sigrok `ps2` | reference model; chip RTL with both engines at work. No hardware yet |
+| DHT22 / AM2302, sensor and reader | [`dht22.s`](../firmware/protocols/dht22.s), 96 words | [`dht22.yaml`](../contracts/dht22.yaml), [`dht22_response.yaml`](../contracts/dht22_response.yaml), [`dht22_turnaround.yaml`](../contracts/dht22_turnaround.yaml) | sigrok `am230x` | reference model; chip RTL with both engines at work. No hardware yet |
+| SENT fast channel, transmit | [`sent_tx.s`](../firmware/protocols/sent_tx.s), 79 words | [`sent.yaml`](../contracts/sent.yaml), 6 rules | an independent receiver in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| SMBus Write Byte / Read Byte with PEC, 100 kHz class | reuses [`i2c_controller.s`](../firmware/engine/i2c_controller.s), 70 words, re-timed | [`smbus.yaml`](../contracts/smbus.yaml), 9 rules | sigrok `i2c`, PEC checked above it | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -47,3 +54,217 @@ each reply, which is not tested.
 
 An independent review (17 December) found that the first version could destroy another node's frame when both
 started within 46 cycles of each other, and that the tests could not see it. Both are fixed.
+
+## WS2812B
+
+The [Worldsemi data transfer table, p. 3](https://www.mouser.com/datasheet/2/813/WS2812B-3401633.pdf#page=3)
+used here specifies a reset low longer than 50 us. Other revisions have different requirements.
+
+**Speaks.** One or two pixels at 800 kbit/s on push-pull uio[0]. Start the Player, let it drive
+DIN low, then start the Referee on channel 0 before sending data. This avoids sampling the initial
+one-cycle high when the output first turns on. Send the pixel count (1 or 2), then green, red,
+blue bytes per pixel. Each bit starts high. At tick 24 the Player shifts out the data bit, so a
+zero falls then and a one stays high until tick 48. The next bit starts at tick 75, even across
+byte and pixel boundaries. Reset holds low for at least another 60 us.
+
+One byte takes 10 us on the wire. After loading the first green byte the program waits 80 us to
+prefill the four-byte FIFO. Both frame sizes work with one host byte every 20 us. Wait for the
+reply before the next frame. 0 means complete, 2 rejects an invalid count, and 1 means late data.
+In that case a prefix may latch. Finish supplying the declared frame so the Player can discard
+the remainder. Polling an empty FIFO between frames can set IN_UNDERRUN even on a good run.
+
+**Judges.** High pulses must be 250–950 ns and data lows 300–1000 ns. A low longer than 2 us is
+treated as a candidate reset and checked against 50 us at the following rise. Near the 2 us split
+the classification can be skipped. The final idle has no closing edge. A borderline 50 us reset
+gets CAN'T TELL. These outer limits cannot distinguish the intended bit, check the gaps between
+the zero and one windows or pair a high with its following low. A new rise replaces the previous
+rise timestamp, so the tests check the bit period directly. For sustained monitoring use counters
+with non-PASS reporting. Reporting every check can overflow the eight-slot verdict FIFO.
+
+## 1-Wire, standard speed
+
+Use `firmware/protocols/onewire_master.s` at 60 MHz with uio0 open drain
+and an external pull-up. Send ASCII `S` for a 500 µs reset and 500 µs
+recovery. OUT gives 1 if low at 70 µs after release, 0 if high, or 2 if
+still low at the end. Send `X` and a byte for eight LSB-first 70 µs slots.
+A one releases after 6 µs and a zero after 65 µs. OUT holds the sampled
+byte. To read, send `X FF`. For Read ROM on one drop, send `S`, check
+presence, exchange `33` hex, then exchange eight `FF` bytes. Drain each
+result. Late input pauses between bytes with DQ released. Polling an empty
+FIFO can set IN_UNDERRUN. No strong pull-up or parasite-power support.
+
+Use separate capture windows on DQ. Arm `contracts/onewire.yaml` on idle
+high for writes only. It checks low widths and recovery. A low in the
+15–60 µs gap can trip both overlapping guards. The waveform alone cannot
+identify the intended bit. For `contracts/onewire_presence.yaml`, arm
+during reset low and stop before data. The reset release produces two
+cold CAN'T TELL results, then a present device gives four measurements.
+An absent pulse has no closing edge. Use the Player's presence response.
+The 480 µs reset requirements exceed the timestamp range. The bench
+checks slot spacing and read timing separately. These are model results
+under the declared bus assumptions, including a 200 ns rise and 20 ns
+fall limit. Measure the actual pull-up and wiring before using those limits.
+
+## USB low-speed, digital packet transmit
+
+At 60 MHz, `firmware/protocols/usb_ls_tx.s` uses uio0 for D+ and uio1 for D−.
+Both are push-pull. Use a digital test fixture with local readback. Keep
+the outputs isolated from a USB cable. RUN initially drives both pins high
+for one clock. Start the Player first and arm the Referee after idle J
+(D+ low, D− high) has settled.
+
+Send a length from 1 to 4 followed by that many bytes, PID first, including
+the host-computed CRC where required. For example, send `04 C3 F9 80 FD`
+(hex) for DATA0 with one byte F9. The last CRC bit requires a stuffed zero
+just before EOP. Keep the gap between accepted host bytes at or below
+20 µs. During a 90 µs lead time the entire packet fits in the four-byte
+FIFO. Wait for the OUT byte before sending another length. Zero means sent.
+One means the packet was truncated and the Player halted. Discard late
+input and restart. Two rejects a length without consuming a body. Empty
+polls can set IN_UNDERRUN even on success.
+
+The Player inserts SYNC and stuffs after six ones, including across bytes.
+A zero switches J/K by lowering the high pin then raising the other pin a
+clock later. EOP holds both low for 80 clocks then returns to J. The bench
+checks every cycle, and sigrok decodes the signalling and packet fields.
+
+Use separate runs for `contracts/usb_ls.yaml` (D+ on channel 0) and
+`contracts/usb_ls_eop.yaml` (D+ on 0, D− on 1). The first checks data run
+widths. The second checks D− widths and times SE0 from the later falling
+edge to the return to J, assuming complementary traffic outside SE0.
+Long idle is excluded. The digital limits assume fast logic edges. Exact
+bit count, stuffing, CRC, line-state legality, electrical compliance and
+transaction scheduling are outside these timing verdicts.
+
+## PS/2 keyboard or mouse link
+
+`firmware/protocols/ps2_device.s` uses uio0 for Clock and uio1 for Data,
+both open drain with external pull-ups. The device supplies the clock in
+both directions. At 60 MHz the low phase is 33 µs and the high phase
+40 µs, about 13.70 kHz. Allow at least 60 µs of Clock high before
+transmission. Use a level-compatible interface for a physical bus.
+
+Send one raw scan-code byte per IN entry. For example, `15 F0 15` sends
+a set 2 Q make and break sequence. The Player inserts start, odd parity
+and stop. A PS/2 host can inhibit transmission and request a transfer.
+The device clocks the byte in and acknowledges a valid frame on the
+wire. This link ACK is separate from a keyboard command response.
+
+Drain OUT, where 0 means sent, 1 precedes a received byte, 2 means bad
+parity, 3 missing stop, 4 interrupted transmit and 5 interrupted receive.
+For retryable multi-byte sequences send one byte at a time, wait for its
+completion and resubmit the whole sequence after 4. Empty polls while
+idle can set IN_UNDERRUN. The controlling software owns buffering, scan
+sets and command responses. Bad parity or missing stop gets no link ACK.
+On a missing stop the device waits for Data release.
+
+Use `contracts/ps2.yaml` for uninterrupted device frames (Clock on
+channel 0, Data on 1). It checks clock phases, setup, time from Clock
+rise to a Data change, and distinguishable starts after a previous
+frame. Long idle and repeated bits need different treatment from active
+transitions. For a host request, arm `contracts/ps2_host.yaml` on Clock
+before inhibit. It checks pulse widths and the inhibit interval using
+width guards. Neither contract reconstructs the frame. The tests check
+bit order, parity, stop and ACK separately.
+
+Timing follows [Adam Chapweske, The PS/2 Mouse/Keyboard Protocol
+(1999), Communication and Figures 2–4](https://www.burtonsys.com/ps2_chapweske.htm).
+
+## DHT22 / AM2302, sensor and reader
+
+`firmware/protocols/dht22.s` uses uio0 open drain with an external pull-up.
+The same 60 MHz image can emulate the sensor or read one. The example
+contracts model a short bus with a 4.7 kΩ pull-up, 50 pF total load, ≤50 ns
+fall, 100 ppm clock error and 5 ns skew. Check those assumptions on the
+fixture and recompile if they change.
+
+- To emulate the sensor, queue five bytes before the external host releases
+  its start pulse. Load the first byte before the start. Send humidity and
+  sign-magnitude temperature in tenths, both high byte first, then the low
+  byte of the sum of the first four bytes. For example, `02 92 80 7B 8F`
+  represents 65.8% RH and −12.3 °C. Expect one status byte in OUT.
+- To read, send `FF` (outside the range of the first humidity byte).
+  Drain OUT while the transfer runs. Expect five raw bytes followed by a
+  status byte. Verify the byte count, engine state and checksum. Status 0
+  means the transfer completed. On missing input during transmission or
+  a reader timeout, the Player reports 1 and halts. Discard stale input
+  before restarting. Empty polls while idle can set IN_UNDERRUN.
+
+[Aosong AM2302 Technical Manual V1.0, Table 7 and Figure 8](https://aosong.com/uploadfiles/2025/04/20250417105409216.pdf#page=6)
+give a 0.8–20 ms start with 1 ms typical. The example in §5.4 asks for
+at least 1 ms. The reader drives 60,001 clocks. Observe the sensor's
+power-up delay and allow at least two seconds between physical readings.
+
+Use separate captures on channel 0. In `contracts/dht22_turnaround.yaml`
+measure the high after host release or the low before final release.
+The first edge gives two CAN'T TELL results because its predecessor is
+unknown. The second edge closes the measurement. For
+`contracts/dht22_response.yaml`, arm after host release and stop on the
+first data fall. For `contracts/dht22.yaml`, arm during response high and
+stop after the fall ending bit 40, before the trailing low ends. The
+overlapping short/long guards can both flag an invalid pulse. Pulse
+widths alone cannot establish position, bit count or checksum.
+
+## SENT fast-channel transmitter
+
+`firmware/protocols/sent_tx.s` drives uio0 push-pull into a single logic
+input. Use a compatible interface for an automotive receiver. The 60 MHz
+Player sends 3 µs ticks (180 clocks) without the optional pause. This
+example follows [Freescale AN4852 Rev. 0, §2.1](https://www.nxp.com/docs/en/application-note/AN4852.pdf#page=2).
+The sync lasts 56 ticks. The status, six data nibbles and CRC each take
+12 plus the nibble value in ticks. Each pulse starts low for six ticks.
+
+Send eight bytes in that order, each 0–15. The host supplies the recommended
+CRC-4 from [Microchip DS70005145B, Example 4-1](https://ww1.microchip.com/downloads/aemDocuments/documents/OTH/ProductDocuments/ReferenceManuals/70005145b.pdf#page=10).
+Start with 5, process only the six data nibbles and append a zero nibble.
+For example, send `03 01 02 03 04 05 06 02`. Keep IN fed at one byte per
+20 µs when space is available. Queue the next status before the final
+low ends to send continuous frames. The fall closing the CRC begins the
+next sync. Without a queued status the pin returns high after six ticks
+and waits there. Start a new capture for a separate burst.
+
+Drain one OUT byte per frame. Zero means transmission completed. A missing
+byte inside the frame or a value above 15 returns one and halts high.
+Discard stale input before restart. An idle poll can set IN_UNDERRUN.
+
+`contracts/sent.yaml` checks this transmitter's low widths and the high
+ranges for sync and nibbles. The ±0.2 tick margin on each level is a
+fixture choice. The guards overlap between classes. A pulse of the wrong
+class can pass, and the high range alone cannot check integer tick spacing.
+Use `decode` in `test/tools/test_proto_sent.py` for fall-to-fall timing,
+recalibration, pulse count and CRC. A frame in this profile spans 462–810 µs,
+longer than the 273 µs timestamp range.
+
+## SMBus Write Byte and Read Byte with PEC
+
+This pair uses the existing `firmware/engine/i2c_controller.s`. Assemble
+for the Player at 60 MHz with `TLOW=5100ns`, `THIGH=4850ns` and
+`TSU=5100ns` using `referee_host.build(..., equ=...)`. Keep uio2 (SCL)
+and uio3 (SDA) open drain. Route SDA to judge channel 0 and SCL to 1.
+Within a byte, 306 + 291 + 9 clocks give 10.1 µs per bit (99.01 kHz).
+Use the 100 kHz class in [SMBus 3.3.1, Table 2](https://www.smbus.org/specs/SMBus_3_3_1_20241020.pdf#page=18).
+
+The host computes PEC, CRC-8 with polynomial 0x07, initial zero, MSB first,
+including address and direction bytes. At address 0x2C, command 0x10,
+write A5 with PEC 50. To read it, send 58 10, repeated START, 59, read A5,
+ACK it, read PEC 2D, NACK it and STOP. Verify every address and write ACK,
+both STOP completions and the read PEC. See
+[Figures 27 and 30](https://www.smbus.org/specs/SMBus_3_3_1_20241020.pdf#page=40).
+The test queues a fixed exchange on a simulated target. A live host must
+stop on a NACK and handle a halted engine or missing reply.
+
+`contracts/smbus.yaml` checks the level widths, including the 50 µs clock
+high maximum on ordinary pulses, START, repeated START, STOP, bus free
+and data timing. The data hold minimum is zero (Table 2, Note 2).
+Near-coincident changes may leave no verdict. An early data change can
+look like START or STOP. Check the complete wire trace for clock frequency,
+framing and PEC. The example assumes a short digital bus with 2.2 kΩ,
+20 pF per line, 20 ns fall, 100 ppm clock error and 5 ns skew. The
+compiler uses 30/70% crossings. Verify actual voltage thresholds and
+edge rates separately.
+
+The controller releases the lines and halts on a stretch of about 273 µs
+at 60 MHz. It cannot implement SMBus millisecond timeout recovery.
+The monitor gives no low-width verdict until a rising edge. A very late
+rise can still pass the minimum low width. That result says nothing about
+timeouts or cumulative extensions.

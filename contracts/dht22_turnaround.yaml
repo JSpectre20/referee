@@ -1,0 +1,17 @@
+# Aosong AM2302 Technical Manual V1.0, p. 6, Table 7 and Figure 8.
+# https://aosong.com/uploadfiles/2025/04/20250417105409216.pdf
+# Two independent windows: from within the host start low to the first
+# response fall (Tgo), or from within the last data high to final release
+# (Ten). The first edge in each window has no preceding timestamp and
+# gives two cold CAN'T TELL results. Only the second edge closes the pulse.
+name: AM2302 turnaround and release
+source: Aosong AM2302 Technical Manual V1.0, Table 7
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+# Short local test bus: 4.7 kOhm pull-up, 50 pF total. Check the actual load.
+lines:
+  DQ: {rise: rc 4700 50e-12, fall: scope 50ns}
+rules:
+  go_min: {from: DQ rise, to: DQ fall, min: 10us}
+  go_max: {from: DQ rise, to: DQ fall, max: 200us}
+  end_min: {from: DQ fall, to: DQ rise, min: 45us}
+  end_max: {from: DQ fall, to: DQ rise, max: 55us}

@@ -1,0 +1,19 @@
+# Universal Serial Bus Specification, Revision 2.0 (27 April 2000),
+# sections 7.1.9 through 7.1.13 and Table 7-10 (low-speed source).
+# Logic-side signals at the Player, before any PHY. These fast digital
+# edge assumptions do not describe the 75-300 ns edges on a USB cable.
+# One packet per capture, beginning at idle J. D+ is high for K, low
+# for J. At most seven bit times between transitions, allowing 1.5%
+# clock error and a 125 ns engineering margin for skew and jitter.
+# Skip the initial idle. The final low has no closing rise in this window.
+name: USB low-speed data runs
+source: USB 2.0 sections 7.1.9 and 7.1.11, digital envelope
+const: {BIT: 1s/1500000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  DP: {rise: scope 10ns, fall: scope 10ns}
+rules:
+  k_min: {from: DP rise, to: DP fall, min: BIT*1000/1015-125ns}
+  k_max: {from: DP rise, to: DP fall, max: BIT*7*1000/985+125ns}
+  j_min: {from: DP fall, to: DP rise, min: BIT*1000/1015-125ns, when: [DP fall -> DP rise at most 6us]}
+  j_max: {from: DP fall, to: DP rise, max: BIT*7*1000/985+125ns, when: [DP fall -> DP rise at most 6us]}

@@ -1,0 +1,15 @@
+# Aosong AM2302 Technical Manual V1.0, p. 6, Table 7 and Figure 8.
+# https://aosong.com/uploadfiles/2025/04/20250417105409216.pdf
+# Arm in the high interval between host release and sensor response.
+# End at the first data fall. The high guard skips the unobserved rise.
+name: AM2302 response
+source: Aosong AM2302 Technical Manual V1.0, Table 7
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+# Short local test bus: 4.7 kOhm pull-up, 50 pF total. Check the actual load.
+lines:
+  DQ: {rise: rc 4700 50e-12, fall: scope 50ns}
+rules:
+  response_low_min: {from: DQ fall, to: DQ rise, min: 75us}
+  response_low_max: {from: DQ fall, to: DQ rise, max: 85us}
+  response_high_min: {from: DQ rise, to: DQ fall, min: 75us, when: [DQ rise -> DQ fall at most 120us]}
+  response_high_max: {from: DQ rise, to: DQ fall, max: 85us, when: [DQ rise -> DQ fall at most 120us]}

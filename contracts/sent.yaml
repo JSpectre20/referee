@@ -1,0 +1,23 @@
+# SENT fast channel, 3 us tick, no pause. Freescale AN4852 Rev. 0
+# (Dec 2013), Using the SENT Transmitter Module in S12ZVC Devices,
+# sections 2.1.1-2.1.4, Figs. 1-3: 56 ticks sync, 12..27 ticks per
+# nibble, low >= 5 ticks. https://www.nxp.com/docs/en/application-note/AN4852.pdf
+#
+# Fixture limits for this transmitter: six ticks low, 6..21 or 50 high,
+# with 0.2 tick margin on each level. At the same 30% crossing the two
+# widths add to the period. The chip cannot retain two falls or recover
+# a moving tick. Check actual periods, pulse order and CRC in the decoder.
+# Overlapping high guards expose the gap between classes. A high in
+# the other class cannot identify a missing or misplaced sync.
+name: SENT fast channel (fixed 3 us tick)
+source: Freescale AN4852 Rev. 0, section 2.1 and local transmitter profile
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  low_min: {from: TX fall 30, to: TX rise 30, min: 17.4us}
+  low_max: {from: TX fall 30, to: TX rise 30, max: 18.6us}
+  nibble_high_min: {from: TX rise 30, to: TX fall 30, min: 17.4us, when: [TX rise 30 -> TX fall 30 at most 105us]}
+  nibble_high_max: {from: TX rise 30, to: TX fall 30, max: 63.6us, when: [TX rise 30 -> TX fall 30 at most 105us]}
+  sync_high_min: {from: TX rise 30, to: TX fall 30, min: 149.4us, when: [TX rise 30 -> TX fall 30 at least 90us]}
+  sync_high_max: {from: TX rise 30, to: TX fall 30, max: 150.6us, when: [TX rise 30 -> TX fall 30 at least 90us]}
