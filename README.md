@@ -54,6 +54,13 @@ plus clock jitter, which is small. So a one-cycle margin is unsound in principle
 the point is soundness, not size. With u = 2 the proof goes through, and inside that band the
 honest answer is CAN'T TELL.
 
+The need for that third answer can be shown with two pulses. At 60 MHz, an SPI clock high of
+241.667 ns and one of 258.333 ns give exactly the same 15 high samples, bit for bit. Only the
+second meets a 250 ns minimum, so any checker that must answer PASS or VIOLATION from those samples
+is wrong on one of them. Referee answers CAN'T TELL on both, and VIOLATION and PASS on 150 ns and
+350 ns controls, in the model and in the chip RTL
+([`docs/results/identical_observations.md`](docs/results/identical_observations.md)).
+
 ![Share of right, wrong and CAN'T TELL answers near a limit: the Referee is never wrong, three simple counters are](docs/results/sweep.svg)
 
 *Simulated with the chip's reference model (`python3 tools/sweep.py`): 100,400 trials of one interval around
