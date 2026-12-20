@@ -324,16 +324,17 @@ def test_the_speed_promise(name):
     span = 2 * prog.cert["event_cycles"]
 
     def lost(three, seed):
+        # Every three edges in a row span at least `three` cycles (each edge is placed at least `three`
+        # after the one two before it), with pairs as close as 4 cycles: the certificate's own condition,
+        # for every sliding triple, not only for the pairs the gaps were drawn for.
         rng = random.Random(seed)
-        bus, t = Bus(rng, prog), 8e-6
-        near = True
+        bus, times = Bus(rng, prog), [8e-6 - three / F, 8e-6 - three / F]
         for _ in range(400):
-            gap = rng.choice([4, 6, three // 3, three // 2 - 1]) if near else None
-            prev = gap if near else three - prev
+            gap = rng.choice([4, 6, three // 3, three // 2 - 1, three])
+            t = max(times[-1] + gap / F, times[-2] + three / F)
             lines = [ln for ln in bus.lines if (ln, "fall" if bus.level[ln] else "rise") in prog.armed]
-            t += prev / F
             bus.edge(t, rng.choice(lines or bus.lines))
-            near = not near
+            times.append(t)
         return run(prog, bus, bus.samples())[1]
     assert [lost(span + 3, s) for s in range(8)] == [0] * 8  # (3: what edge shapes and sampling can take off)
     assert sum(lost(span // 2, s) for s in range(8)) > 0
