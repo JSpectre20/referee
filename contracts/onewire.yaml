@@ -1,0 +1,16 @@
+# Maxim Integrated DS18B20 Programmable Resolution 1-Wire Digital Thermometer,
+# 19-7487 Rev 6 (7/19), AC Electrical Characteristics: 1-Wire Interface, p. 3.
+# Arm on idle high for WRITE bytes only. A slave can extend a read low into
+# the forbidden gap. The guards overlap inside that gap so that uncertainty
+# at either guard cannot hide it. The next fall replaces the slot start.
+name: 1-Wire standard-speed writes
+source: DS18B20 Rev 6, 1-Wire timing table (tLOW1, tLOW0, tREC)
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  DQ: {rise: scope 200ns, fall: scope 20ns}
+rules:
+  low_min: {from: DQ fall, to: DQ rise, min: 1us}
+  one_max: {from: DQ fall, to: DQ rise, max: 15us, when: [DQ fall -> DQ rise at most 35us]}
+  zero_min: {from: DQ fall, to: DQ rise, min: 60us, when: [DQ fall -> DQ rise at least 25us]}
+  low_max: {from: DQ fall, to: DQ rise, max: 120us}
+  recovery: {from: DQ rise, to: DQ fall, min: 1us, when: [DQ rise -> DQ fall at most 100us]}

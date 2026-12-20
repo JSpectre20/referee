@@ -23,6 +23,16 @@ on:
       - "src/verdict.v"
       - "test/tools/**"
       - "test/engine/**"
+      - "test/protocol_bench.py"
+      - "test/bus_models.py"
+      - "contracts/**"
+      - "firmware/protocols/**"
+      - "protocols.yaml"
+      - "docs/results/**"
+      - "heldout/pool.json"
+      - "spike/**"
+      - "src/pmem.v"
+      - "src/sram_512x16_bb.v"
       - "formal/engine*"
       - "formal/snapshot_formal.sv"
       - "docs/isa-timing.md"
@@ -70,7 +80,36 @@ jobs:
         run: pip install -r test/requirements.txt
 
       - name: Engine RTL vs reference model, cycle by cycle (random programs + firmware)
-        run: cd test && timeout 1500 pytest engine -v
+        # the compiled-contracts test runs in the lockstep-contracts shards below
+        run: cd test && CONTRACT_SHARD=none timeout 1500 pytest engine -v
+
+  # The programs tools/contract.py compiles from every contracts/*.yaml, on the RTL in lockstep, in
+  # shards balanced by simulated cycles (test/tools/contract_shards.py); test_contract_shards.py
+  # checks that these shards together run every contract exactly once.
+  lockstep-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45  # each shard ~1.2 M cycles: ~17 min on a laptop, ~10 min on a runner (20 Dec)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    env:
+      CONTRACT_SHARD: ${{ matrix.shard }}/6
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install iverilog
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install Python packages
+        run: pip install -r test/requirements.txt
+
+      - name: Compiled contracts on the RTL, in lockstep with the model (one shard)
+        run: cd test && COCOTB_TEST_FILTER=lockstep_compiled_contracts_against_the_physical_oracle timeout 2400 pytest engine -v
 
   formal:
     runs-on: ubuntu-24.04

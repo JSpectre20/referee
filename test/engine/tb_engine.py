@@ -2009,11 +2009,18 @@ async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
     """The programs tools/contract.py makes from contracts/*.yaml, on the RTL's Referee (in lockstep),
     on the bus of test/tools/test_contract.py: real edge shapes, pad thresholds, skew, clock error and
     phase. Its oracle knows only the rules' definition: no verdict the CHIP pops is wrong, and every
-    answer the certificate promises comes out of the chip."""
+    answer the certificate promises comes out of the chip. CONTRACT_SHARD=k/n runs one shard of the
+    contracts (test/tools/contract_shards.py, balanced by simulated cycles; CI runs every shard in its
+    own job), CONTRACT_SHARD=none none of them; unset, all of them."""
     tc = tools_test("test_contract")
+    names = tools_test("contract_shards").selected(os.environ.get("CONTRACT_SHARD"))
+    dut._log.info("contracts (CONTRACT_SHARD=%s): %s", os.environ.get("CONTRACT_SHARD"),
+                  names or "none here: they run in the lockstep-contracts CI shards")
+    if not names:
+        return
     ls = Lockstep(dut, random.Random(7))
     await ls.reset()
-    for name in tc.NAMES:
+    for name in names:
         try:
             prog = tc.compiled(name, words=refasm.program_words(0))
         except tc.C.ContractError as e:  # a 64-word test engine

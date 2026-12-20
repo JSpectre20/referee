@@ -14,3 +14,100 @@ protocols:
       - {rule: length of a short recessive level, why: one wire does not show whether other nodes shortened it}
       - {rule: a bus that is stuck, why: rules are looked at on an edge; a level that never ends has none}
     beyond_range: []
+  - id: ws2812
+    name: WS2812B (800 kbit/s, transmit)
+    speaks: firmware/protocols/ws2812_tx.s
+    contract: contracts/ws2812.yaml
+    test: test/tools/test_proto_ws2812.py
+    decoder: rgb_led_ws281x
+    not_judged:
+      - {rule: per-symbol T0H/T1H and T0L/T1L windows, why: the intended bit and the high/low pairing are unavailable at the next rise}
+      - {rule: bit period, why: the next rise overwrites the previous rise timestamp}
+      - {rule: trailing reset, why: no verdict until the next rise closes the low interval}
+    beyond_range: []
+  - id: onewire
+    name: 1-Wire (standard-speed master)
+    speaks: firmware/protocols/onewire_master.s
+    contract: contracts/onewire.yaml
+    test: test/tools/test_proto_onewire.py
+    decoder: onewire_link
+    not_judged:
+      - {rule: tSLOT, why: each falling edge overwrites the previous slot start}
+      - {rule: tRDV and read release, why: the shared wire hides drive ownership and sampling}
+      - {rule: missing presence, why: no closing edge (use the master response)}
+    beyond_range:
+      - {rule: tRSTL, us: 480}
+      - {rule: tRSTH, us: 480}
+  - id: usb_ls
+    name: USB low-speed (digital packet transmit)
+    speaks: firmware/protocols/usb_ls_tx.s
+    contract: contracts/usb_ls.yaml
+    test: test/tools/test_proto_usb_ls.py
+    decoder: usb_signalling, usb_packet
+    not_judged:
+      - {rule: exact bit grid and stuffing, why: the run envelope cannot count bits or inspect packet contents}
+      - {rule: SE0 placement and SE1, why: two fall timestamps cannot establish packet state or continuing complementarity}
+      - {rule: electrical limits and jitter, why: digital pad samples do not measure differential crossover or analogue slopes}
+      - {rule: unterminated level, why: an edge-triggered measurement needs the closing edge}
+    beyond_range: []
+  - id: ps2
+    name: PS/2 device (transmit and receive)
+    speaks: firmware/protocols/ps2_device.s
+    contract: contracts/ps2.yaml
+    test: test/tools/test_proto_ps2.py
+    decoder: ps2
+    not_judged:
+      - {rule: clock period, why: the next like edge replaces its timestamp (judge high and low separately)}
+      - {rule: parity and bit count, why: timing snapshots do not reconstruct words}
+      - {rule: start versus idle or stalled clock, why: width guards cannot identify frame state or missing edges}
+      - {rule: full data stability, why: the last transition can hide an earlier glitch}
+    beyond_range:
+      - {rule: eleven clock frame at 16.7 kHz, us: 660}
+      - {rule: host request polling, us: 10000}
+      - {rule: first device clock deadline, us: 15000}
+      - {rule: host packet completion, us: 2000}
+      - {rule: command response, us: 20000}
+  - id: dht22
+    name: DHT22 / AM2302 (sensor and reader)
+    speaks: firmware/protocols/dht22.s
+    contract: contracts/dht22.yaml
+    test: test/tools/test_proto_dht22.py
+    decoder: am230x
+    not_judged:
+      - {rule: pulse position and missing edges, why: stateless snapshots require separate response and data windows}
+      - {rule: bit count and checksum, why: pulse widths do not decode payloads}
+    beyond_range:
+      - {rule: Tbe minimum (1 ms typical), us: 800}
+      - {rule: Tbe maximum, us: 20000}
+      - {rule: power-up and sampling interval, us: 2000000}
+  - id: sent
+    name: SENT fast channel (six data nibbles at 3 us per tick)
+    speaks: firmware/protocols/sent_tx.s
+    contract: contracts/sent.yaml
+    test: test/tools/test_proto_sent.py
+    decoder: null  # Independent fall-to-fall receiver in the test. No sigrok decoder.
+    not_judged:
+      - {rule: fall-to-fall periods and tick recovery, why: the next fall overwrites the previous fall}
+      - {rule: sync drift and frame position, why: a snapshot has no previous sync or pulse count}
+      - {rule: payload and CRC, why: level widths alone do not check a codeword}
+    beyond_range:
+      - {rule: shortest frame with six data nibbles and recommended CRC at 3 us, us: 462}
+      - {rule: longest such frame without pause, us: 810}
+  - id: smbus
+    name: SMBus Write Byte and Read Byte with PEC (100 kHz class)
+    speaks: firmware/engine/i2c_controller.s
+    equ: {TLOW: 5100ns, THIGH: 4850ns, TSU: 5100ns}
+    contract: contracts/smbus.yaml
+    test: test/tools/test_proto_smbus.py
+    decoder: i2c
+    not_judged:
+      - {rule: clock frequency, why: the next rise overwrites the previous rise}
+      - {rule: early data change while SCL is high, why: indistinguishable from START or STOP}
+      - {rule: rise and fall times, why: only one sampled level per pad}
+      - {rule: packet framing and PEC, why: byte history is outside a timing snapshot}
+    beyond_range:
+      - {rule: tTIMEOUT minimum, us: 25000}
+      - {rule: tTIMEOUT maximum, us: 35000}
+      - {rule: target tLOW:TEXT per message, us: 25000}
+      - {rule: controller tLOW:CEXT per byte, us: 10000}
+      - {rule: power-on readiness tPOR maximum, us: 500000}
