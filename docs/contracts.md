@@ -99,3 +99,40 @@ This is testing, not proof. What is proved is the verdict on a pair of edges
 An independent review (17 December) found two ways in which a contract unlike the shipped ones got
 wrong verdicts: a `from` that was the event itself, and a level taken as checked on a path that had not
 checked it. Both are fixed, with tests that fail without the fix; the random contracts come from that review.
+
+### Periods are not measured
+
+The chip keeps one timestamp per line and per direction: the latest rise and the latest fall of each
+judged line. An interval between two different edges (a rise to the next fall, a fall on one line to a
+rise on another) is measured from them. An interval between two edges of the same kind on the same line
+(a fall to the next fall: a clock period, a bit period, a frame period) is not: by the time the second
+edge arrives, it has overwritten the first. The compiler refuses such a rule and says why in the
+certificate, for example "from SCL fall to the next SCL fall: the chip keeps one timestamp per line and
+direction, so the first edge is overwritten by the second (judge the high and the low time instead)".
+
+What the widths still give. A period is a high plus a low. If a contract requires every high to be at
+least H and every low at least L, a period shorter than H + L must contain a high shorter than H or a
+low shorter than L, and that width gets a VIOLATION or a CAN'T TELL, never a PASS, provided the width
+rules apply to those edges (a rule that holds only `when` a condition is met says nothing about the
+others; a lost event or a broken `needs` line gives CAN'T TELL or no answer, never a false PASS).
+Maximum widths bound a period from above the same way. A period limit inside those bounds (tighter than
+H + L, or looser than the two maximums) is not checked by the chip.
+
+Affected shipped pairs: every one whose specification limits a clock or bit period. The I2C and SMBus
+clock frequency, the SENT tick and frame length, 1-Wire slots that run from one fall to the next, and the
+bit cells of UART, CAN, USB low speed, DHT22, WS2812 and PS/2. In each, the chip judges the levels' widths, and the
+pair's tests read the traffic with an independent decoder (sigrok's, or for SENT a receiver written in
+the test).
+
+Other ways to check a period, none of them a continuous verdict on the chip:
+
+- **Offline**: report every edge raw and add consecutive widths on the host. Sound only for a clean,
+  complete record (no lost event, no overflow, no gap), with the uncertainty of each width counted once.
+- **One selected period at a time**: a program can arm one channel and time the next like edge with the
+  engine's own deadline waits, giving PASS, VIOLATION or CAN'T TELL within two cycles of the limit. It
+  reports through OUT only (no counters, no certificate) and is not packaged as a tool.
+
+A native fix, a record of the previous like edge for each judged line, was designed but not built for
+this chip: it would change the proved interval logic, both reference models, the instruction set and the
+compiler, and the chip would have to be hardened again. The chip keeps the proven design, and this limit
+is stated instead.
