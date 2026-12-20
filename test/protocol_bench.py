@@ -30,7 +30,14 @@ def player(b, program, pins, modes, equ=None):
     what the chip does not have). pins {pad: net}, modes {pad: "pp" | "od"}."""
     e = b.engine("player", pins, words=WORDS)
     asm = refasm.Assembler(b.clock_hz, engine=refasm.PLAYER)
-    words = asm.assemble(set_equ((FW / program).read_text(), equ))
+    text = set_equ((FW / program).read_text(), equ)  # (an absolute path stays itself)
+    try:
+        words = asm.assemble(text)
+    except refasm.AsmError as err:
+        if "holds" in str(err) and refasm.program_words(refasm.PLAYER) < WORDS:
+            import pytest
+            pytest.skip(f"{program} does not fit this variant's Player ({refasm.program_words(refasm.PLAYER)} words): {err}")
+        raise
     img = asm_v1.Assembler(b.clock_hz, WORDS).image(words, size=WORDS)
     e.words, e.notes, e.modes = len(words), asm.notes, {p: MODES[m] for p, m in modes.items()}
     glob = asm_v1.global_image({out_pin(p): (1, m) for p, m in e.modes.items()})

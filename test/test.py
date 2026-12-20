@@ -726,6 +726,7 @@ async def i2c_write(h, addr, ptr, data, e=0):
         if acks[-1]:
             break
     await push_in(h, host.I2C_STOP, e)
+    assert await pop_out(h, e=e) == 0, "STOP done"
     return acks
 
 
@@ -744,6 +745,7 @@ async def i2c_read(h, addr, ptr, n, e=0):
         got.append(await serial_byte(h, 0xFF, host.I2C_XFER, e))  # SDA released: the target drives it
         await i2c_bit(h, host.I2C_ACK if k < n - 1 else host.I2C_NACK, e)
     await push_in(h, host.I2C_STOP, e)
+    assert await pop_out(h, e=e) == 0, "STOP done"
     return got
 
 
@@ -777,6 +779,54 @@ async def i2c_controller_clock_stretching(dut):
     waits for SCL to be seen high, so every high phase still lasts tHIGH."""
     t = await i2c_session(dut, stretch_ns=3000)
     assert t.stretches > 5, "the target must actually stretch"
+
+
+@cocotb.test(skip=GL)
+async def i2c_controller_slow_host_and_stuck_clock(dut):
+    """Through the pins and the serial port: a host that sends the byte 400 us after its 'X' (longer
+    than the 273 us stretching budget) still gets all eight clocks when a target stretches the first one;
+    then a target that holds SCL low for good makes the controller release both lines and halt. (Until
+    19 December the budget ran from the command: a slow host used it up, the stretched byte got seven
+    clocks and was reported as sent. An outside review found it.)"""
+    h = await start(dut)
+    await load_and_run(h, "i2c_controller.s", {2: (1, 2), 3: (1, 2)})
+    rises, hold = [], {"ns": 0}
+
+    async def watch():
+        while True:
+            await RisingEdge(dut.scl_bus)
+            rises.append(get_sim_time("ns"))
+
+    async def stretch():  # hold SCL low `hold` ns from the next time the chip pulls it low
+        await FallingEdge(dut.scl_bus)
+        dut.i2c_scl_low.value = 1
+        await Timer(hold["ns"], unit="ns")
+        dut.i2c_scl_low.value = 0
+
+    tasks = [cocotb.start_soon(watch())]
+    await push_in(h, host.I2C_START)
+    await push_in(h, host.I2C_XFER)
+    await Timer(400, unit="us")  # the slow host
+    hold["ns"] = 2000
+    tasks.append(cocotb.start_soon(stretch()))
+    t0 = get_sim_time("ns")
+    await push_in(h, 0xA5)
+    assert await pop_out(h) == 0xA5
+    assert len([r for r in rises if r > t0]) == 8, f"eight clocks: {len(rises)}"
+    assert all(b - a >= 2500 for a, b in zip(rises, rises[1:])), "fSCL <= 400 kHz"
+
+    hold["ns"] = 10**9  # for good
+    tasks.append(cocotb.start_soon(stretch()))
+    await push_in(h, host.I2C_XFER)
+    await push_in(h, 0x3C)
+    await Timer(600, unit="us")
+    st = await engine_status(h, 0)
+    assert not st["running"], st
+    assert int(dut.uio_oe.value) & 0b1100 == 0, "both lines released"
+    assert (await h.transact(host.pkt_pop(0)))[0] == host.NAK, "no byte reported for the stuck one"
+    dut.i2c_scl_low.value = 0
+    for k in tasks:
+        k.cancel()
 
 
 @cocotb.test(skip=SLOW_GL)
@@ -882,6 +932,99 @@ async def pin_ownership_two_engines(dut):
     assert int(dut.uio_out.value) & 1 == 1, "the Player's SET 0, 0 must not move the Referee's uio[0]"
     st = await engine_status(h, 1)
     assert st["pin_fault"] and st["running"], st
+
+
+@cocotb.test()
+async def a_new_config_releases_every_pin(dut):
+    """Post-tag diff 5 (owner, 19 Dec, after an outside review): an accepted global-config write releases every
+    engine pin until that engine's next RUN check passes on the new config. Before, a pin reassigned
+    after a RUN drove its old level at once, before any check, and kept doing so if the check failed.
+    Through the pins: reassignment after a RUN, a wrong CRC, an interrupted load, both engines
+    restarting independently, HALT alone (levels kept), a write refused while an engine runs,
+    open-drain, the G pulse pin and the uo_out pins (which cannot float: released, they read 0)."""
+    h = await start(dut)
+
+    def pads():
+        return int(dut.uio_oe.value), int(dut.uio_out.value), int(dut.uo_out.value) & 0xEF  # (uo_out[4]: host TX)
+
+    # Referee: uio[0] push-pull high, uio[2] open-drain low, uo_out[0] (pin 8) high; Player: uio[1] high.
+    # G pulse on uio[5] (owner 3, push-pull): driven, low, once the Referee has run.
+    pins = {0: (1, 1), 2: (1, 2), 8: (1, 1), 1: (2, 1), 5: (3, 1)}
+    glob = host.refasm.global_image(pins, g=(5, 4, 0))
+    ref = assemble("        set  0, 1\n        set  2, 0\n        set  8, 1\n        halt\n", 0)
+    ply = assemble("        set  1, 1\nloop:   jmp  loop\n", 1)
+    for p in host.load_system_packets(glob, {0: ref, 1: ply}):
+        await h.must(p)
+    assert await run_engine(h, 0) and await run_engine(h, 1)
+    await ClockCycles(dut.clk, 30)
+    oe, out, uo = pads()
+    # HALT keeps push-pull levels (uio[0], uo_out[0]) and releases open-drain (uio[2]); G drives uio[5] low
+    assert oe == 0b100011 and out & 0b100011 == 0b000011 and uo & 1, (bin(oe), bin(out), bin(uo))
+
+    # a write while the Player runs is refused and changes nothing
+    assert (await h.transact(host.pkt_write_global(2, 0)))[0] == host.NAK
+    assert pads() == (oe, out, uo) and (await engine_status(h, 1))["running"]
+
+    # halt the Player: both halted, nothing changes yet (HALT alone keeps the levels)
+    await h.must(host.pkt_run(False, 1))
+    await ClockCycles(dut.clk, 10)
+    assert pads() == (oe, out, uo), "HALT alone keeps push-pull levels"
+
+    # an interrupted load: ONE accepted word of a new config (uio[0] now the Player's) is enough
+    new = host.refasm.global_image({0: (2, 1), 2: (1, 2), 8: (1, 1), 1: (2, 1), 5: (3, 1)}, g=(5, 4, 0))
+    await h.must(host.pkt_write_global(2, new[2]))
+    await ClockCycles(dut.clk, 3)
+    assert pads() == (0, 0, 0), f"released at once: {pads()}"
+
+    # a wrong expected CRC: RUN refused, still nothing driven
+    for p in host.load_system_packets(new, {0: ref, 1: ply}):
+        if p[0] != ord("C") or p[1] != 0:
+            await h.must(p)
+    await h.must(host.pkt_crc(0, host.refasm.crc16(new) ^ 1))
+    assert not await run_engine(h, 1), "a wrong global CRC"
+    await ClockCycles(dut.clk, 30)
+    assert pads() == (0, 0, 0), f"a refused RUN drives nothing: {pads()}"
+
+    # the right CRC, only the Player runs: only the Player's pins, none of the Referee's, no G pulse
+    await h.must(host.pkt_crc(0, host.refasm.crc16(new)))
+    ply2 = assemble("        set  0, 0\n        set  1, 1\nloop:   jmp  loop\n", 1)
+    for p in host.load_engine_packets(ply2, 1):
+        await h.must(p)
+    assert await run_engine(h, 1)
+    await ClockCycles(dut.clk, 30)
+    assert pads() == (0b11, 0b10, 0), f"the Player's uio[0] (low) and uio[1] only: {pads()}"
+
+    # then the Referee too (a program without uio[0], now the Player's), on its own RUN: its pins and G come back
+    ref2 = assemble("        set  2, 0\n        set  8, 1\n        halt\n", 0)
+    for p in host.load_engine_packets(ref2, 0):
+        await h.must(p)
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    oe, out, uo = pads()
+    assert oe == 0b100011 and out & 0b100011 == 0b10 and uo & 1, (bin(oe), bin(out), bin(uo))
+
+
+@cocotb.test()
+async def a_passed_run_releases_open_drain_pins(dut):
+    """Post-tag diff 6 (owner, 19 Dec, after a review of diff 5): a pin that was push-pull and low when
+    its engine halted, then made open-drain by a new config, must not hold its line low once the next
+    RUN passes, even if the new program never touches it. HALT alone still keeps push-pull levels."""
+    h = await start(dut)
+    low = assemble("        set  3, 0\n        halt\n", 0)
+    glob = host.refasm.global_image({3: (1, 1)})
+    for p in host.load_system_packets(glob, {0: low}):
+        await h.must(p)
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    assert int(dut.uio_oe.value) >> 3 & 1 and not int(dut.uio_out.value) >> 3 & 1, "push-pull low, kept after HALT"
+    idle = assemble("loop:   jmp  loop\n", 0)  # never touches uio[3]
+    glob2 = host.refasm.global_image({3: (1, 2)})  # uio[3] now open-drain
+    for p in host.load_system_packets(glob2, {0: idle}):
+        await h.must(p)
+    assert int(dut.uio_oe.value) == 0, "a new config: released"
+    assert await run_engine(h, 0)
+    await ClockCycles(dut.clk, 30)
+    assert int(dut.uio_oe.value) >> 3 & 1 == 0, "the old low must not come back as an open-drain pull-down"
 
 
 @cocotb.test(skip=SLOW_GL)

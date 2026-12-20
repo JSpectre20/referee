@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 import referee_host as host  # noqa: E402
 
 
@@ -56,8 +57,9 @@ def test_set_equ():
 class FakeChip(host.Referee):
     """The firmware's IN / OUT protocol with a byte-level bus behind it (no serial port)."""
 
-    def __init__(self, i2c_addr=0x50):
-        self.inq, self.outq = [], []
+    def __init__(self, i2c_addr=0x50, stuck_at=None):
+        """stuck_at: the controller halts (a target held SCL low) when this command comes."""
+        self.inq, self.outq, self.stuck_at, self.halted = [], [], stuck_at, False
         self.mem, self.ptr, self.addr = bytearray(range(256)), 0, i2c_addr
         self.phase = "idle"  # I2C: idle | addr | ack_due | write | read
         self.spi_frames, self.spi_cur = [], None
@@ -71,14 +73,21 @@ class FakeChip(host.Referee):
             return True, 0, b""
         if pkt[0] == 0x70:  # pop
             return (True, self.outq.pop(0), b"") if self.outq else (False, 0, b"")
+        if pkt[0] == 0x51:  # status: bit 7 = running
+            return True, 0 if self.halted else 0x80, b""
         raise AssertionError(f"unexpected packet {pkt.hex()}")
 
     def _run(self):
-        while self.inq:
+        while self.inq and not self.halted:
             c = self.inq[0]
+            if c == self.stuck_at:
+                self.halted = True
+                return
             if c in (host.I2C_START, host.I2C_STOP):
                 self.inq.pop(0)
                 self.phase = "addr" if c == host.I2C_START else "idle"
+                if c == host.I2C_STOP:
+                    self.outq.append(0x00)
             elif c == host.I2C_XFER:
                 if len(self.inq) < 2:
                     return
@@ -243,3 +252,47 @@ def test_banked_readback_and_crc_read():
     assert chip.bank == [0, 0], "the helpers leave the bank at 0"
     with pytest.raises(host.HostError):
         chip.must(host.pkt_bank(0, 4))  # bank 4 does not exist: NAK
+
+
+def test_every_contract_loads_through_the_host_tool():
+    """F3 of the review of 19 December: a compiled contract could not go through the host's assembler
+    (`unknown directive .bus`). It now has its own path: the same image as the compiler's, and the chip's
+    RUN check accepts it (on the reference model: the global words from the tool's packets, the image
+    written word by word)."""
+    import contract
+    import refmodel
+
+    names = sorted((ROOT / "contracts").glob("*.yaml"))
+    assert len(names) >= 5
+    for path in names:
+        img, notes = host.contract_image(path)
+        prog = contract.Program(contract.Contract(path.read_text()), words=host.refasm.program_words(0))
+        assert img == prog.asmb.image(prog.words) and "channel 0" in notes[0], path.name
+        m = refmodel.Model()
+        glob = host.refasm.global_image({}, host.mux_config("0:uio0"))
+        for p in host.load_system_packets(glob, {host.REFEREE: img}):
+            if p[0] == ord("G"):
+                assert m.write_global(p[1], p[2] << 8 | p[3])
+        for a, w in enumerate(img):
+            assert m.write_engine(a, w)
+        assert m.set_crc(0, host.refasm.crc16(glob)) and m.set_crc(1, host.refasm.crc16(img))
+        assert m.run(), path.name
+
+
+def test_a_bad_contract_is_a_host_error(tmp_path):
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("name: x\nlines: {A: {rise: scope 5ns, fall: scope 5ns}}\nrules: {r: {from: A rise, to: A fall, min: 1us}}\n")  # no bus
+    with pytest.raises(host.HostError, match="bad.yaml"):
+        host.contract_image(bad)
+
+
+@pytest.mark.parametrize("at", [host.I2C_XFER, host.I2C_NACK, host.I2C_STOP])
+@pytest.mark.parametrize("op", ["write", "read"])
+def test_a_stuck_bus_is_named_on_every_i2c_step(op, at, monkeypatch):
+    """The controller halts when a target holds SCL low too long (i2c_controller.s): whichever step it
+    happens in, on a write or a read, STOP included, the host says so instead of a bare timeout."""
+    chip = FakeChip(0x50, stuck_at=at)
+    monkeypatch.setattr(chip, "pop_out", lambda timeout=1.0: host.Referee.pop_out(chip, timeout=0.01))
+    monkeypatch.setattr(chip, "push_in", lambda byte, timeout=1.0: host.Referee.push_in(chip, byte, timeout=0.01))
+    with pytest.raises(host.HostError, match="stuck bus"):
+        chip.i2c_write(0x50, 0x10, [1, 2]) if op == "write" else chip.i2c_read(0x50, 0x10, 2)

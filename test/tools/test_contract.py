@@ -557,3 +557,22 @@ def test_the_examples_fit_the_chip_and_its_assembler():
     for name in NAMES:
         p = compiled(name)
         assert len(p.words) <= 128 and p.cert["bounds_used"] <= 16 and not p.asmb.inserted
+
+
+def test_only_rules_for_every_level_promise_the_speed():
+    """"It keeps up" rests only on rules without `when` or `while`: CAN's idle rule (long levels only),
+    and conditional rules in general, say nothing about the fastest legal traffic. Conditional rules can
+    still show that the program does NOT keep up (SPI's clock while CS is low). Review of 19 December."""
+    assert not compiled("can_500k").cert.get("speed")
+    spi = {v["line"]: v for v in compiled("spi").cert["speed"]}
+    assert spi["SCK"]["limit_ns"] == 500 and not spi["SCK"]["keeps_up"]
+    uart = {v["line"]: v for v in compiled("uart").cert["speed"]}
+    assert uart["RX"]["keeps_up"]
+    base = ("name: probe\nbus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}\nlines:\n  A: {rise: scope 5ns, fall: scope 5ns}\n"
+            "  B: {rise: scope 5ns, fall: scope 5ns}\nrules:\n  lo: {from: A fall, to: A rise, min: 100ns}\n"
+            "  hi: {from: A rise, to: A fall, min: 100ns}\n")
+    for extra in ("when: [B rise -> B fall at least 1us]", "when: [B rise before A rise]", "while: B high",
+                  "when: [A rise -> A fall at least 6us]"):
+        p = C.Program(C.Contract(base + f"  hi2: {{from: A rise, to: A fall, min: 5us, {extra}}}\n"))
+        for v in p.cert.get("speed", []):
+            assert v["line"] != "A" or v["limit_ns"] <= 200, (extra, v)  # never the 5 us of the conditional rule

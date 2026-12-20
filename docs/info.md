@@ -82,10 +82,13 @@ Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out
 `uo_out[5..7]` are engine pins 8..14 (push-pull). `uo_out[4]` is the host UART TX, which no
 engine can ever drive. Each pin has one owner (none, Referee or Player) in the global config,
 and RUN refuses an image that claims a pin its engine doesn't own, so two engines never drive
-one pin. A pin is driven only once its owner's RUN check has passed.
+one pin. A pin is driven only once its owner's RUN check has passed, and a write to the global
+config releases every engine pin again until the next check passes (`uo_out` pins then read 0:
+they cannot float). A halted engine keeps its push-pull levels as long as the config stays; HALT and a passed RUN check
+release its open-drain pins.
 Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
 pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
-driven only after the Referee's first RUN.
+driven only once the Referee has run (since reset, and since the last global-config write).
 
 ## How to test
 
@@ -113,7 +116,7 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 ```
 
 To drive a bus from the chip, load a bit-serial controller and talk through it. The I2C
-controller (400 kHz, open-drain SCL on `uio[2]`, SDA on `uio[3]`, clock stretching honoured)
+controller (at most 400 kHz: 392 kHz at 60 MHz without stretching; open-drain SCL on `uio[2]`, SDA on `uio[3]`; clock stretching honoured up to 1023 x 16 cycles per clock, 273 us at 60 MHz, then the controller releases the bus and halts)
 and the SPI controller (1 MHz, modes 0-3: `spi_cpha0.s` for modes 0/2, `spi_cpha1.s` for 1/3,
 CPOL set with `--equ`; SCK `uio[4]`, MOSI `uio[5]`, CS `uio[6]`, MISO `uio[7]`):
 

@@ -248,6 +248,11 @@ foreach line [split $yaml "\n"] {
     }
 }
 if {[llength $chip_srcs] == 0} { error "no source_files found in info.yaml" }
+# The program memories: the chip's SRAM macro is a black box in src/ (a hard block on the chip); on
+# the FPGA it is fpga/rtl/sram_512x16_fpga.v, block RAM that behaves as IHP's model.
+set bb [lsearch -exact $chip_srcs [file join $repo_dir src sram_512x16_bb.v]]
+if {$bb < 0} { error "src/sram_512x16_bb.v is not in info.yaml: update the swap below" }
+set chip_srcs [lreplace $chip_srcs $bb $bb [file join $fpga_dir rtl sram_512x16_fpga.v]]
 puts "INFO: chip sources: $chip_srcs"
 add_files -norecurse $chip_srcs
 add_files -norecurse [file join $fpga_dir rtl fpga_top.v]
