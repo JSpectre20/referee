@@ -1,0 +1,17 @@
+# SPI, mode 0 (data sampled on SCK's rise): the same six rules as the hand-written
+# spike/firmware/spi_referee.s (its seventh is the frame watchdog). Format: docs/contracts.md
+name: SPI target, mode 0
+source: example numbers in the style of a 2 MHz SPI EEPROM's data sheet
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CS:   {rise: scope 5ns, fall: scope 5ns}
+  SCK:  {rise: scope 5ns, fall: scope 5ns}
+  MOSI: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  # `CS fall before ...` keeps another target's clock edges, before this frame, out of the rules.
+  tCL:  {from: SCK fall, to: SCK rise, min: 250ns, while: CS low, when: [CS fall before SCK fall], doc: clock low}
+  tCSS: {from: CS fall, to: SCK rise, min: 250ns, while: CS low, when: [SCK fall before CS fall], doc: select to first clock (mode 0)}
+  tSU:  {from: MOSI any, to: SCK rise, min: 50ns, while: CS low, doc: data setup}
+  tCH:  {from: SCK rise, to: SCK fall, min: 250ns, while: CS low, doc: clock high}
+  tCSH: {from: SCK any, to: CS rise, min: 250ns, when: [CS fall before SCK any], doc: last clock edge to deselect}
+  tCSD: {from: CS rise, to: CS fall, min: 500ns, doc: deselect time}

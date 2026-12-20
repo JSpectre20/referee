@@ -742,6 +742,15 @@ def spike_test(name):
     return importlib.import_module(name)
 
 
+def tools_test(name):
+    """A module of test/tools, imported as is."""
+    p = str(ROOT / "test" / "tools")
+    if p not in sys.path:
+        sys.path.insert(0, p)
+    import importlib
+    return importlib.import_module(name)
+
+
 def referee_fits(dut, src):
     """False (and a log line) if the program does not fit this variant's Referee (a 64-word test engine)."""
     import asm_v1  # noqa: E402
@@ -936,7 +945,7 @@ async def lockstep_referee_uart_against_the_oracle(dut):
     await ls.reset()
 
     async def run(lv, name):
-        a, words, vd = await referee_on_wave(ls, src, (lv,), (0,), raw_re=r"\bjudge (\d+)(?!, flag)")
+        a, words, vd = await referee_on_wave(ls, src, (lv,), (0,), raw_re=r"\bjudge (\d+)\b(?!, flag)")
         t = ru.check(a, ru.oracle(lv), vd)
         nv, ni = ru.check_stuck(lv, vd)
         dut._log.info("uart_referee (%d words), %s: %d verdicts, PASS %d, VIOL %d, INDET %d, flagged %d; "
@@ -1993,6 +2002,39 @@ bad:    halt
         assert me.state == "halted"
         want = [0x00, 0xFF, 0xC4, 0x5A, z, sro >> 8, sro & 0xFF, 0x77]
         assert ls.out[e] == want and pads == bits, f"engine {e}: OUT {ls.out[e]}, pads {pads}; want {want}, {bits}"
+
+
+@cocotb.test()
+async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
+    """The programs tools/contract.py makes from contracts/*.yaml, on the RTL's Referee (in lockstep),
+    on the bus of test/tools/test_contract.py: real edge shapes, pad thresholds, skew, clock error and
+    phase. Its oracle knows only the rules' definition: no verdict the CHIP pops is wrong, and every
+    answer the certificate promises comes out of the chip."""
+    tc = tools_test("test_contract")
+    ls = Lockstep(dut, random.Random(7))
+    await ls.reset()
+    for name in tc.NAMES:
+        try:
+            prog = tc.compiled(name, words=refasm.program_words(0))
+        except tc.C.ContractError as e:  # a 64-word test engine
+            dut._log.info("%s: %s", name, e)
+            continue
+        kept = {}
+        for seed in (101, 102):
+            rng = random.Random(seed)
+            bus = tc.traffic(rng, prog, 300)
+            wave = bus.samples()
+            facts = tc.oracle(prog, bus)
+            _, words, got = await referee_on_wave(ls, prog.asm, wave, range(len(wave)), raw_re=r"\bjudge (\d+)\b(?!, flag)")
+            verdicts = [(v["b"], v["m"], "CANT" if v["v"] == "INDET" else v["v"], v["out"]) for v in got]
+            bad = tc.wrong(prog, facts, verdicts)
+            assert not bad, f"{name}: wrong verdicts {bad[:3]}"
+            late, n = tc.missing(prog, bus, facts, verdicts)
+            assert not late, f"{name}: promised and not given {late[:3]}"
+            for (_, v), k in n.items():
+                kept[v] = kept.get(v, 0) + k
+        assert kept.get("PASS", 0) > 20 and kept.get("VIOL", 0) > 0, (name, kept)
+        dut._log.info("%s (%d words): no wrong verdict on the RTL; promised and given: %s", name, words, kept)
 
 
 def _pages_source(words):

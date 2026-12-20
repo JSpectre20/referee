@@ -362,6 +362,8 @@ class Model:
         if not self.all_halted0():
             return False
         self.glob[addr] = word & M16
+        for en in self.eng:  # post-tag diff 5: released until the next passed RUN check
+            en.ran = 0
         return True
 
     def write_engine(self, addr, word, e=0):
@@ -440,7 +442,8 @@ class Model:
 
     def pins(self):
         """-> (uio_out, uio_oe, uo_out_bits): each pin follows its owner, once that owner has had
-        a RUN start since reset (and, with G, the non-PASS pulse pin)."""
+        a RUN start since reset and since the last global-config write (post-tag diff 5), and, with G, the
+        non-PASS pulse pin."""
         uio_out = uio_oe = uo = 0
         for p in range(8):
             owner, mode = self.pin_cfg(p)

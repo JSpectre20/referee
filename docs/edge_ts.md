@@ -70,3 +70,32 @@ cd formal && sby -f edge_ts.sby       # prove, prove8, cover, mutant (must FAIL)
 Generic Yosys synthesis, N = 2, TS_W = 16: about 94 cells, 74 of them flip-flops (about 37 per
 pin: two 16-bit latches, three synchronizer flops, the sticky bit; plus a 2-bit warm-up
 counter shared by all pins).
+
+## Who reads the first synchronizer flop
+
+`s1` is the only flop that samples an asynchronous pin. It has two readers, both clocked by the same edge:
+`s2` (the synchronizer's second stage) and the `missed` flag, whose next value is
+`(s1 ^ s2) & (s2 ^ s3)`: "two transitions in the synchronizer at once", a level that lasted a cycle or
+less. Synthesis (Yosys, this module alone, not the hardened netlist) gives `s1` exactly these two loads
+per pin. A focused review
+(19 December, after an outside review found that an older comment said `s2` was the only reader):
+
+- **Inside the proof's assumptions nothing changes.** The proof assumes a metastable sample settles
+  within one clock cycle (16.7 ns at 60 MHz). Then `s2` and `missed` read the same settled value of
+  `s1`, and `missed` is a function of samples the synchronizer itself holds. The proof also assumes each
+  level lasts at least 4 cycles, and then `missed` never fires at all.
+- **Outside them, the safety net can fail, and that is not covered.** `missed` exists for inputs that
+  break the 4-cycle assumption: a pulse of a cycle or less. If such a pulse also leaves `s1` metastable
+  past the next clock edge, `s2` and `missed` may resolve it differently. `missed` can then fire
+  without need (the verdict becomes CAN'T TELL: safe), or fail to fire for a pulse that should have set
+  it. In the second case the verdict rests on an input the proof excludes, and no claim is made for it.
+- **Metastability exposure.** A second flop reading `s1` roughly doubles the number of flops that can
+  catch a metastable `s1`, and the XOR in front of `missed` takes a fraction of a nanosecond from the
+  settling time. Static timing covers that path. The resulting failure rate has not been computed (it
+  needs the flops' resolution constant from the IHP cell library).
+- **A second synchronizer.** When a judge channel is switched to a `uio` pin, that pin is also sampled
+  by the engines' own input synchronizers (inputs 0-7). A program that reads the pin both ways may see
+  the two disagree for a cycle. That is by design: WAITP on inputs 12-15 reads the judge channels'
+  own synchronizer, so a program that must agree with edge_ts uses those.
+- **Decision:** no change to the logic before the freeze. Moving `missed` to read `s2`/`s3`/a fourth
+  stage would change when it fires, and with it the snapshot alignment, the proofs and their controls.

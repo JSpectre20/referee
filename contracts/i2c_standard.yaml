@@ -1,0 +1,16 @@
+# I2C Standard-mode: the rules of i2c_fast.yaml with the Standard-mode column of the same table. (`tsp`,
+# spikes of up to 50 ns, is a Fast-mode value; here it only makes the chip ignore what such a spike does.)
+name: I2C Standard-mode (100 kHz)
+source: NXP UM10204, table of SDA and SCL timing, Standard-mode
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606, tsp: 50ns}
+lines:
+  SDA: {rise: rc 2200 100e-12, fall: scope 20ns}
+  SCL: {rise: rc 2200 100e-12, fall: scope 20ns}
+rules:
+  tLOW:   {from: SCL fall, to: SCL rise, min: 4700ns, doc: clock low}
+  tHIGH:  {from: SCL rise, to: SCL fall, min: 4000ns, when: [SDA any before SCL rise], doc: clock high}
+  tSUDAT: {from: SDA any, to: SCL rise, min: 250ns, doc: data setup}
+  tSUSTA: {from: SCL rise, to: SDA fall, min: 4700ns, while: SCL high, when: [SDA rise before SCL rise], doc: repeated START setup}
+  tHDSTA: {from: SDA fall, to: SCL fall, min: 4000ns, when: [SCL rise before SDA fall, SDA rise before SDA fall], doc: START hold}
+  tSUSTO: {from: SCL rise, to: SDA rise, min: 4000ns, while: SCL high, doc: STOP setup}
+  tBUF:   {from: SDA rise, to: SDA fall, min: 4700ns, while: SCL high, when: [SCL rise before SDA rise], doc: bus free between STOP and START}

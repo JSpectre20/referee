@@ -84,7 +84,9 @@ module tb_fpga;
   always @(dut.u_chip.ui_in[4]) j_sda_edges = j_sda_edges + 1;
 
   // ---------------------------------------------------------------- host side
-  reg [31:0] pkts[0:255];
+  // 1024: a 512-word image alone is over 550 packets (until 19 December this was 256, and the load
+  // was cut short without a word: the last packet read was an image write, not the RUN)
+  reg [31:0] pkts[0:1023];
   integer npkt;
   reg [7:0] r0, r1;
 
@@ -169,8 +171,13 @@ module tb_fpga;
       $finish;
     end
     npkt = 0;
-    while (npkt < 256 && $fscanf(fd, "%h\n", pkts[npkt]) == 1) npkt = npkt + 1;
+    while (npkt < 1024 && $fscanf(fd, "%h\n", pkts[npkt]) == 1) npkt = npkt + 1;
+    if (!$feof(fd)) begin
+      $display("FAIL: more than 1024 host packets in fpga/sim/out/packets.hex, or a line that is not hex");
+      $finish;
+    end
     $fclose(fd);
+    check(pkts[npkt-1] == 32'h52000100, "the last packet is the RUN of engine 0");
     $display("%0d host packets", npkt);
 
     wait (dut.chip_rst_n === 1'b1);

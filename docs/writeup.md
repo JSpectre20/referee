@@ -430,13 +430,16 @@ The **two-program rule** keeps the primitives general: an instruction that fewer
 programs use is dropped. In the model today the I2C, SPI and UART timing referees share them (the
 UART referee was 23 words on 17 November; the SPI referee is 50).
 
-**Planned (not built): a rule-table front end.** Each stateless rule becomes one row of a table:
-trigger edge, optional level qualifier, reference edge, minimum or maximum, the bound in
-nanoseconds, and the specification level at each end. The assembler generates the stateless referee
-and its guard bands from the table. The I2C and SPI referees are to be re-expressed as tables, and
-the generated programs must pass the same tests; rules that need state stay hand-written and are
-labelled as such. The time-boxed firmware proof is to target the generated template (sound for any
-channels and bound), not one hand-written program; a bounded proof is the honest fallback.
+**A rule-table front end: the contract compiler** (built 16 December; [`contracts.md`](contracts.md)).
+Each rule is one row of a table: the edge an interval starts at, the edge that ends it, a minimum or a
+maximum, levels that must hold, and conditions on the order of edges. `tools/contract.py` generates the
+stateless referee and its guard bands, and a certificate: which true intervals are sure to be answered
+on the declared bus, and which rules cannot be judged, with the reason. The SPI and UART tables pass the
+hand-written referees' own tests: on UART with the same counts of PASS and VIOLATION, on SPI with fewer violations found
+(1,554 against 2,164 of 9,288 events), because the generated program has guard bands and the hand-written
+one assumes perfect edges, and because it is slower (about 1.5 MHz of SCK against 2.1). What it cannot
+express: a clock period (the chip keeps one timestamp per line and direction) and rules that need state.
+All of this is tested, not proved; a proof for the generated template is not done.
 
 **Planned (after the 30 December RTL freeze): 4-5 new referees written from datasheets as tables**,
 on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
@@ -741,19 +744,49 @@ precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the
 **A sealed held-out round** (from 5 January). The pool of 24 protocols is public and was fixed on
 11 December; a public randomness beacon draws 8 of them on 5 January
 ([`heldout/README.md`](../heldout/README.md)). Every drawn protocol gets a speaking program and a referee, written against the
-frozen chip, and every miss is reported. Also in that window: the rule-table front end (section 7)
-and the time-boxed firmware proof.
+frozen chip, and every miss is reported. The contract compiler (section 7) is
+the tool for it. Also in that window: the time-boxed firmware proof.
 
-**A head-to-head sweep** (software, planned). One interval is swept across a limit in sub-cycle
-steps, at random sampling phases, and judged two ways: by the Referee model, and by a naive
-one-tick, two-valued baseline that we write for the comparison (not any other entry's design). The
-report will give, for each, the number of wrong verdicts and the width of the band where Referee
-says CAN'T TELL. What we expect, still to be measured: wrong verdicts from the baseline near the
-limit, none from Referee, and CAN'T TELL only for true intervals within 4 cycles of the limit
-(measured within 2).
+**The accuracy sweep** (17 December; simulation of the reference model, `tools/sweep.py`). One interval,
+a 1,300 ns minimum, is swept across its limit in steps of 0.1 clock cycle at random sampling phases, 200
+trials a step. The same samples are judged by the Referee (a program from the contract compiler) and by
+three two-valued baselines that we wrote for the comparison (not any other entry's design): a counter
+that passes from the limit on, one that forgives a tick, and one that demands a tick more.
 
-**Real-device traces** (software, planned). Public logic-analyser recordings of real I2C, SPI and
-UART parts, run through the referee model, with a verdict table per rule.
+| Judge | 1 ns edges: wrong of 20,200 | I2C edges: wrong of 80,200 |
+| --- | --- | --- |
+| Referee | **0** (CAN'T TELL 10,026, all within 3.05 cycles of the limit) | **0** (CAN'T TELL 28,036, within 11.45 cycles) |
+| counter | 1,061 | 4,269 |
+| one tick lenient | 3,034 | 6,259 |
+| one tick strict | 944 | 2,839 |
+
+No choice of threshold removes the errors. On the same trials the best one of all is wrong 944 times on the
+fast bus (limit + 1) and 2,674 times on the I2C bus (limit + 2). A yes / no judge can be made safe on one side
+only: with a threshold of limit + 8 it never passes a violation on the I2C bus, and rejects 11,775 good
+intervals. The I2C bus's slow edges add several cycles of doubt, which the Referee's guard band declares and a
+plain counter ignores. The price of the third answer is the CAN'T TELL column. The counts depend on how wide a range is swept: they show where the errors are, not how often a real
+bus would meet them. Chart: [`results/sweep.svg`](results/sweep.svg).
+
+**The timing sweep** (17 December; `tools/shmoo.py`, chip test `timing_sweep_finds_a_devices_limit`, RTL
+simulation). What a lab calls a shmoo, with both engines of one chip: the Player sends low pulses, one clock
+cycle longer each step, eight of each, and samples whether the device under test accepted them; the Referee
+measures the same pin; the host steps the sweep and draws the conclusion. A measurement is less than 2 cycles
+from the time between the moments the pad switched (the proved part), so the device's limit lies between the
+longest refused measurement minus 2 cycles and the shortest accepted one plus 2, if the device has one limit.
+In the test a simulated device with a limit of 246.8 ns was found to lie between 200.0 and 283.3 ns. Three
+faults of the first versions are worth keeping here, all of them a confident wrong answer: on a chip variant
+without min / max counters it read zeros and said that the device's claim "holds"; a byte left by an
+interrupted run shifted every answer by a step; and with nothing connected a stuck answer line gave a
+verdict. The first we found, the other two an independent review. All three are errors or CAN'T TELL now.
+
+**Recordings of real parts** (17 December; `tools/capture.py`, [`captures.md`](captures.md)). Seven public
+sigrok recordings of I2C and UART buses, judged by the reference model with the recording's own sample period
+in the guard band: 14,960 PASS, each borne out by the recording, no VIOLATION, 925 CAN'T TELL. In two of them
+the host's clock sits at the limit, where a plain counter reports 153 violations. 13 of those are short by
+less than a sample, if the analyser's clock is exact; the Referee does not see a violation that small.
+
+**More real-device traces** (software, planned): SPI. The public SPI recordings that are fast enough are of
+parts with limits far below one 60 MHz clock cycle, so a slower part is needed.
 
 **The FPGA board run** (planned). The ZedBoard build judging a real I2C bus driven by the Zynq's own
 controllers, with the ILA capture, the verdicts and the checker's result kept in `fpga/runs/`.

@@ -48,8 +48,11 @@ jobs:
       - name: Generated files are up to date with isa.yaml
         run: python3 tools/isagen.py --check
 
+      - name: Install sigrok (the outside decoder of the protocol tests)
+        run: sudo apt-get update && sudo apt-get install -y sigrok-cli
+
       - name: Generator, assembler and model tests
-        run: cd test && pytest tools -v
+        run: cd test && SIGROK_REQUIRED=1 pytest tools -v
 
   lockstep:
     runs-on: ubuntu-24.04

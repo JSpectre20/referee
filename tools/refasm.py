@@ -634,6 +634,8 @@ def global_image(pins=None, mux=None, engines=2, g=None):
         gpin, glen, gvo = g
         w[7] = (1 << 15) | (int(bool(gvo)) << 14) | ((glen - 1) << 4) | gpin
     for p, (owner, mode) in pins.items():
+        if mode not in (0, 1, 2):  # (mode 3 is reserved: the RTL would drive it like open drain, but no HALT releases it)
+            raise ValueError(f"pin {p}: mode {mode} is reserved (0 input, 1 push-pull, 2 open-drain)")
         nib = (owner << 2) | mode
         w[2 + p // 4] |= nib << (4 * (p % 4))
     for ch, src in enumerate(mux):
