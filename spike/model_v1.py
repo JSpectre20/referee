@@ -180,7 +180,11 @@ class EdgeTs:
             else:
                 self.age[i] = min(self.age[i] + 1, AGE_MAX)
         self.ts, self.stale, self.last_fall = ts, stale, last
-        self.missed = [0] * 4 if clear_missed else missed
+        # As src/edge_ts.v: a miss detected in the clearing cycle itself wins over the clear (a real
+        # missed edge is not hidden by the RUN that starts in the same cycle).
+        armed = self.warm == 3
+        new = [int(armed and (self.s1[i] ^ self.s2[i]) and (self.s2[i] ^ self.s3[i])) for i in range(4)]
+        self.missed = new if clear_missed else missed
         # v1 (M): RUN clears "seen since RUN" (an edge latched in the RUN cycle itself counts as seen)
         self.seen = [[int(pulses[i][e]) for e in (0, 1)] for i in range(4)] if clear_missed else seen
         self.s3, self.s2, self.s1 = list(self.s2), list(self.s1), list(raw)
