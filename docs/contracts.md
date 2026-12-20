@@ -66,6 +66,15 @@ answer is missing or CAN'T TELL, not wrong. Three kinds of rule stand out:
 It also gives the program's speed: how close together events may come before one is lost (a lost event is
 counted, and never misjudged).
 
+`python3 tools/envelope.py contracts/spi.yaml` prints all of this for one contract: per rule, the true
+intervals that are sure to get PASS or VIOLATION, the gaps where no answer is promised, the rules the chip
+cannot judge and why, the program's size and its speed. The two snapshot slots allow close pairs of
+events as long as every three events in a row span at least twice the slowest handler's cycles; the
+rules' own conditions and the host's reading of the verdicts are checked separately. `--clock-ppm`,
+`--skew-ns` and `--edge-ns` recompile the contract for a different bus, and `--split` compiles each rule
+in its own pass. All 17 contracts: the [worked SPI example and table](results/envelope.md) and the
+[JSON catalog](results/envelope.json).
+
 ## How it is checked
 
 `test/tools/test_contract.py` has an oracle written from the definition above; it shares only the
