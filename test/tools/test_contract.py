@@ -218,8 +218,10 @@ def wrong(prog, facts, verdicts):
     return bad
 
 
-def promised(prog, bus, facts):
-    """The facts the certificate promises an answer for, with the answer: only what its text says."""
+def answerable(prog, bus, facts):
+    """The facts for which the certificate's conditions hold: no event near them can be lost, every `needs` is met, no
+    edge involved has a level beside it that is too short to trust, no other line's edge is too close. Whether an
+    answer is then certain depends on the length of the interval alone (`promised`)."""
     cert = {r["rule"]: r for r in prog.cert["rules"]}
     ev = sorted(e["cyc"] for e in bus.edges if (e["line"], e["dir"]) in prog.armed)
     space = prog.cert["event_cycles"] + 3  # (3: what edge shapes and sampling can take off a gap)
@@ -230,13 +232,10 @@ def promised(prog, bus, facts):
     long_ns = max(prog.cert["short_ns"].values())
     out = []
 
-    def span(x, s):
-        return x is not None and x[0] <= s * 1e9 and (x[1] is None or s * 1e9 <= x[1])
     for f in facts:
         r, e = f["r"], f["e"]
         row, c = cert[r.name], e["cyc"]
-        want = "PASS" if span(row["pass_ns"], f["S"]) else "VIOL" if span(row["violation_ns"], f["S"]) else None
-        if want is None or any(c - 400 < z < c + 2 * space for z in crowded):
+        if any(c - 400 < z < c + 2 * space for z in crowded):
             continue
         needs = [re.search(r"(least|most) ([\d.e+-]+) ns", n).groups() for n in row["needs"]]
         if any((g * 1e9 < float(n)) if w == "least" else (g * 1e9 > float(n)) for (w, n), g in zip(needs, f["gaps"])):
@@ -254,6 +253,20 @@ def promised(prog, bus, facts):
             short |= any(abs(q["first"] - e["first"]) < row["clear_ns"] * 1e-9 and not (r.at is r.to and q is f["x"])
                          for ln, es in per.items() if ln != e["line"] for q in es)
         if not short:
+            out.append(f)
+    return out
+
+
+def promised(prog, bus, facts):
+    """The facts the certificate promises an answer for, with the answer: only what its text says."""
+    cert, out = {r["rule"]: r for r in prog.cert["rules"]}, []
+
+    def span(x, s):
+        return x is not None and x[0] <= s * 1e9 and (x[1] is None or s * 1e9 <= x[1])
+    for f in answerable(prog, bus, facts):
+        row = cert[f["r"].name]
+        want = "PASS" if span(row["pass_ns"], f["S"]) else "VIOL" if span(row["violation_ns"], f["S"]) else None
+        if want is not None:
             out.append((f, want))
     return out
 

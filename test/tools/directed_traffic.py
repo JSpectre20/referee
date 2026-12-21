@@ -44,11 +44,13 @@ def _timed(bus):
 
 def count(prog, bus):
     """{(rule, answer): how many} over one wave: PASS and VIOL by the certificate's promise. BAND: the interval is
-    within one clock cycle of the middle between the two promises, so the chip's uncertainty covers the limit."""
+    within one clock cycle of the middle between the two promises, so the chip's uncertainty covers the limit, and
+    the promise's other conditions hold. (Without them the program may rightly give no answer at all: beside a
+    level too short to trust, PS/2's clock-high rule stayed silent, and no CAN'T TELL was seen.)"""
     facts, got = tc.oracle(prog, _timed(bus)), {}
     for f, want in tc.promised(prog, bus, facts):
         got[(f["r"].name, want)] = got.get((f["r"].name, want), 0) + 1
-    for f in facts:
+    for f in tc.answerable(prog, bus, facts):
         mid = middle(prog, f["r"].name)
         if mid is not None and abs(f["S"] - mid) < 1 / tc.F:
             got[(f["r"].name, "BAND")] = got.get((f["r"].name, "BAND"), 0) + 1
