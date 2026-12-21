@@ -20,7 +20,9 @@ high since RUN did rise, before everything seen since); a rule whose own `from` 
 has nothing to measure.
 
 THE PROGRAM IS STATELESS: every verdict comes from the one snapshot of the event being handled, so a
-lost or unclear event costs its own verdicts and can never make a later one wrong. Whatever the
+lost or unclear event costs its own verdicts and can never make another one wrong. (It can cost the verdict
+before it too: the last JUDGE of an event comes right after the REL that brings in the next snapshot, and if
+an event was lost before that one, the chip's poison is set by then: CAN'T TELL.) Whatever the
 snapshot cannot settle is skipped: two edges too close to order (flags A and W), a condition that is
 not certain (JUDGE as a branch), a level too short to trust (the taint).
 
@@ -776,6 +778,7 @@ class Program:
                     f"  `needs` names, all of those edges since RUN, and the later edge of a `needs` at most {self.ns(M_SPAN - 8) / 1000:.0f} us old.",
                     f"  Events (every edge the program wakes up for): none is lost while any three in a row take {2 * c['event_ns']:g} ns",
                     f"  or more ({2 * c['event_cycles']} cycles; two may be as close as they like: the chip queues two).",
+                    "  Closer, an event may be lost, and the loss may also turn the verdict just before it into CAN'T TELL.",
                     "    cycles per event: " + ", ".join(f"{k} {v}" for k, v in c["cycles_per_event"].items())]
             for v in c["speed"]:
                 out.append(f"    {v['line']} at its own limits: a high and a low in {v['limit_ns']:g} ns; the program needs {v['needs_ns']:g} ns: " +

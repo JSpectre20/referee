@@ -50,7 +50,9 @@ bare number is still a number of cycles.
 ## What comes out
 
 **The program keeps no state.** Every verdict comes from one snapshot, so an event that is lost or
-unclear costs its own verdicts and cannot make a later one wrong. What a snapshot cannot settle is
+unclear costs its own verdicts and cannot make another one wrong. A lost event (three events closer together
+than the certificate's "none is lost" time) can also turn the verdict just before it into CAN'T TELL: the
+program frees its snapshot one instruction before its last `judge`. What a snapshot cannot settle is
 skipped: edges of two lines too close to order, a condition that is not certain, a level so short that it
 may be a spike.
 

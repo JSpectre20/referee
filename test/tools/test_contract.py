@@ -223,6 +223,8 @@ def promised(prog, bus, facts):
     cert = {r["rule"]: r for r in prog.cert["rules"]}
     ev = sorted(e["cyc"] for e in bus.edges if (e["line"], e["dir"]) in prog.armed)
     space = prog.cert["event_cycles"] + 3  # (3: what edge shapes and sampling can take off a gap)
+    # an event may be lost when three come closer than this. That costs the events near it before and after: a loss
+    # poisons, and the verdict on an event may still be on its way when a later one is lost (at most two handlers)
     crowded = [z for x, z in zip(ev, ev[2:]) if z - x < 2 * space]
     per = {ln: [e for e in bus.edges if e["line"] == ln] for ln in bus.lines}
     long_ns = max(prog.cert["short_ns"].values())
@@ -234,7 +236,7 @@ def promised(prog, bus, facts):
         r, e = f["r"], f["e"]
         row, c = cert[r.name], e["cyc"]
         want = "PASS" if span(row["pass_ns"], f["S"]) else "VIOL" if span(row["violation_ns"], f["S"]) else None
-        if want is None or any(c - 400 < z < c + 3 for z in crowded):
+        if want is None or any(c - 400 < z < c + 2 * space for z in crowded):
             continue
         needs = [re.search(r"(least|most) ([\d.e+-]+) ns", n).groups() for n in row["needs"]]
         if any((g * 1e9 < float(n)) if w == "least" else (g * 1e9 > float(n)) for (w, n), g in zip(needs, f["gaps"])):
@@ -314,6 +316,34 @@ def test_no_verdict_is_wrong_and_every_promise_is_kept(name):
     for row in prog.cert["rules"]:
         for key, v in (("pass_ns", "PASS"), ("violation_ns", "VIOL")):
             assert row[key] is None or kept.get((row["rule"], v), 0) >= 3, (row["rule"], v, kept)
+
+
+def test_a_lost_event_can_cost_the_verdict_before_it_but_never_make_it_wrong():
+    """SPI: one clock high of 140 ns, then three more edges too close together, so that one is lost. Depending on
+    where the program's own waiting loop is, the verdict on that clock high comes out before the loss is known
+    (VIOLATION) or right after (CAN'T TELL, poisoned): the program issues REL one instruction before its last
+    JUDGE. Never PASS. Found by the directed traffic of Q-22 on the RTL; the certificate says it."""
+    prog, F_NS, seen = compiled("spi"), F / 1e9, set()
+    tch, high = prog.idx["tCH"], round(140 * F_NS)
+    cs, sck = prog.c.ch("CS"), prog.c.ch("SCK")
+
+    def wave(shift, crowd):
+        runs = [(1, 0, 200 + shift), (0, 0, 60), (0, 1, high), (0, 0, 9)]
+        runs += [(0, 1, 5), (0, 0, 5), (0, 1, 400)] if crowd else [(0, 0, 400)]
+        out = [[1] * sum(n for *_, n in runs) for _ in prog.c.lines]
+        for ch, k in ((cs, 0), (sck, 1)):
+            out[ch] = [lv for r in runs for lv in [r[k]] * r[2]]
+        return out
+
+    class Edges:  # (run() maps verdicts to edges only for its other callers)
+        lines, edges = prog.c.lines, []
+    for shift in range(24):
+        for crowd in (False, True):
+            verdicts, lost = run(prog, Edges, wave(shift, crowd))
+            first = next(v for b, m, v, *_ in verdicts if b == tch)
+            assert first == "VIOL" if not crowd else first in ("VIOL", "CANT") and lost, (shift, crowd, first)
+            seen.add((crowd, first))
+    assert (True, "CANT") in seen and "may also turn the verdict just before it into CAN'T TELL" in prog.text()
 
 
 @pytest.mark.parametrize("name", NAMES)
