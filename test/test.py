@@ -1636,6 +1636,110 @@ async def load2_from_the_command_line_judges_a_line_that_rests_low(dut):
 
 
 @cocotb.test(skip=GL)
+async def the_same_bytes_with_three_stop_bits(dut):
+    """tools/experiment_stop_bit.py on the chip: one load of both engines, then the same two UART bytes three
+    times, with a stop bit of four fifths of a bit, of 98% (the limit) and of a whole bit between them. An
+    ordinary UART decoder, on the level of the pad, accepts all three. The Referee streams what is not a PASS:
+    exactly one VIOLATION, exactly one CAN'T TELL, nothing."""
+    import experiment_stop_bit as demo
+    h = await start(dut)
+    task = cocotb.start_soon(loopback(dut))
+    glob, _, prog = demo.images()
+    import contract
+    prog = contract.Program(contract.Contract(demo.CONTRACT.read_text()), words=host.refasm.program_words(0), report="nonpass")
+    player = assemble(demo.PROGRAM.read_text(), 1)
+    for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: player}):
+        await h.must(p)
+    slot, wave = prog.idx[demo.RULE], []
+
+    async def record():
+        while True:
+            await FallingEdge(dut.clk)
+            wave.append(int(dut.uio_out.value) & int(dut.uio_oe.value) & 1)
+
+    async def transmit(variant):
+        for byte in (variant, *demo.DATA):
+            await push_in(h, byte, e=1)
+        assert await pop_out(h, e=1) == 0
+        await ClockCycles(dut.clk, 200)
+    try:
+        assert await run_engine(h, 1)
+        await Timer(1, unit="us")
+        assert await run_engine(h, 0)
+        await transmit(2)  # (the first edge after the RUN has nothing before it: CAN'T TELL, once)
+        await h.drain()
+        for variant, (length, want) in enumerate(zip(demo.STOPS, demo.WANT, strict=True)):
+            await h.must(host.pkt_stats_clear(slot))
+            wave.clear()
+            rec = cocotb.start_soon(record())
+            await transmit(variant)
+            rec.cancel()
+            level = [1] * 600 + wave + [1] * 6000
+            assert demo.uart_bytes(level) == [(b, True) for b in demo.DATA], "an ordinary decoder accepts it"
+            assert demo.stop_bit(level)[1] == length
+            got = [v for v, _ in host.split_verdicts(await h.drain())]
+            assert [v["verdict"] for v in got] == ([] if want == "PASS" else [want]), (variant, got)
+            assert all(v["b"] == slot and not (v["FX"] or v["FY"] or v["ORD"] or v["TAG"] or v["P"]) for v in got), got
+            s = await h.stats(slot)
+            assert (s["viol"], s["indet"]) == (int(want == "VIOLATION"), int(want == "INDETERMINATE")) and s["pass"] >= 13, s
+            assert s["min"] == min(length, 521), s
+            dut._log.info("stop bit %d cycles: decoded %s, Referee %s", length, demo.uart_bytes(level), want)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def a_blinded_line_is_named_and_recovered(dut):
+    """tools/health.py's check and recovery, packet by packet, on the chip: SPI at a legal rate, one pulse of one
+    clock on SCK, the same traffic again. On a chip with the `missed` flags ('Q' 0 3, post-tag diff 7) the host
+    learns which line it is; on one without, that it cannot be known. After the RUN it judges again, and the
+    counters have gone on."""
+    import contract
+    h = await start(dut)
+    cs, sck = 0x10, 0x20
+    dut.ui_in_pins.value = 0x80 | cs
+    prog = contract.Program(contract.Contract((ROOT / "contracts/spi.yaml").read_text()), words=host.refasm.program_words(0), report="none")
+    await h.load(host.refasm.global_image({}), prog.asmb.image(prog.words))
+    assert await h.run()
+
+    async def level(pins, cycles):
+        await FallingEdge(dut.clk)
+        dut.ui_in_pins.value = 0x80 | pins
+        await ClockCycles(dut.clk, cycles)
+
+    async def frame():
+        await level(0, 60)
+        for _ in range(16):
+            await level(sck, 24)
+            await level(0, 35)
+        await level(0, 30)
+        await level(cs, 120)
+
+    async def tch():
+        s = await h.stats(prog.idx["tCH"])
+        return s["pass"], s["viol"], s["indet"]
+    has_flags = hasattr(dut.user_project.u_host, "missed")
+    ask = bytes([0x51, 0, 3, 0])
+    await frame()
+    assert await tch() == (16, 0, 0)
+    status, flags, _ = await h.transact(ask)
+    assert (status, flags) == ((host.ACK, 0) if has_flags else (host.NAK, 0x51))
+    await level(cs | sck, 1)
+    await level(cs, 60)
+    await frame()
+    assert await tch() == (16, 0, 16), "blinded: the same legal clocks get CAN'T TELL"
+    status, flags, _ = await h.transact(ask)
+    assert (status, flags) == ((host.ACK, 1 << prog.c.ch("SCK")) if has_flags else (host.NAK, 0x51))
+    await h.must(host.pkt_run(False))
+    assert await h.run()
+    await frame()
+    assert await tch() == (32, 0, 16), "it judges again, and the counters went on"
+    if has_flags:
+        assert await h.must(ask) == 0
+    dut._log.info("'Q' 0 3 on this chip: %s", "yes" if has_flags else "no")
+
+
+@cocotb.test(skip=GL)
 async def onewire_spoken_and_judged(dut):
     sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
     import test_proto_onewire as tp
