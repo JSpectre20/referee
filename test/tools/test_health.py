@@ -329,7 +329,12 @@ def test_the_start_orders_in_the_index_blind_no_line():
         assert p["start"]["order"] in host.START_ORDERS and p["start"]["why"], p["id"]
         pins, mux = host.pin_config(p["pins"], host.PLAYER), host.mux_config(p["mux"])
         prog = C.Program(C.Contract((ROOT / p["contract"]).read_text()), words=WORDS)
-        img = {0: prog.asmb.image(prog.words), 1: host.assemble((ROOT / p["speaks"]).read_text(), equ=p.get("equ"), engine=1)[0]}
+        try:
+            player = host.assemble((ROOT / p["speaks"]).read_text(), equ=p.get("equ"), engine=1)[0]
+        except refasm.AsmError as e:  # (a small variant's Player: CAN needs 225 words)
+            assert "holds" in str(e) and refasm.program_words(1) < 512, e
+            continue
+        img = {0: prog.asmb.image(prog.words), 1: player}
         pull = sum(1 << q for q, (_, mode) in pins.items() if mode == 2)  # open drain: pulled up; push-pull: low until driven
         if p["id"] in ("sent", "can"):
             pull |= 1  # (their line rests high)
