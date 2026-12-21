@@ -44,3 +44,6 @@ formal/engine_*/
 test/engine/sim_build
 test/tools/__pycache__
 tools/__pycache__
+
+# the host tool's monitoring log (referee_host.py recover)
+referee_log.jsonl

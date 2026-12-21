@@ -1576,6 +1576,65 @@ async def ws2812_spoken_and_judged(dut):
     finally:
         task.cancel()
 
+def from_the_command_line(*args):
+    """What `referee_host.py ARGS` sends, in order: packets (bytes) and waits (seconds). The tool runs as
+    it is; only its serial port is replaced, by one that says yes to everything."""
+    import time
+    sent, sleep, port = [], time.sleep, host.Referee
+
+    class Recorder(host.Referee):
+        def __init__(self, _port, engine=0):
+            self.e = engine
+
+        def transact(self, pkt, extra=0):
+            sent.append(bytes(pkt))
+            return True, 0, b""
+    host.Referee, time.sleep = Recorder, sent.append
+    try:
+        host.main(["--port", "none", *args])
+    finally:
+        host.Referee, time.sleep = port, sleep
+    return sent
+
+
+async def loopback(dut):
+    """uio[0] reads back what the chip drives; pulled low while nobody drives it."""
+    while True:
+        await First(Edge(dut.uio_out), Edge(dut.uio_oe))
+        await Timer(1, unit="ns")
+        dut.uio_in_pins.value = int(dut.uio_out.value) & int(dut.uio_oe.value) & 1
+
+
+@cocotb.test(skip=GL)
+async def load2_from_the_command_line_judges_a_line_that_rests_low(dut):
+    """`load2 contracts/ws2812.yaml firmware/protocols/ws2812_tx.s --pin1 0:pp --mux 0:uio0 --run`, packet by
+    packet as the tool sends it, then one pixel. DIN is push-pull and rests low: it is high for one clock when
+    the Player starts, and a Referee that already watched would be blinded (until 21 December load2 started it
+    first: 0 PASS, 48 CAN'T TELL). The counters must show every bit judged, and with the default reporting no
+    verdict is dropped."""
+    h = await start(dut)
+    task = cocotb.start_soon(loopback(dut))
+    pair = [str(ROOT / "contracts/ws2812.yaml"), str(ROOT / "firmware/protocols/ws2812_tx.s"), "--pin1", "0:pp", "--mux", "0:uio0"]
+    try:
+        for step in from_the_command_line("load2", *pair, "--run"):
+            if isinstance(step, bytes):
+                await h.must(step)
+            else:
+                await Timer(round(step * 1e9), unit="ns")
+        for byte in (1, 0x12, 0x34, 0x56):
+            await push_in(h, byte, e=1)
+        assert await pop_out(h, e=1) == 0, "the frame was sent whole"
+        import contract
+        prog = contract.Program(contract.Contract(Path(pair[0]).read_text()), words=host.refasm.program_words(0))
+        got = {r: (s["pass"], s["viol"], s["indet"]) for r, s in (await rule_counts(h, prog)).items()}
+        assert got == dict(high_min=(24, 0, 0), high_max=(24, 0, 0), low_min=(23, 0, 0), low_max=(23, 0, 0), reset=(0, 0, 0)), got
+        st = await engine_status(h, 0)
+        assert st["running"] and not st["verdict_ovf"], st
+        assert await h.drain() == [], "nonpass: no PASS verdict is streamed"
+    finally:
+        task.cancel()
+
+
 @cocotb.test(skip=GL)
 async def onewire_spoken_and_judged(dut):
     sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))

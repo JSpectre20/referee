@@ -1,0 +1,363 @@
+# SPDX-License-Identifier: Apache-2.0
+"""tools/health.py and the host tool's start order, reporting and recovery, against the reference model behind
+the host port's packets: a chip with the `missed` flags ('Q' 0 3, post-tag diff 7) and one without."""
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import contract as C  # noqa: E402
+import health  # noqa: E402
+import referee_host as host  # noqa: E402
+import refasm  # noqa: E402
+from refmodel import Model  # noqa: E402
+
+SPI = ROOT / "contracts" / "spi.yaml"
+WORDS = refasm.program_words(0)
+
+
+class Chip(host.Referee):
+    """host.Referee with the reference model instead of a serial port (the packets a monitor uses)."""
+
+    def __init__(self, register=True, refuse_run=False):
+        self.m, self.register, self.refuse_run, self.sent, self.e = Model(), register, refuse_run, [], host.REFEREE
+        self.line = {"CS": 1, "SCK": 0, "MOSI": 0}
+        self.after_run = None
+
+    def step(self, n=1):
+        ui = 0x80 | self.line["CS"] << 4 | self.line["SCK"] << 5 | self.line["MOSI"] << 6
+        for _ in range(n):
+            self.m.step(ui, 0)
+
+    def level(self, n, **lines):
+        self.line.update(lines)
+        self.step(n)
+
+    def transact(self, pkt, extra=0):
+        self.sent.append(bytes(pkt))
+        m, (cmd, a, b, c) = self.m, pkt
+        self.step(40)  # (a packet takes time on the wire)
+        ok, nak = lambda d=0, rest=b"": (True, d, rest), (False, cmd, b"")
+        if cmd == 0x47:
+            m.write_global(a, b << 8 | c)
+            return ok(a)
+        if cmd == 0x48:
+            self.bank = c if b else self.bank
+            return ok()
+        if cmd in (0x57, 0x77):
+            m.write_engine(self.bank << 8 | a, b << 8 | c, int(cmd == 0x77))
+            return ok(a)
+        if cmd == 0x43:
+            m.set_crc(a, b << 8 | c)
+            return ok(a)
+        if cmd == 0x52:
+            if not b:
+                m.halt(a)
+                self.step()
+                return ok()
+            if self.refuse_run or not m.run(a):
+                return nak
+            self.step(WORDS + 60)
+            if self.after_run:
+                self.after_run()
+            return ok(1) if m.eng[a].state == "running" else nak
+        if cmd == 0x72:  # an image read: refused unless halted
+            return ok() if m.eng[a - 1].state == "halted" else nak
+        if cmd == 0x51:
+            if b == 3:
+                return ok(sum(f << i for i, f in enumerate(m.edge.missed))) if self.register else nak
+            assert b == 0
+            st = m.status(a) << 1 & 0xFF
+            m.status_clear(a)
+            return ok(st)
+        if cmd == 0x53:
+            m.stats_latch(b)
+            return ok(b)
+        if cmd == 0x73:
+            w = m.stats_read(b)
+            return ok(w >> 8 if c else w & 0xFF)
+        if cmd == 0x5A:
+            m.stats_clear(b)
+            return ok(b)
+        if cmd == 0x44:
+            slots = [m.verdict_pop() for _ in range(min(8, len(m.ref.fifo_v)))]
+            return ok(len(slots), b"".join(bytes([s >> 8, s & 0xFF]) for s in slots))
+        raise AssertionError(f"unexpected packet {pkt.hex()}")
+
+    # -- the bus -----------------------------------------------------------------------------
+    def frame(self, high, clocks=40):
+        self.level(60, CS=0)
+        for _ in range(clocks):
+            self.level(high, SCK=1)
+            self.level(35, SCK=0)
+        self.level(30)
+        self.level(100, CS=1)
+
+    def spike(self, name):
+        rest = self.line[name]
+        self.level(1, **{name: 1 - rest})
+        self.level(60, **{name: rest})
+
+    def state(self):
+        """All that a read could change by mistake."""
+        r = self.m.ref
+        return ([list(s) for s in r.stats], dict(r.sticky), list(r.fifo_v), list(r.edge.missed), r.lost, r.state)
+
+
+def monitor(register=True, report="none", **kw):
+    chip = Chip(register, **kw)
+    prog = C.Program(C.Contract(SPI.read_text()), words=WORDS, report=report)
+    chip.bank = 0
+    for p in host.load_packets(refasm.global_image(), prog.asmb.image(prog.words)):
+        chip.must(p)
+    chip.step(200)
+    assert chip.transact(host.pkt_run(True))[0]
+    return chip, health.Watched(SPI)
+
+
+LEGAL, AT_LIMIT = 24, 15  # clock high, cycles: 400 ns, and exactly the 250 ns limit
+
+
+@pytest.mark.parametrize("report", ["none", "all"])
+def test_check_names_the_line_and_changes_nothing(report):
+    chip, w = monitor(report=report)
+    chip.frame(LEGAL)
+    chip.m.eng[0].sticky["IN_UNDERRUN"] = 1
+    before = chip.state()
+    assert health.check(chip, w)["state"] == "OK"
+    chip.spike("SCK")
+    blind = health.check(chip, w)
+    assert blind["state"] == "BLIND" and blind["lines"] == ["SCK"] and "not reliable" in blind["reason"]
+    after = chip.state()
+    assert after[3] == [0, 1, 0, 0] and after[:3] + after[4:] == before[:3] + before[4:]
+    chip.spike("CS")
+    assert health.check(chip, w)["lines"] == ["CS", "SCK"]
+
+
+def test_traffic_at_the_limit_is_not_called_blind():
+    """Nothing but CAN'T TELL, for ever, from a monitor that works: a count of CAN'T TELL must not decide."""
+    for register, want in ((True, "OK"), (False, "UNKNOWN")):
+        chip, w = monitor(register)
+        for _ in range(3):
+            chip.frame(AT_LIMIT)
+        c = health.counters(chip, w)["tCH"]
+        assert c["pass"] == c["viol"] == 0 and c["indet"] >= 100
+        assert health.check(chip, w)["state"] == want
+        r = health.probe(chip, w, sleep=lambda s: [chip.frame(AT_LIMIT) for _ in range(2)])
+        assert r["state"] == want and not r["signs"], r
+        assert [n.split(":")[0] for n in r["notes"]] == ["tSU"], "MOSI never moved: said, but no alarm"
+
+
+def test_an_old_chip_is_unknown_never_ok():
+    chip, w = monitor(register=False)
+    chip.frame(LEGAL)
+    r = health.check(chip, w)
+    assert r["state"] == "UNKNOWN" and "cannot report" in r["reason"]
+    chip.spike("SCK")
+    assert health.check(chip, w)["state"] == "UNKNOWN"
+    quiet = health.probe(chip, w, sleep=lambda s: None)
+    assert quiet["state"] == "UNKNOWN" and "no new verdict" in quiet["reason"]
+
+
+@pytest.mark.parametrize("report", ["none", "all"])
+@pytest.mark.parametrize("before", [LEGAL, AT_LIMIT])
+def test_the_probe_sees_a_blinded_clock_on_an_old_chip(before, report):
+    """Also after traffic at the limit, where the counters, min and max of a blinded monitor and of a healthy
+    one are the same until they are cleared, and old headers fill the FIFO."""
+    chip, w = monitor(register=False, report=report)
+    chip.frame(before)
+    chip.spike("SCK")
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(before) for _ in range(2)])
+    assert r["state"] == "SUSPECTED" and "SCK" in r["lines"] and any(s.startswith("tCH") for s in r["signs"]), r
+    assert r["before"]["tCH"]["pass" if before == LEGAL else "indet"] > 0, "what it cleared is in the answer"
+
+
+def test_the_probe_sees_rules_that_went_silent():
+    """CS blinded: the clock-high rule goes on with PASS, three other rules answer nothing at all."""
+    chip, w = monitor(register=False)
+    chip.frame(LEGAL)
+    for _ in range(8):
+        chip.frame(LEGAL, clocks=2)
+    chip.spike("CS")
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(LEGAL, clocks=8) for _ in range(2)])
+    assert r["after"]["tCH"]["pass"] > 0 and r["after"]["tCL"]["pass"] == 0
+    assert r["state"] == "SUSPECTED" and any("tCL: no verdict any more" in s for s in r["signs"]), r
+
+
+def test_the_probe_finds_nothing_on_a_healthy_old_chip():
+    chip, w = monitor(register=False, report="all")
+    chip.frame(LEGAL)
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(LEGAL) for _ in range(2)])
+    assert r["state"] == "UNKNOWN" and not r["signs"] and "no sign" in r["reason"], r
+
+
+def test_a_line_that_stands_still_is_not_an_alarm_but_a_blinded_one_beside_it_is():
+    """MOSI has not moved since the RUN (constant data): every tSU verdict is invalid on a healthy chip. Only a
+    note. A blinded SCK in the same traffic is a sign, by the rule on SCK alone. (Once MOSI has moved, a long
+    rest is no problem: the chip knows its last edge is old, and tSU passes.)"""
+    chip, w = monitor(register=False)
+    chip.frame(LEGAL)
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(LEGAL) for _ in range(2)])
+    assert r["state"] == "UNKNOWN" and not r["signs"] and any(n.startswith("tSU") for n in r["notes"]), r
+    chip.spike("SCK")
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(LEGAL) for _ in range(2)])
+    assert r["state"] == "SUSPECTED" and any(s.startswith("tCH") for s in r["signs"]), r
+    chip, w = monitor(register=False)
+    chip.level(20, MOSI=1)
+    chip.step(17000)
+    r = health.probe(chip, w, sleep=lambda s: [chip.frame(LEGAL) for _ in range(2)])
+    assert not r["notes"] and r["after"]["tSU"]["pass"] == 80
+
+
+def test_recover_keeps_the_counts_and_logs_the_gap(tmp_path):
+    chip, w = monitor()
+    chip.frame(LEGAL)
+    chip.spike("SCK")
+    chip.frame(LEGAL)
+    old = health.counters(chip, w)["tCH"]
+    log = health.Log(tmp_path / "log.jsonl")
+    r = health.recover(chip, w, log)
+    assert r["state"] == "OK" and r["not_monitored_s"] > 0
+    assert health.counters(chip, w)["tCH"] == old, "a RUN does not clear the counters"
+    chip.frame(LEGAL)
+    assert health.counters(chip, w)["tCH"]["pass"] >= old["pass"] + 39, "and it judges again"
+    start, end = [json.loads(x) for x in (tmp_path / "log.jsonl").read_text().splitlines()]
+    assert (start["event"], end["event"]) == ("recover_start", "recovered")
+    assert start["was"]["state"] == "BLIND" and start["was"]["lines"] == ["SCK"] and start["counters"]["tCH"] == old
+    assert end["session"] == start["session"] + 1 and end["not_monitored_s"] > 0 and end["contract"] == w.name
+    assert health.Log(tmp_path / "log.jsonl").session == end["session"], "the next command goes on counting"
+
+
+def test_recover_says_when_it_cannot_help(tmp_path):
+    chip, w = monitor()
+    chip.spike("SCK")
+    chip.after_run = lambda: chip.spike("SCK")
+    r = health.recover(chip, w, health.Log(None))
+    assert r["state"] == "BLIND" and "again at once" in r["reason"]
+    chip.after_run, chip.refuse_run = None, True
+    with pytest.raises(host.HostError, match="stopped"):
+        health.recover(chip, w, health.Log(tmp_path / "x"))
+    assert json.loads((tmp_path / "x").read_text().splitlines()[-1])["event"] == "recover_failed"
+    assert health.check(chip, w)["state"] == "STOPPED"
+    with pytest.raises(host.HostError, match="not running"):
+        health.recover(chip, w, health.Log(None))
+
+
+def test_a_blinded_channel_the_contract_does_not_use_is_no_alarm():
+    chip, w = monitor()
+    chip.m.edge.missed[3] = 1
+    assert health.check(chip, w)["state"] == "OK"
+    assert health.check(chip, health.Watched())["lines"] == ["channel 3"]
+
+
+# ------------------------------------------------------------------------------ the command line
+
+def cli(monkeypatch, chip, *args):
+    monkeypatch.setattr(host, "Referee", lambda port, engine=0: chip)
+    monkeypatch.setattr("time.sleep", lambda s: (chip.sent.append(s), chip.step(int(min(s, 0.01) * 60e6))))
+    host.main(["--port", "x", *map(str, args)])
+
+
+def runs(chip):
+    """The RUN commands and the waits between them, in order."""
+    return [("run", p[1]) if isinstance(p, bytes) else ("wait", p) for p in chip.sent
+            if not isinstance(p, bytes) or (p[0] == 0x52 and p[2])]
+
+
+WS = ("contracts/ws2812.yaml", "firmware/protocols/ws2812_tx.s", "--pin1", "0:pp", "--mux", "0:uio0")
+
+
+def pair(name):
+    return [ROOT / x if "/" in x else x for x in name]
+
+
+def test_load2_starts_the_player_first_and_says_so(monkeypatch, capsys):
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", *pair(WS), "--run")
+    assert runs(chip) == [("run", 1), ("wait", host.SETTLE_S), ("run", 0)]
+    out = capsys.readouterr().out
+    assert "started player-first (protocols.yaml, ws2812:" in out and "streamed: nonpass" in out and "WARNING" not in out
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", *pair(WS), "--run", "--start-order", "referee-first", "--settle-ms", "5", "--report", "all")
+    assert runs(chip) == [("run", 0), ("wait", 0.005), ("run", 1)]
+    assert "started referee-first (--start-order)" in capsys.readouterr().out
+
+
+def test_an_unlisted_pair_starts_the_player_first_with_a_warning():
+    order, why = host.start_order("contracts/spi.yaml", "mine.s")
+    assert order == "player-first" and "first edges are not judged" in why
+    assert host.start_order("contracts/usb_ls_eop.yaml", "firmware/protocols/usb_ls_tx.s")[1].startswith("protocols.yaml, usb_ls")
+
+
+def test_report_is_for_contracts(monkeypatch):
+    with pytest.raises(SystemExit, match="--report"):
+        cli(monkeypatch, Chip(), "load", ROOT / "firmware/engine/i2c_setup_referee.s", "--report", "none")
+
+
+def test_health_and_recover_from_the_command_line(monkeypatch, capsys, tmp_path):
+    chip, _ = monitor()
+    chip.frame(LEGAL)
+    chip.spike("SCK")
+    log = tmp_path / "l.jsonl"
+    cli(monkeypatch, chip, "health", SPI, "--log", log)
+    assert "BLIND: SCK" in capsys.readouterr().out
+    cleared = [p for p in chip.sent if isinstance(p, bytes) and p[0] in (0x5A, 0x44) or p[:3] == b"\x51\x00\x00"]
+    assert not cleared, "plain `health` clears nothing"
+    cli(monkeypatch, chip, "recover", SPI, "--log", log)
+    out = capsys.readouterr().out
+    assert "nothing was judged for" in out and "session 1" in out and "\nOK" in out
+    cli(monkeypatch, chip, "health", SPI, "--probe", "--log", log)
+    assert "cleared by the probe" in capsys.readouterr().out
+    assert [json.loads(x)["event"] for x in log.read_text().splitlines()] == ["health", "recover_start", "recovered", "probe"]
+
+
+# ------------------------------------------------------------------------------ every shipped pair's start
+
+def test_the_start_orders_in_the_index_blind_no_line():
+    """Every pair of protocols.yaml on the model, started both ways, lines at rest as their pulls hold them: the
+    order in the index leaves every judged line usable. The other order blinds exactly the pairs whose
+    push-pull pin rests low."""
+    import yaml
+    hurt = set()
+    for p in yaml.safe_load((ROOT / "protocols.yaml").read_text())["protocols"]:
+        assert p["start"]["order"] in host.START_ORDERS and p["start"]["why"], p["id"]
+        pins, mux = host.pin_config(p["pins"], host.PLAYER), host.mux_config(p["mux"])
+        prog = C.Program(C.Contract((ROOT / p["contract"]).read_text()), words=WORDS)
+        img = {0: prog.asmb.image(prog.words), 1: host.assemble((ROOT / p["speaks"]).read_text(), equ=p.get("equ"), engine=1)[0]}
+        pull = sum(1 << q for q, (_, mode) in pins.items() if mode == 2)  # open drain: pulled up; push-pull: low until driven
+        if p["id"] in ("sent", "can"):
+            pull |= 1  # (their line rests high)
+        if p["id"] == "usb_ls":
+            pull |= 2  # (idle J: D- high)
+        for order in host.START_ORDERS:
+            m = Model()
+            glob = refasm.global_image(pins, mux)
+            for i, w in enumerate(glob):
+                m.write_global(i, w)
+            m.set_crc(0, refasm.crc16(glob))
+            for e in (0, 1):
+                for i, w in enumerate(img[e]):
+                    m.write_engine(i, w, e)
+                m.set_crc(1 + e, refasm.crc16(img[e]))
+
+            def step(n):
+                for _ in range(n):
+                    out, oe, _ = m.pins()
+                    m.step(0xF0, out & oe | pull & ~oe)
+            step(20)
+            for e in ((1, 0) if order == "player-first" else (0, 1)):
+                assert m.run(e)
+                step(6000)
+                assert m.eng[e].state == "running", (p["id"], e)
+            used = m.edge.missed[:len(prog.c.lines)]
+            if order == p["start"]["order"]:
+                assert not any(used), (p["id"], used)
+            elif any(used):
+                hurt.add(p["id"])
+    assert hurt == {"ws2812", "usb_ls"}

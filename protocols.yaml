@@ -2,12 +2,18 @@
 # (Referee). test/tools/test_protocol_index.py checks that every file exists, that no id is in the sealed
 # held-out pool (heldout/pool.json), and that a rule said to be beyond the chip's range really is.
 #   decoder:    the sigrok decoder that reads the wires in the tests (an outside opinion)
+#   pins, mux:  the Player's pins and the judge channels in the tests, as referee_host.py's --pin1 and --mux take them
+#   start:      which engine `referee_host.py load2 --run` starts first, and why. A push-pull pin is high for one clock
+#               when its engine starts; a Referee that already watches a line resting low is blinded by it
 #   not_judged: rules of the protocol the Referee cannot judge, and why. Its timestamps reach 273 us.
 protocols:
   - id: can
     name: CAN 2.0A / 2.0B (transmit, with arbitration and acknowledge)
     speaks: firmware/protocols/can_tx.s
     contract: contracts/can_500k.yaml
+    pins: "0:od,1:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "every frame waits for the host, so no edge is lost; the bus pin is open drain"}
     test: test/tools/test_proto_can.py
     decoder: can
     not_judged:
@@ -18,6 +24,9 @@ protocols:
     name: WS2812B (800 kbit/s, transmit)
     speaks: firmware/protocols/ws2812_tx.s
     contract: contracts/ws2812.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "DIN is push-pull and rests low: its one-clock high at the start would blind the Referee. Data waits for the host"}
     test: test/tools/test_proto_ws2812.py
     decoder: rgb_led_ws281x
     not_judged:
@@ -29,6 +38,9 @@ protocols:
     name: 1-Wire (standard-speed master)
     speaks: firmware/protocols/onewire_master.s
     contract: contracts/onewire.yaml
+    pins: "0:od"
+    mux: "0:uio0"
+    start: {order: player-first, why: "every operation waits for the host, so no edge is lost; the pin is open drain"}
     test: test/tools/test_proto_onewire.py
     decoder: onewire_link
     not_judged:
@@ -42,6 +54,9 @@ protocols:
     name: USB low-speed (digital packet transmit)
     speaks: firmware/protocols/usb_ls_tx.s
     contract: contracts/usb_ls.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "D+ is push-pull and rests low: its one-clock high at the start would blind the Referee. Packets wait for the host"}
     test: test/tools/test_proto_usb_ls.py
     decoder: usb_signalling, usb_packet
     not_judged:
@@ -54,6 +69,9 @@ protocols:
     name: PS/2 device (transmit and receive)
     speaks: firmware/protocols/ps2_device.s
     contract: contracts/ps2.yaml
+    pins: "0:od,1:od"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "every frame waits for the host, so no edge is lost; both pins are open drain"}
     test: test/tools/test_proto_ps2.py
     decoder: ps2
     not_judged:
@@ -71,6 +89,9 @@ protocols:
     name: DHT22 / AM2302 (sensor and reader)
     speaks: firmware/protocols/dht22.s
     contract: contracts/dht22.yaml
+    pins: "0:od"
+    mux: "0:uio0"
+    start: {order: player-first, why: "every exchange waits for the host, so no edge is lost; the pin is open drain"}
     test: test/tools/test_proto_dht22.py
     decoder: am230x
     not_judged:
@@ -84,6 +105,9 @@ protocols:
     name: SENT fast channel (six data nibbles at 3 us per tick)
     speaks: firmware/protocols/sent_tx.s
     contract: contracts/sent.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "the line rests high, as at the start, and every frame waits for the host"}
     test: test/tools/test_proto_sent.py
     decoder: null  # Independent fall-to-fall receiver in the test. No sigrok decoder.
     not_judged:
@@ -98,6 +122,9 @@ protocols:
     speaks: firmware/engine/i2c_controller.s
     equ: {TLOW: 5100ns, THIGH: 4850ns, TSU: 5100ns}
     contract: contracts/smbus.yaml
+    pins: "2:od,3:od"
+    mux: "0:uio3,1:uio2"
+    start: {order: player-first, why: "every transfer waits for the host, so no edge is lost; both pins are open drain"}
     test: test/tools/test_proto_smbus.py
     decoder: i2c
     not_judged:
