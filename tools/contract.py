@@ -31,6 +31,7 @@ threshold, skew, clock error and sampling phase gives one.
 """
 
 import argparse
+import ast
 import json
 import re
 import sys
@@ -53,6 +54,60 @@ OTHER = {"rise": "fall", "fall": "rise"}
 
 class ContractError(Exception):
     pass
+
+
+# -------------------------------------------------------------------------------------- units
+
+# The assembler reads a bare number as clock cycles, which is right for a program and a trap in a
+# contract: `min: 250` was 250 cycles, 4,167 ns, not 250 ns, and nothing said so. So every place of a
+# contract that means a time must work out to one: the unit is carried through the expression.
+
+def _dimension(node, consts, text):
+    """The power of time of an expression: 0 a plain number, 1 a time, 2 a time squared, ..."""
+    def of(n):
+        return _dimension(n, consts, text)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return 0
+    if isinstance(node, ast.Name):
+        if node.id == "_time_":
+            return 1
+        if node.id not in consts:
+            raise ContractError(f"{text!r}: unknown name {node.id!r}")
+        return consts[node.id]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return of(node.operand)
+    if isinstance(node, ast.BinOp):
+        a, b = of(node.left), of(node.right)
+        if isinstance(node.op, (ast.Add, ast.Sub)):
+            if a != b:
+                raise ContractError(f"{text!r} adds a time and a number without a unit: give every part a unit (ns, us, ms or s)")
+            return a
+        if isinstance(node.op, ast.Mult):
+            return a + b
+        if isinstance(node.op, ast.Div):
+            return a - b
+    raise ContractError(f"{text!r}: only numbers, times, names and + - * / are allowed here")
+
+
+def _dim(text, consts):
+    try:
+        tree = ast.parse(asm_v1._TIME.sub("_time_", str(text)).strip(), mode="eval")
+    except SyntaxError:
+        raise ContractError(f"{text!r} is not a time (for example 250ns, 1.5us or BIT*93/100)") from None
+    return _dimension(tree.body, consts, str(text))
+
+
+def check_time(text, consts, where):
+    """Refuse `text` unless it is a time. `consts`: name -> the power of time of each constant."""
+    try:
+        dim = _dim(text, consts)
+    except ContractError as e:
+        raise ContractError(f"{where}: {e}") from None
+    if dim == 0:
+        hint = f"; write {text}ns if you mean nanoseconds" if re.fullmatch(r"[\d.]+", str(text)) else ""
+        raise ContractError(f"{where}: {str(text)!r} has no unit{hint} (ns, us, ms or s)")
+    if dim != 1:
+        raise ContractError(f"{where}: {str(text)!r} is not a time (a time multiplied or divided by a time)")
 
 
 # ------------------------------------------------------------------------------------ reading
@@ -167,6 +222,30 @@ class Contract:
             if re.fullmatch(r"next|wait|h\d+(_\d+)?|CH\d", str(k)) or any(str(k).startswith(ln) for ln in self.lines):
                 raise ContractError(f"const {k}: the name is taken (generated labels, or a line's own names)")
         self.rules = [Rule(n, r, self.lines) for n, r in d["rules"].items()]
+        self._check_units()
+
+    def _check_units(self):
+        """Every time in the contract has a unit (or a constant that has one). ppm, vil, vih, ohms and farads are
+        plain numbers."""
+        dims = {}  # (a constant may use the ones above it, as the assembler's .equ)
+        for k, v in self.const.items():
+            try:
+                dims[str(k)] = _dim(v, dims)
+            except ContractError as e:
+                raise ContractError(f"const {k}: {e}") from None
+        if isinstance(self.bus, dict):
+            for k in ("skew", "tsp"):
+                if k in self.bus:
+                    check_time(self.bus[k], dims, f"bus {k}")
+        for ln, e in self.edges.items():
+            for d in ("rise", "fall"):
+                w = str(e[d]).split(None, 1)
+                if len(w) == 2 and w[0] == "scope":
+                    check_time(w[1], dims, f"line {ln}, {d}")
+        for r in self.rules:
+            check_time(r.time, dims, f"rule {r.name}, {r.kind}")
+            for c in r.conds:
+                check_time(c.time, dims, f"rule {r.name}, when {c.text!r}")
 
     def ch(self, line):
         return self.lines.index(line)
@@ -600,6 +679,23 @@ class Program:
     def _self_timed(r):
         return any(" -> " in k.text and k.a.line == k.b.line == r.to.line for k in r.conds)  # (not "A before B")
 
+    def _contradictions(self):
+        """Pairs of rules on the same interval, under the same conditions, that no interval can meet: the smallest
+        maximum is below the largest minimum. A warning, not an error: each rule by itself is judged correctly.
+        Rules that differ in `at`, an edge's level, `while` or `when` may both be right, so they are left alone."""
+        same, out = {}, []
+        for r in self.c.rules:
+            key = (r.frm.end(), r.to.end(), r.at.end() if r.at is not r.to else None, frozenset(r.levels),
+                   frozenset((k.kind, self.asmb.cycles(k.time), k.a.end(), k.b.end()) for k in r.conds))
+            same.setdefault(key, []).append(r)
+        for rs in same.values():
+            for lo in (r for r in rs if r.kind == "min"):
+                for hi in (r for r in rs if r.kind == "max"):
+                    if self.asmb.cycles(lo.time) > self.asmb.cycles(hi.time):
+                        out.append(f"{lo.name} (min {lo.time}) and {hi.name} (max {hi.time}) contradict each other: every interval "
+                                   f"from {lo.frm} to {lo.to} breaks at least one of them")
+        return out
+
     def _certificate(self):
         a, rows = self.asmb, []
         for r in self.c.rules:
@@ -625,6 +721,8 @@ class Program:
         cert = {"contract": self.c.name, "source": self.c.source, "clock_hz": int(self.c.clock), "bus": self.c.bus,
                 "lines": {ln: self.c.ch(ln) for ln in self.c.lines}, "rules": rows, "words": len(self.words),
                 "bounds_used": len(self.idx) + len(self.cond_idx),
+                "never_violation": [r["rule"] for r in rows if not (r["judged"] and r["can_violate"])],
+                "warnings": self._contradictions(),
                 "short_ns": {ln: self.ns((a.short[self.c.ch(ln)] + U) / (1 - a.bus["ppm"]) + a.bus["skew"]) for ln in self.c.lines}}
         if self.events:
             cost = self._paths()
@@ -638,7 +736,16 @@ class Program:
         c = self.cert
         out = [f"{c['contract']}", f"  {c['source']}" if c["source"] else "",
                f"  {sum(r['judged'] and r['can_violate'] for r in c['rules'])} of {len(c['rules'])} rules can find a violation; {c['words']} words, "
-               f"{c['bounds_used']} of {asm_v1.BOUNDS} bounds, {c['clock_hz'] / 1e6:g} MHz", ""]
+               f"{c['bounds_used']} of {asm_v1.BOUNDS} bounds, {c['clock_hz'] / 1e6:g} MHz"]
+        out += [f"  WARNING: {w}" for w in c["warnings"]]
+        rules = {r["rule"]: r for r in c["rules"]}
+        for n in c["never_violation"]:
+            r = rules[n]
+            zero = r["kind"] == "min" and self.asmb.cycles(r["limit"]) <= 0
+            out.append(f"  NEVER A VIOLATION: {n} ({r['kind']} {r['limit']})" + (", not judged at all" if not r["judged"] else
+                       ": an interval is never shorter than that" if zero else
+                       ": on this bus a broken limit gets CAN'T TELL. It can only confirm"))
+        out.append("")
 
         def span(x, can):
             if not can:

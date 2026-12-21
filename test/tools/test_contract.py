@@ -554,6 +554,68 @@ def test_a_bad_rule_is_an_error_that_names_it(rule, what):
         build(rule)
 
 
+UNITS = """name: units
+{const}bus: {{ppm: 100, skew: {skew}, tsp: {tsp}, vil: 0.242, vih: 0.606}}
+lines:
+  A: {{rise: scope {edge}, fall: scope 5ns}}
+  B: {{rise: scope 5ns, fall: rc 1000 20e-12}}
+rules:
+  r: {{from: A fall, to: B rise, min: {limit}{when}}}
+"""
+
+
+def units(limit="250ns", const="", skew="5ns", tsp="0ns", edge="5ns", when=""):
+    return C.Contract(UNITS.format(limit=limit, const=const and f"const: {{{const}}}\n", skew=skew, tsp=tsp, edge=edge,
+                                   when=when and f", when: ['{when}']"))
+
+
+@pytest.mark.parametrize("change, what", [
+    ({"limit": "250"}, "write 250ns"), ({"limit": "0"}, "no unit"), ({"limit": "5/2"}, "no unit"), ({"limit": "250cycles"}, "not a time"),
+    ({"limit": "100ns + 5"}, "adds a time and a number"), ({"limit": "250ns*250ns"}, "not a time"), ({"limit": "250ns/5ns"}, "no unit"),
+    ({"limit": "TB", "const": "TB: 250"}, "no unit"), ({"limit": "TB*TB", "const": "TB: 250ns"}, "not a time"),
+    ({"limit": "NOPE*2"}, "unknown name"), ({"when": "B fall -> A fall at least 250"}, "write 250ns"),
+    ({"skew": "5"}, "bus skew"), ({"tsp": "50"}, "bus tsp"), ({"edge": "5"}, "line A, rise"),
+])
+def test_a_time_without_a_unit_is_refused(change, what):
+    """A bare number used to be clock cycles: `min: 250` was 4,167 ns, not 250 ns, without a word."""
+    with pytest.raises(C.ContractError, match=re.escape(what)):
+        units(**change)
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"limit": "0.25us"}, {"limit": "100ns + 150ns"}, {"limit": "2*TB - 10ns", "const": "TB: 130ns"},
+    {"limit": "TB*93/100", "const": "TA: 100ns, TB: TA*3"}, {"limit": "250ns*(TB/TC)", "const": "TB: 4ns, TC: 4ns"},
+    {"limit": "250ns*K", "const": "K: 1"}, {"when": "B fall -> A fall at least 250ns"},
+])
+def test_expressions_of_times_still_work(change):
+    assert units(**change).rules[0].time == change.get("limit", "250ns")
+
+
+def test_two_rules_no_interval_can_meet_are_a_warning():
+    lo, hi = "{from: A fall, to: B rise, min: 900ns%s}", "{from: A fall, to: B rise, max: 300ns%s}"
+    p = build(lo % "", hi % "")
+    (w,) = p.cert["warnings"]
+    assert "r0" in w and "r1" in w and "WARNING: " + w in p.text()
+    assert all(r["judged"] for r in p.cert["rules"]), "a warning, not a refusal"
+    for a, b in (("", ", when: [B fall before A fall]"), (", while: B low", ""), ("", ", at: A rise")):  # other cases: both may be right
+        if "while" in a:
+            lo2, hi2 = "{from: A fall, to: A rise, min: 900ns%s}" % a, "{from: A fall, to: A rise, max: 300ns}"
+            assert build(lo2, hi2).cert["warnings"] == []
+        else:
+            assert build(lo % a, hi % b).cert["warnings"] == []
+    assert build(hi % "", "{from: A fall, to: B rise, min: 300ns}").cert["warnings"] == [], "exactly 300 ns meets both"
+    assert build(lo % "", "{from: A fall, to: B rise 70, max: 300ns}").cert["warnings"] == [], "another level is another interval"
+    assert all(compiled(n).cert["warnings"] == [] for n in NAMES)
+
+
+def test_rules_that_can_never_accuse_are_named_first():
+    never = {n: compiled(n).cert["never_violation"] for n in NAMES}
+    assert {n: v for n, v in never.items() if v} == {"i2c_fast": ["tSUDAT"], "spi": ["tSU"], "smbus": ["tHDDAT"]}
+    assert "NEVER A VIOLATION: tSUDAT (min 100ns): on this bus" in compiled("i2c_fast").text()
+    assert "an interval is never shorter than that" in compiled("smbus").text()
+    assert "NEVER A VIOLATION: r0 (min 1us), not judged at all" in build("{from: A rise, to: A rise, min: 1us}").text()
+
+
 def test_the_examples_fit_the_chip_and_its_assembler():
     for name in NAMES:
         p = compiled(name)

@@ -134,6 +134,8 @@
     ],
     "words": 22,
     "bounds_used": 4,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "CAN": 138.3
     },
@@ -428,6 +430,8 @@
     ],
     "words": 41,
     "bounds_used": 9,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DQ": 371.7
     },
@@ -634,6 +638,8 @@
     ],
     "words": 28,
     "bounds_used": 5,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DQ": 371.7
     },
@@ -836,6 +842,8 @@
     ],
     "words": 24,
     "bounds_used": 4,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DQ": 371.7
     },
@@ -1176,6 +1184,10 @@
     ],
     "words": 69,
     "bounds_used": 12,
+    "never_violation": [
+      "tSUDAT"
+    ],
+    "warnings": [],
     "short_ns": {
       "SDA": 371.7,
       "SCL": 371.7
@@ -1530,6 +1542,8 @@
     ],
     "words": 69,
     "bounds_used": 12,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "SDA": 371.7,
       "SCL": 371.7
@@ -1785,6 +1799,8 @@
     ],
     "words": 34,
     "bounds_used": 8,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DQ": 338.4
     },
@@ -1987,6 +2003,8 @@
     ],
     "words": 24,
     "bounds_used": 4,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DQ": 338.4
     },
@@ -2375,6 +2393,8 @@
     ],
     "words": 76,
     "bounds_used": 13,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "CLK": 721.7,
       "DATA": 721.7
@@ -2634,6 +2654,8 @@
     ],
     "words": 35,
     "bounds_used": 8,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "CLK": 721.7
     },
@@ -2932,6 +2954,8 @@
     ],
     "words": 30,
     "bounds_used": 8,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "TX": 138.3
     },
@@ -3357,6 +3381,10 @@
     ],
     "words": 81,
     "bounds_used": 14,
+    "never_violation": [
+      "tHDDAT"
+    ],
+    "warnings": [],
     "short_ns": {
       "SDA": 155.0,
       "SCL": 155.0
@@ -3665,6 +3693,10 @@
     ],
     "words": 52,
     "bounds_used": 9,
+    "never_violation": [
+      "tSU"
+    ],
+    "warnings": [],
     "short_ns": {
       "CS": 121.7,
       "SCK": 121.7,
@@ -3810,6 +3842,8 @@
     ],
     "words": 22,
     "bounds_used": 3,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "RX": 138.3
     },
@@ -4025,6 +4059,8 @@
     ],
     "words": 24,
     "bounds_used": 5,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DP": 121.7
     },
@@ -4422,6 +4458,8 @@
     ],
     "words": 53,
     "bounds_used": 12,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DP": 121.7,
       "DM": 121.7
@@ -4677,6 +4715,8 @@
     ],
     "words": 28,
     "bounds_used": 7,
+    "never_violation": [],
+    "warnings": [],
     "short_ns": {
       "DIN": 121.7
     },
