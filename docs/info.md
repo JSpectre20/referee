@@ -76,7 +76,7 @@ bus the Player drives.
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
-| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants) |
+| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants); sel 3 (engine 0 only): {0000, missed[3:0]}, bit i = judge channel i saw a pulse only one clock sample long, and nothing on that channel is judged until the Referee's next RUN. Reading sel 3 clears nothing |
 
 Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out[0..3]` and
 `uo_out[5..7]` are engine pins 8..14 (push-pull). `uo_out[4]` is the host UART TX, which no

@@ -44,3 +44,7 @@ formal/engine_*/
 test/engine/sim_build
 test/tools/__pycache__
 tools/__pycache__
+
+# host port formal runs
+formal/host_port/
+formal/host_port_*/

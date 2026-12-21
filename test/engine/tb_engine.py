@@ -79,7 +79,7 @@ class Lockstep:
         uio_out, uio_oe, uo = md.pins()
         diff = {}
         pads = {"uio_out": (int(d.uio_out.value), uio_out), "uio_oe": (int(d.uio_oe.value), uio_oe),
-                "uo": (int(d.uo_eng.value), uo)}
+                "uo": (int(d.uo_eng.value), uo), "missed": (int(d.missed.value), md.missed())}
         diff.update({k: v for k, v in pads.items() if v[0] != v[1]})
         for idx, (e, me) in enumerate(zip(self.engs, md.eng)):
             ob = me.observe()
@@ -490,6 +490,52 @@ async def no_writes_during_run_check(dut):
         assert int(en.crc_exp_e.value) == refasm.crc16(img)
     assert [int(s.glob[i].value) for i in range(8)] == glob
     assert int(s.g_crc_exp.value) == refasm.crc16(glob)
+
+
+@cocotb.test()
+async def lockstep_missed_flags_around_a_run(dut):
+    """Post-tag diff 7: edge_ts's `missed` flags as the host reads them, against the model in every cycle
+    (as in every lockstep test), with a one-cycle pulse placed at every offset around the end of the
+    Referee's RUN check, on each channel alone: before it (the RUN clears the flag), in the clearing cycle
+    itself (the new miss wins) and after it. A channel blinded long before is set in every run, so the
+    clear is always seen. Then the Player's RUN, which clears nothing."""
+    ls = Lockstep(dut, random.Random(77))
+    await ls.reset()
+    loop = refasm.Assembler(60e6, 0).assemble("loop:   jmp  loop\n")
+    img0 = refasm.Assembler(60e6, 0).image(loop)
+    img1 = refasm.Assembler(60e6, 1).image(refasm.Assembler(60e6, 1).assemble("loop:   jmp  loop\n"))
+    await ls.load(refasm.global_image(), img0)
+    await ls.load(refasm.global_image(), img1, e=1)
+    check = 8 + refasm.image_words(0)  # cycles of the RUN check
+    seen = {}
+    for ch in range(4):
+        for off in range(-6, 5):
+            old = 1 << (4 + (ch + 1) % 4)
+            await ls.tick(ui=old)
+            await ls.tick(ui=0)
+            for _ in range(6):
+                await ls.tick()
+            assert ls.md.missed() >> ((ch + 1) % 4) & 1, "blinded before the RUN"
+            await ls.tick(ops=[("run",)])
+            started = None
+            for k in range(check + 12):
+                await ls.tick(ui=(1 << (4 + ch)) if k == check + off else 0)
+                if started is None and ls.md.ref.state == "running":
+                    started = k
+            assert started is not None and not ls.md.missed() >> ((ch + 1) % 4) & 1, "the RUN cleared the old flag"
+            seen.setdefault(off, set()).add(ls.md.missed())
+            assert int(dut.missed.value) in (0, 1 << ch)
+            if off == 4:  # the new flag stays through a Player RUN and a halt of both
+                await ls.tick(ops=[("run", 1)])
+                await run_check(ls, 1)
+                assert int(dut.missed.value) == 1 << ch
+            await halt_all(ls)
+            await ls.tick()
+            assert int(dut.missed.value) in (0, 1 << ch)
+    kinds = {off: ("kept" if 0 not in v else "cleared") for off, v in seen.items()}
+    dut._log.info("a pulse at the end of the RUN check, by offset: %s", kinds)
+    assert all(len(v) in (1, 4) for v in seen.values()), seen
+    assert "cleared" in kinds.values() and "kept" in kinds.values(), kinds
 
 
 @cocotb.test()
