@@ -86,6 +86,17 @@ def test_the_cost_model_is_the_tests_traffic():
     assert 'selected(os.environ.get("CONTRACT_SHARD"))' in body
 
 
+def test_the_rtl_coverage_check_waives_one_rule_and_outcome_at_a_time():
+    """tb_engine honours contract_shards.EXCEPTIONS by (contract, rule, outcome), as shortfalls() does: an entry can never
+    waive a whole contract, and an entry without a reason waives nothing."""
+    src = TB.read_text()
+    body = src[src.index("async def lockstep_compiled_contracts_against_the_physical_oracle"):]
+    body = body[:body.index("\nasync def ") if "\nasync def " in body else len(body)]
+    assert "in cs.EXCEPTIONS," not in body and "or name in cs.EXCEPTIONS" not in body
+    assert "c == name and why.strip()" in body and "t not in waived" in body and '(r.name, "CANT") not in waived' in body
+    assert "assert not thin and not silent" in body
+
+
 # ------------------------------------------------------------------------------ Q-22: coverage and budget
 
 ORIGINAL = {

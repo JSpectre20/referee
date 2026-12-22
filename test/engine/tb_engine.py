@@ -2088,9 +2088,12 @@ async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
             for key, k in n.items():
                 kept[key] = kept.get(key, 0) + k
             unsure |= {b for b, _, v, _ in verdicts if v == "CANT"}
-        thin = {t: kept.get(t, 0) for t in dt.targets(prog) if t[1] != "BAND" and kept.get(t, 0) < dt.K}
-        silent = [r.name for r in prog.rules if prog.idx[r.name] not in unsure]
-        assert (not thin and not silent) or name in cs.EXCEPTIONS, f"{name}: promised and given {thin}, no CAN'T TELL for {silent}"
+        # an exception waives one rule and one outcome, with its reason (contract_shards.EXCEPTIONS), never a contract
+        waived = {(r, a) for (c, r, a), why in cs.EXCEPTIONS.items() if c == name and why.strip()}
+        thin = {t: kept.get(t, 0) for t in dt.targets(prog)
+                if t[1] != "BAND" and kept.get(t, 0) < dt.K and t not in waived}
+        silent = [r.name for r in prog.rules if prog.idx[r.name] not in unsure and (r.name, "CANT") not in waived]
+        assert not thin and not silent, f"{name}: promised and given {thin}, no CAN'T TELL for {silent}"
         dut._log.info("%s (%d words): no wrong verdict on the RTL; promised and given: %s", name, words, kept)
 
 
