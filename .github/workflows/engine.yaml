@@ -18,6 +18,7 @@ on:
       - "tools/**"
       - "firmware/engine/**"
       - "src/engine*.v"
+      - "src/host_port.v"
       - "src/snapshot.v"
       - "src/edge_ts.v"
       - "src/verdict.v"
@@ -36,6 +37,7 @@ on:
       - "formal/engine*"
       - "formal/snapshot_formal.sv"
       - "formal/isolation*"
+      - "formal/host_port*"
       - "docs/isa-timing.md"
       - ".github/workflows/engine.yaml"
 
@@ -89,13 +91,13 @@ jobs:
   # checks that these shards together run every contract exactly once.
   lockstep-contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45  # each shard ~1.2 M cycles: ~17 min on a laptop, ~10 min on a runner (20 Dec)
+    timeout-minutes: 45  # each shard ~1.2 M cycles, no contract over 1.4 M (contract_shards.py): ~17 min on a laptop, ~10 min on a runner
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     env:
-      CONTRACT_SHARD: ${{ matrix.shard }}/6
+      CONTRACT_SHARD: ${{ matrix.shard }}/8
     steps:
       - uses: actions/checkout@v6
 
@@ -134,6 +136,15 @@ jobs:
           for t in snap_early tie_timeout; do
             grep -q '^FAIL' engine_$t/status || { echo "engine_$t should FAIL: $(cat engine_$t/status)"; exit 1; }
           done
+
+      - name: The host's read of the `missed` flags changes nothing (proof, covers, negative control)
+        run: |
+          cd formal
+          sby -f host_port.sby
+          for t in prove cover; do
+            grep -q '^PASS' host_port_$t/status || { echo "host_port_$t: $(cat host_port_$t/status)"; exit 1; }
+          done
+          grep -q '^FAIL' host_port_q3_clears/status || { echo "host_port_q3_clears should FAIL"; exit 1; }
 
       - name: A passive Referee cannot change the Player (two-copy proof, covers, planted couplings must fail)
         run: |

@@ -37,6 +37,25 @@ channels 0, 1, ... in order):
     python3 tools/referee_host.py --port /dev/ttyUSB0 load2 contracts/can_500k.yaml \
         firmware/protocols/can_tx.s --pin1 0:od,1:pp --mux 0:uio0 --run
 
+`load2 --run` starts the Player first, waits until its pins have settled, then starts the Referee: a
+push-pull pin is high for one clock before the program's first `set`, and a Referee that already watched
+that pin would be blinded by it (tools/health.py). protocols.yaml has the order for each shipped pair;
+--start-order overrides it, for a Player that sends its first edges by itself. A contract streams only
+verdicts that are not PASS (--report nonpass); the counters (`stats`) are complete either way.
+If either RUN fails, load2 attempts to halt both engines and release their pins by rewriting the
+first global word unchanged. If communication fails, check the reported state before using the bus.
+
+Is a line blinded? `health` reads it and changes nothing; `recover` halts and re-runs the Referee and logs
+the gap (only when you ask; the counters go on):
+
+    python3 tools/referee_host.py --port /dev/ttyUSB0 health contracts/spi.yaml
+    python3 tools/referee_host.py --port /dev/ttyUSB0 recover contracts/spi.yaml --log referee.jsonl
+
+The optional `health --probe` consumes verdicts and clears counters. With --log, probe_start records
+the counts before any clear and probe records the beginning and ending flag readings. Incomplete FIFO
+sampling is reported. If the selected image bank makes the run state ambiguous, neither probe nor
+recover changes the chip.
+
 Bit-serial controllers (load the firmware first, then talk to the bus through it):
 
     python3 tools/referee_host.py --port /dev/ttyUSB0 load firmware/engine/i2c_controller.s --pin 2:od,3:od --run
@@ -50,6 +69,8 @@ info.yaml; `--fast` switches both ends to clock / 20 first (3 Mbaud at 60 MHz).
 """
 
 import argparse
+import json
+import math
 import sys
 from pathlib import Path
 
@@ -203,6 +224,12 @@ def pkt_status(port=False, e=0, fault=False):
     return _p(0x51, e, 2 if fault else 1 if port else 0)
 
 
+def pkt_missed():
+    """'Q' 0 3 (post-tag diff 7): the four sticky `missed` flags, bit i = judge channel i. A pure read. A chip
+    without it answers NAK: that means "cannot say", never "no flag" (Referee.missed)."""
+    return _p(0x51, REFEREE, 3)
+
+
 def decode_status(data):
     """DATA of 'Q' e 0 -> dict (reading it cleared the sticky bits)."""
     names = ["running", "S", "crc_fail", "pin_fault", "in_underrun", "verdict_ovf", "out_ovf", "ni"]
@@ -326,21 +353,83 @@ def assemble(source_text, clock_hz=CLOCK_HZ, equ=None, engine=REFEREE):
     return a.image(words), a.notes
 
 
-def contract_image(path, clock_hz=None):
-    """A timing contract (contracts/*.yaml) -> (the Referee's image, notes). tools/contract.py writes
+START_ORDERS = ("player-first", "referee-first")
+SETTLE_S = 0.001  # from the first RUN to the second: the first program sets its pins in well under this
+
+
+def start_order(referee_source, player_source, index=None):
+    """-> (order, why) for a pair of programs: protocols.yaml's `start` if the pair is listed there, else the
+    Player first."""
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    entries = yaml.safe_load((root / "protocols.yaml").read_text())["protocols"] if index is None else index
+    names = Path(referee_source).name, Path(player_source).name
+    found = [p for p in entries if Path(p["speaks"]).name == names[1]]
+    found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 else [])
+    if found and "start" in found[0]:
+        return found[0]["start"]["order"], f"protocols.yaml, {found[0]['id']}: {found[0]['start']['why']}"
+    return "player-first", ("not a pair in protocols.yaml: the Player first, so that its start cannot blind the Referee. "
+                            "If this Player sends by itself, its first edges are not judged (--start-order referee-first)")
+
+
+def _stop_pair(ref, glob):
+    """Best effort after an unsuccessful load2 start. HALT alone retains push-pull levels."""
+    result = []
+    for engine, name in ((PLAYER, "Player"), (REFEREE, "Referee")):
+        try:
+            ref.must(pkt_run(False, engine))
+            result.append(f"{name} halted")
+        except (HostError, OSError) as exc:
+            result.append(f"{name} state unknown ({exc})")
+    try:
+        # Accepted only when BOTH are halted. The same word preserves the image
+        # and its CRC, and clears both has-run bits (post-tag diff 5).
+        ref.must(pkt_write_global(0, glob[0]))
+    except (HostError, OSError) as exc:
+        return ", ".join(result) + f"; pin release unconfirmed ({exc})"
+    return "Player halted, Referee halted, engine pins released"
+
+
+def start_both(ref, order, settle_s=SETTLE_S, *, glob):
+    """Start a newly loaded pair, or halt both and release their pins on failure."""
+    import time
+
+    if order not in START_ORDERS:
+        raise HostError(f"start order {order!r}: one of {', '.join(START_ORDERS)}")
+    first, second = (PLAYER, REFEREE) if order == "player-first" else (REFEREE, PLAYER)
+    if not math.isfinite(settle_s) or settle_s < 0:
+        raise HostError("settling time must be finite and nonnegative")
+    try:
+        for e in (first, second):
+            if e == second:
+                time.sleep(settle_s)
+            if not ref.transact(pkt_run(True, e))[0]:
+                raise HostError(f"RUN of engine {e} refused: {decode_status(ref.must(pkt_status(e=e)))}")
+    except (HostError, OSError, OverflowError, KeyboardInterrupt) as exc:
+        result = _stop_pair(ref, glob)
+        raise HostError(f"{str(exc) or 'interrupted'}. Startup failed: {result}. "
+                        "HALT alone retains push-pull levels.") from exc
+
+
+def contract_image(path, clock_hz=None, report="all"):
+    """A timing contract (contracts/*.yaml) -> (the Referee's image, notes). `report`: which verdicts it streams
+    (all, nonpass, none); every verdict is counted in any case. tools/contract.py writes
     its program for spike/asm_v1.py (it needs `.bus`, `.line` and the guard bands, which this
     module's assembler does not have), so the image comes from there; the size is the chip's."""
     import contract
 
     clock = clock_hz or CLOCK_HZ
     try:
-        prog = contract.Program(contract.Contract(Path(path).read_text(), clock_hz=clock), words=refasm.program_words(REFEREE))
+        prog = contract.Program(contract.Contract(Path(path).read_text(), clock_hz=clock), report=report, words=refasm.program_words(REFEREE))
     except contract.ContractError as exc:
         raise HostError(f"{path}: {exc}") from None
     img = prog.asmb.image(prog.words)
     _check_sizes(None, {REFEREE: img})
     lines = ", ".join(f"channel {k} = {ln}" for k, ln in enumerate(prog.c.lines))
-    return img, [f"{prog.c.name}: {len(prog.words)} words, {lines}"]
+    notes = [f"{prog.c.name}: {len(prog.words)} words, {lines}"]
+    notes += [f"WARNING: {w}" for w in prog.cert["warnings"]]
+    return img, notes
 
 
 # ----------------------------------------------------------------------------
@@ -378,6 +467,11 @@ class Referee:
     def fast(self):
         self.must(pkt_baud(FAST_DIV))
         self.ser.baudrate = CLOCK_HZ // FAST_DIV
+
+    def missed(self):
+        """The sticky `missed` flags (bit i = judge channel i), or None: this chip cannot report them."""
+        ok, flags, _ = self.transact(pkt_missed())
+        return flags if ok else None
 
     def read_engine(self, addr, e=None):
         """One word of engine e's image (10-bit address; ENGINE_CRC = its computed CRC) while
@@ -505,6 +599,16 @@ class Referee:
         return got
 
 
+def log_start(path, contract_path, **fields):
+    """A RUN of the Referee begins a measurement session: say so in the log, if there is one."""
+    if path:
+        import health
+
+        log = health.Log(path)
+        log.session += 1
+        log.write("start", contract=health.Watched(contract_path).name, **fields)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", required=True)
@@ -534,7 +638,22 @@ def main(argv=None):
     l2.add_argument("--pin0", default="", help="the Referee's output pins, e.g. 0:pp")
     l2.add_argument("--pin1", default="", help="the Player's output pins, e.g. 2:od,3:od")
     l2.add_argument("--mux", default="", help="judge channels, e.g. 0:uio3,1:uio2")
-    l2.add_argument("--run", action="store_true", help="run the Referee, then the Player (so the Referee sees its first edge)")
+    l2.add_argument("--run", action="store_true", help="start both engines, in the pair's order (see --start-order)")
+    l2.add_argument("--start-order", choices=START_ORDERS, help="default: protocols.yaml's order for this pair, else player-first")
+    l2.add_argument("--settle-ms", type=float, default=1000 * SETTLE_S, help="time between the two starts (default %(default)s ms)")
+    for p in (ld, l2):
+        p.add_argument("--report", choices=("all", "nonpass", "none"),
+                       help="which verdicts a contract streams (default nonpass; the counters are complete in any case)")
+        p.add_argument("--log", help="append the start to this log (JSON lines), as `recover` does")
+    he = sub.add_parser("health", help="is a judged line blinded? Reads only; changes nothing in the chip")
+    he.add_argument("contract", nargs="?", help="the contract the Referee runs, for the names of its lines and rules")
+    he.add_argument("--probe", action="store_true",
+                    help="DESTRUCTIVE: drain verdicts and clear counters after printing them (also saved with --log)")
+    he.add_argument("--seconds", type=float, default=1.0, help="how long --probe watches")
+    he.add_argument("--log", help="append the result to this log (JSON lines)")
+    rc = sub.add_parser("recover", help="halt and re-run the Referee (after a line was blinded), and log it. The counters go on")
+    rc.add_argument("contract", nargs="?", help="as for health")
+    rc.add_argument("--log", default="referee_log.jsonl", help="the log (default %(default)s)")
     hexb = lambda x: int(x, 16)  # noqa: E731
     iw = sub.add_parser("i2c-write", help="through i2c_controller.s: write data at a pointer")
     iw.add_argument("addr", type=hexb)
@@ -558,7 +677,11 @@ def main(argv=None):
         if args.cmd == "id":
             print("Referee" if ref.must(pkt_id()) == ID else "unexpected id")
         elif args.cmd == "status":
-            print(decode_status(ref.must(pkt_status(e=e))))
+            st = decode_status(ref.must(pkt_status(e=e)))
+            print(st)
+            if st["verdict_ovf"]:
+                print("verdicts were dropped: the FIFO was full. The counters (`stats`) are complete; stream less "
+                      "(--report nonpass or none) or drain more often")
         elif args.cmd == "halt":
             ref.must(pkt_run(False, e))
         elif args.cmd == "drain":
@@ -566,6 +689,32 @@ def main(argv=None):
             slots = [rest[2 * i] << 8 | rest[2 * i + 1] for i in range(n)]
             for h, m in split_verdicts(slots):
                 print(h, "" if m is None else f"m = {m}")
+            if n == 8:
+                print("the FIFO was full: later verdicts may have been dropped (`status` says so; the counters are complete)")
+        elif args.cmd in ("health", "recover"):
+            import health
+
+            watched, log = health.Watched(args.contract), health.Log(args.log)
+            if args.cmd == "recover":
+                r = health.recover(ref, watched, log)
+                print(f"re-run: nothing was judged for {1000 * r['not_monitored_s']:.1f} ms; measurement session {log.session} (log: {args.log})")
+            elif args.probe:
+                def save_before_clear(start, before):
+                    log.write("probe_start", contract=watched.name, start=start, before=before)
+                    print("counters to be cleared by the probe:", json.dumps(before), flush=True)
+
+                r = health.probe(ref, watched, args.seconds, before_clear=save_before_clear)
+                log.write("probe", contract=watched.name, **r)
+            else:
+                r = health.check(ref, watched)
+                log.write("health", contract=watched.name, **r)
+            print(f"{r['state']}{': ' + ', '.join(r['lines']) if r['lines'] else ''}\n  {r['reason']}")
+            for s in r.get("signs", []):
+                print(f"  sign: {s}")
+            for s in r.get("notes", []):
+                print(f"  note: {s}")
+            if r["state"] == "BLIND" and args.cmd == "health":
+                print("  `recover` re-runs the Referee and logs the gap; the counters go on")
         elif args.cmd == "i2c-write":
             acks = ref.i2c_write(args.addr, args.ptr, args.data)
             print("ACK" if not any(acks) else f"NACK after {len(acks) - 1} bytes")
@@ -590,8 +739,12 @@ def main(argv=None):
             ref.must(pkt_stats_clear(args.slot))  # the Referee's stats, as `stats`
             print(f"stats slot {args.slot} cleared")
         elif args.cmd == "load2":
-            if args.referee_source.endswith((".yaml", ".yml")):
-                img0, n0 = contract_image(args.referee_source)
+            is_contract = args.referee_source.endswith((".yaml", ".yml"))
+            if is_contract:
+                img0, n0 = contract_image(args.referee_source, report=args.report or "nonpass")
+                n0.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
+            elif args.report:
+                raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
             else:
                 img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
             img1, n1 = assemble(Path(args.player_source).read_text(), engine=PLAYER)
@@ -600,16 +753,20 @@ def main(argv=None):
             for p in load_system_packets(glob, {REFEREE: img0, PLAYER: img1}):
                 ref.must(p)
             if args.run:
-                for en in (REFEREE, PLAYER):
-                    if not ref.transact(pkt_run(True, en))[0]:
-                        raise HostError(f"RUN of engine {en} refused: {decode_status(ref.must(pkt_status(e=en)))}")
+                order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
+                start_both(ref, order, args.settle_ms / 1000, glob=glob)
+                n1.append(f"started {order} ({why})")
+                log_start(args.log, args.referee_source if is_contract else None, order=order, crc=refasm.crc16(img0))
             print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))
         else:
             equ = dict(x.split("=", 1) for x in args.equ)
             if args.source.endswith((".yaml", ".yml")):
                 if e != REFEREE or equ:
                     raise HostError("a contract is a program for the Referee (engine 0), without --equ")
-                img, notes = contract_image(args.source)
+                img, notes = contract_image(args.source, report=args.report or "nonpass")
+                notes.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
+            elif args.report:
+                raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
             else:
                 img, notes = assemble(Path(args.source).read_text(), equ=equ, engine=e)
             if args.keep_global:
@@ -622,6 +779,8 @@ def main(argv=None):
                 ok, _, _ = ref.transact(pkt_run(True, e))
                 if not ok:
                     raise HostError(f"RUN refused: {decode_status(ref.must(pkt_status(e=e)))}")
+                if e == REFEREE:
+                    log_start(args.log, args.source if args.source.endswith((".yaml", ".yml")) else None, crc=refasm.crc16(img))
             notes = notes + [f"image crc16 {refasm.crc16(img):04x}"]
             print("\n".join(notes) + ("\nloaded, running" if args.run else "\nloaded"))
     except (HostError, refasm.AsmError) as e:
