@@ -272,14 +272,39 @@ def promised(prog, bus, facts):
 
 
 def missing(prog, bus, facts, verdicts):
+    """Match each promise to a distinct result, in trigger order within its bound.
+
+    Snapshots are served in order. Taking the first compatible result leaves the
+    longest possible suffix for later promises. The model also gives us the
+    trigger and both endpoints, so require their identities when available.
+    """
     late = 4 * max(prog.cert["cycles_per_event"].values()) + 130
-    bad, n = [], {}
-    for f, want in promised(prog, bus, facts):
+    by_bound, cursor, bad, n = {}, {}, [], {}
+    for b, *result in verdicts:
+        by_bound.setdefault(b, []).append(result)
+    for f, want in sorted(promised(prog, bus, facts), key=lambda pair: pair[0]["e"]["cyc"]):
         b = prog.idx[f["r"].name]
-        n[(f["r"].name, want)] = n.get((f["r"].name, want), 0) + 1
-        if not any(vb == b and v == want and -3 <= c - f["e"]["cyc"] <= late and
-                   (abs(f["count"] - m) < 2 or m == C.M_SPAN) for vb, m, v, c, *_ in verdicts):
-            bad.append((f["r"].name, f["S"] * 1e9, want, f["e"]["cyc"]))
+        results = by_bound.get(b, [])
+        failure = (f["r"].name, f["S"] * 1e9, want, f["e"]["cyc"])
+        for i in range(cursor.get(b, 0), len(results)):
+            m, v, c, *used = results[i]
+            if c > f["e"]["cyc"] + late:
+                bad.append(failure)
+                break
+            if v != want or c < f["e"]["cyc"] - 3:
+                continue
+            if abs(f["count"] - m) >= 2 and not (m == C.M_SPAN and f["count"] > m - 2):
+                continue
+            if used:
+                events, x, y = used[0]
+                if x is not f["x"] or y is not f["y"] or not any(e is f["e"] for e in events):
+                    continue
+            cursor[b] = i + 1
+            key = f["r"].name, want
+            n[key] = n.get(key, 0) + 1
+            break
+        else:
+            bad.append(failure)
     return bad, n
 
 
@@ -329,6 +354,47 @@ def test_no_verdict_is_wrong_and_every_promise_is_kept(name):
     for row in prog.cert["rules"]:
         for key, v in (("pass_ns", "PASS"), ("violation_ns", "VIOL")):
             assert row[key] is None or kept.get((row["rule"], v), 0) >= 3, (row["rule"], v, kept)
+
+
+def test_a_later_usb_pass_cannot_also_pay_for_a_missing_one():
+    """USB seed 101 has two 90-cycle k_min PASSes inside the same latency window."""
+    prog = compiled("usb_ls")
+    bus, facts, verdicts, _ = trial(prog, 101, n=300)
+    i = next(i for i, (b, m, v, t, _) in enumerate(verdicts)
+             if (b, m, v, t) == (prog.idx["k_min"], 90, "PASS", 1450))
+    for width in (4, 5):  # RTL observations, and model observations with exact events
+        trace = [v[:width] for v in verdicts]
+        bad, counts = missing(prog, bus, facts, trace)
+        assert not bad
+        reduced = trace[:i] + trace[i + 1:]
+        assert not wrong(prog, facts, reduced)
+        lost, after = missing(prog, bus, facts, reduced)
+        assert len(lost) == 1 and lost[0][0] == "k_min" and lost[0][2] == "PASS"
+        assert after["k_min", "PASS"] == counts["k_min", "PASS"] - 1
+
+
+def test_usb_deleting_all_reusable_results_exposes_35_missing_promises():
+    """Reproduce the original deletion experiment. The old checker could reuse
+    a nearby result for as many promises as its latency window allowed."""
+    prog = compiled("usb_ls")
+    bus, facts, verdicts, _ = trial(prog, 101, n=300)
+    late = 4 * max(prog.cert["cycles_per_event"].values()) + 130
+    candidates = []
+    for f, want in promised(prog, bus, facts):
+        candidates.append({i for i, (b, m, v, c, _) in enumerate(verdicts)
+                           if b == prog.idx[f["r"].name] and v == want and -3 <= c - f["e"]["cyc"] <= late
+                           and (abs(f["count"] - m) < 2 or m == C.M_SPAN)})
+    keep = set(range(len(verdicts)))
+    for i in reversed(range(len(verdicts))):
+        if verdicts[i][2] != "CANT" and all(options & keep != {i} for options in candidates):
+            keep.remove(i)
+    assert (len(verdicts), len(keep), len(candidates)) == (548, 355, 337)
+    assert all(options & keep for options in candidates)
+    for width in (4, 5):
+        trace = [v[:width] for i, v in enumerate(verdicts) if i in keep]
+        assert not wrong(prog, facts, trace)
+        lost, counts = missing(prog, bus, facts, trace)
+        assert len(lost) == 35 and sum(counts.values()) == 302
 
 
 def test_a_lost_event_can_cost_the_verdict_before_it_but_never_make_it_wrong():
