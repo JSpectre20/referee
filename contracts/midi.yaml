@@ -1,0 +1,20 @@
+# MIDI 1.0 Detailed Specification (1996), Hardware, and CA-033 (2014),
+# MIDI 1.0 Electrical Specification Update, p.2. Monitor logic TX before
+# the current loop. The bit-rate tolerance is +/-1%, so invert the rates.
+# Rising/falling edges below 2 us at the receiver need a scope. This
+# profile assumes fast logic edges at the transmitter, not an optocoupler.
+# A stop may merge with arbitrary idle. Reject short runs of either
+# polarity. Check an upper bound only on isolated one-bit lows, assuming
+# no missing transitions and less than half a cell of distortion.
+# Neither byte framing nor the intended count in a longer run is known
+# here. A nine-cell run (288 us nominal) and the 320 us byte exceed range.
+name: MIDI 1.0 DIN transmitter
+source: MIDI 1.0 Detailed Specification (1996), CA-033 (2014) p.2
+const: {BIT: 32us}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  low_min: {from: TX fall, to: TX rise, min: BIT*100/101, doc: shortest low}
+  high_min: {from: TX rise, to: TX fall, min: BIT*100/101, when: [TX rise -> TX fall at most BIT*3/2], doc: shortest high including stop but excluding initial idle}
+  low_max: {from: TX fall, to: TX rise, max: BIT*100/99, when: [TX fall -> TX rise at most BIT*3/2], doc: one isolated low cell}
