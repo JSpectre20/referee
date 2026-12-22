@@ -41,17 +41,27 @@ capacitance (`rc 2200 100e-12`). The first line is judge channel 0 (`ui_in[4]`),
 | `at` | look at the rule on this edge instead of on `to`: between the last `from` and the last `to` before it, and only if that `from` came before that `to`. Good for a hold time: `{from: SCK rise, to: MOSI any, at: SCK fall}` costs no event of its own. It sees the *last* change before `at`, not the first one after `from` |
 | `const` (top level) | names for times, usable in `min`, `max` and `when`: `const: {BIT: 1s/115200}` |
 
+**Every time needs a unit:** `ns`, `us`, `ms` or `s`, or a constant that has one. The unit is carried through
+the expression, so `BIT*93/100`, `BIT - 125ns` and `2*BIT` are times, and `min: 250`, `skew: 5` and
+`100ns + 5` are errors. (Until 21 December a bare number was silently read as clock cycles: `min: 250`
+meant 4,167 ns.) `ppm`, `vil`, `vih`, ohms and farads are plain numbers. In an assembler program (`.s`) a
+bare number is still a number of cycles.
+
 ## What comes out
 
 **The program keeps no state.** Every verdict comes from one snapshot, so an event that is lost or
-unclear costs its own verdicts and cannot make a later one wrong. What a snapshot cannot settle is
+unclear costs its own verdicts and cannot make another one wrong. A lost event (three events closer together
+than the certificate's "none is lost" time) can also turn the verdict just before it into CAN'T TELL: the
+program frees its snapshot one instruction before its last `judge`. What a snapshot cannot settle is
 skipped: edges of two lines too close to order, a condition that is not certain, a level so short that it
 may be a spike.
 
 **The certificate** gives, for each rule, the true intervals for which PASS or VIOLATION is *certain*:
 for every edge shape, threshold, skew, clock error and sampling phase the declaration allows. Between
 them the answer may be CAN'T TELL. The `needs` lines belong to the promise: how far apart the edges of a
-condition must be, and how far any other line's edge must stay from the event. Ordinary traffic can break
+condition must be, and how far any other line's edge must stay from the event. It starts with what a reader must
+not miss: `NEVER A VIOLATION` names the rules that can confirm but never accuse on the declared bus, and `WARNING`
+two rules on the same interval, under the same conditions, that no interval can meet (a minimum above a maximum). Ordinary traffic can break
 them (I2C data that changes right after SCL falls costs the clock-high verdict of that bit); then the
 answer is missing or CAN'T TELL, not wrong. Three kinds of rule stand out:
 

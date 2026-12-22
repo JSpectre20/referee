@@ -3,6 +3,7 @@
 contracts/ must be in exactly one shard that CI runs, today and after any contract is added, and the
 main lockstep job must leave the contracts to the shards (it runs them all otherwise, too slowly)."""
 
+import random
 import re
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import yaml
 
 import contract_shards as cs
+import directed_traffic as dt
 import test_contract as tc
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,11 +78,123 @@ def test_selected():
 
 
 def test_the_cost_model_is_the_tests_traffic():
-    """contract_shards counts the cycles of the traffic tb_engine's test makes: same seeds, same edges."""
+    """contract_shards counts the cycles of the traffic tb_engine's test makes: the test takes its waves from there."""
     src = TB.read_text()
     body = src[src.index("async def lockstep_compiled_contracts_against_the_physical_oracle"):]
     body = body[:body.index("\nasync def ") if "\nasync def " in body else len(body)]
-    seeds = re.search(r"for seed in \(([^)]*)\)", body).group(1)
-    assert tuple(int(s) for s in seeds.split(",") if s.strip()) == cs.SEEDS
-    assert f"tc.traffic(rng, prog, {cs.EDGES})" in body
+    assert "cs.plan(name, words=refasm.program_words(0))" in body and "for bus in buses:" in body and "tc.traffic" not in body
     assert 'selected(os.environ.get("CONTRACT_SHARD"))' in body
+
+
+# ------------------------------------------------------------------------------ Q-22: coverage and budget
+
+ORIGINAL = {
+    "can_500k", "dht22", "dht22_response", "dht22_turnaround", "i2c_fast", "i2c_standard",
+    "onewire", "onewire_presence", "ps2", "ps2_host", "sent", "smbus", "spi", "uart",
+    "usb_ls", "usb_ls_eop", "ws2812",
+}
+
+
+def test_original_random_coverage_is_preserved():
+    assert ORIGINAL <= set(tc.NAMES)
+    for name in ORIGINAL:
+        assert cs.edges(name) == 300, name
+
+
+def test_exceptions_are_specific_and_explained():
+    for name, (limit, reason) in cs.BUDGET_OVERRIDES.items():
+        assert name in tc.NAMES and limit > cs.BUDGET and reason.strip()
+    for (name, rule, answer), reason in cs.EXCEPTIONS.items():
+        assert name in tc.NAMES and reason.strip()
+        prog = tc.compiled(name)
+        assert (rule, answer) in dt.targets(prog) or (answer == "CANT" and rule in prog.idx)
+
+
+def test_a_single_waiver_does_not_hide_another_shortfall(monkeypatch):
+    required = {("a", "PASS"): 5, ("a", "VIOL"): 5, ("a", "CANT"): 1, ("b", "PASS"): 5}
+    monkeypatch.setitem(cs.BUDGET_OVERRIDES, "demo", (2_000_000, "slow"))
+    assert len(cs.shortfalls("demo", {}, required)) == 4
+    monkeypatch.setitem(cs.EXCEPTIONS, ("demo", "a", "PASS"), "specific reason")
+    assert set(cs.shortfalls("demo", {}, required)) == set(required) - {("a", "PASS")}
+    assert len(cs.shortfalls("other", {}, required)) == 4
+
+
+def check_plan(name):
+    prog, buses, got = cs.plan(name)
+    required = {t: dt.BAND if t[1] == "BAND" else dt.K for t in dt.targets(prog)}
+    thin = cs.shortfalls(name, got, required)
+    assert not thin, thin
+    assert cs.cycles(name) <= cs.budget(name)
+    assert 0 < cs.edges(name) <= cs.EDGES
+    assert len(buses) in (2, 3) and all(len(b.edges) >= cs.edges(name) for b in buses[:2])
+
+
+@pytest.mark.parametrize("name", tc.NAMES)
+def test_every_certain_answer_is_asked_for_five_times_within_the_budget(name):
+    check_plan(name)
+
+
+def test_one_cycle_over_budget_does_not_require_all_300_edges(monkeypatch):
+    name = "onewire_presence"
+    limit = cs.cycles(name) - 1
+    monkeypatch.setattr(cs, "BUDGET", limit)
+    cs.edges.cache_clear()
+    cs.cycles.cache_clear()
+    try:
+        check_plan(name)
+        assert 0 < cs.edges(name) < 300
+    finally:
+        cs.edges.cache_clear()
+        cs.cycles.cache_clear()
+
+
+def test_the_random_waves_are_the_ones_that_ran_before():
+    """The directed wave is added; the two random ones are the same traffic, sample for sample."""
+    for name in ("spi", "i2c_fast", "uart"):
+        prog, buses, _ = cs.plan(name)
+        for seed, bus in zip(cs.SEEDS, buses):
+            assert bus.samples() == tc.traffic(random.Random(seed), tc.compiled(name), cs.EDGES).samples()
+
+
+def test_the_gap_the_directed_wave_closes_is_real():
+    """Without it, most contracts miss K for some rule (10 of 17 when a review found it on 21 December; one more
+    since `promised` allows for a loss right after the event)."""
+    short = set()
+    for name in tc.NAMES:
+        prog, buses, _ = cs.plan(name)
+        got = {}
+        for b in buses[:2]:
+            for k, n in dt.count(prog, b).items():
+                got[k] = got.get(k, 0) + n
+        if any(got.get(t, 0) < dt.K for t in dt.targets(prog) if t[1] != "BAND"):
+            short.add(name)
+    assert len(short) >= 10 and {"spi", "i2c_fast", "smbus"} <= short, short
+
+
+def test_there_are_enough_shards():
+    n, _ = ci_shards()
+    # A contract larger than a normal shard needs a justified budget override
+    # and a shard to itself. It grants no extra room to any other contract.
+    loads = [sum(min(cs.cycles(x), cs.BUDGET) for x in s) for s in cs.shards(n)]
+    need = -(-sum(loads) // cs.BUDGET)
+    assert n >= need, f"set the matrix in engine.yaml to {need} shards"
+    assert max(loads) <= cs.BUDGET, loads
+
+
+def test_a_contract_over_the_budget_loses_random_edges_only(monkeypatch):
+    monkeypatch.setattr(cs, "BUDGET", 85_000)
+    cs.edges.cache_clear()
+    try:
+        n = cs.edges("usb_ls")
+        assert 0 < n < cs.EDGES
+        cs.cycles.cache_clear()
+        check_plan("usb_ls")
+        prog, buses, got = cs.plan("usb_ls")
+        assert len(buses) == 3 and all(got.get(t, 0) >= dt.K for t in dt.targets(prog) if t[1] != "BAND")
+        monkeypatch.setattr(cs, "BUDGET", 100)
+        cs.edges.cache_clear()
+        with pytest.raises(ValueError, match="BUDGET_OVERRIDES"):
+            cs.edges("usb_ls")
+    finally:
+        cs.edges.cache_clear()
+        cs.cycles.cache_clear()

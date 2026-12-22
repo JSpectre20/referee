@@ -10,15 +10,15 @@ pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% 
 gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
 Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
 Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
-at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
+at the RTL freeze. Simulated, gate-level simulated and hardened; run once on an FPGA board (19 December), not yet as a chip.*
 
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under
 stated assumptions for every interval between two edges of a snapshot (`docs/verdict.md`), for traffic within a bus envelope the user must assume
-(ISA v1 will declare it in `.bus`).
+(a contract or a program declares it in `bus`).
 
-This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
+This build contains two engines of ISA v1.0 (`docs/isa-timing.md`): engine 0, the **Referee**,
 which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has
 no snapshot, verdict block, bounds or stats; its referee instructions are inert (`trig`, `rel`,
 `judge` do nothing, `tsget` gives 0, `waits` only times out). It has a CRC / parity unit instead:
@@ -89,6 +89,12 @@ release its open-drain pins.
 Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
 pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
 driven only once the Referee has run (since reset, and since the last global-config write).
+
+**A blinded channel.** A pulse on a judge channel that only one clock sample sees (up to 33 ns) stops all judging
+that needs this channel until the next RUN of the Referee: such rules answer CAN'T TELL or nothing, never a
+wrong verdict. `python3 tools/referee_host.py --port ... health CONTRACT` asks the chip (UNKNOWN if it cannot say);
+`recover` halts and re-runs the Referee and keeps the counters. When both engines share a line, start the Player first
+(`load2 --run` does): a push-pull pin is high for one clock when its engine starts.
 
 ## How to test
 

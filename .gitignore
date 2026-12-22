@@ -12,6 +12,9 @@ test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
 
+# the host tool's monitoring log (referee_host.py recover)
+referee_log.jsonl
+
 # sequencer tests and formal runs
 test/seq/sim_build
 test/seq/*.result.xml

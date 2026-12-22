@@ -2055,11 +2055,14 @@ async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
     """The programs tools/contract.py makes from contracts/*.yaml, on the RTL's Referee (in lockstep),
     on the bus of test/tools/test_contract.py: real edge shapes, pad thresholds, skew, clock error and
     phase. Its oracle knows only the rules' definition: no verdict the CHIP pops is wrong, and every
-    answer the certificate promises comes out of the chip. CONTRACT_SHARD=k/n runs one shard of the
+    answer the certificate promises comes out of the chip. Two random waves and a directed one
+    (test/tools/directed_traffic.py): together at least five promised intervals of each certain answer, and a
+    CAN'T TELL, for every rule, or a listed exception (contract_shards.py). CONTRACT_SHARD=k/n runs one shard of the
     contracts (test/tools/contract_shards.py, balanced by simulated cycles; CI runs every shard in its
     own job), CONTRACT_SHARD=none none of them; unset, all of them."""
     tc = tools_test("test_contract")
-    names = tools_test("contract_shards").selected(os.environ.get("CONTRACT_SHARD"))
+    cs, dt = tools_test("contract_shards"), tools_test("directed_traffic")
+    names = cs.selected(os.environ.get("CONTRACT_SHARD"))
     dut._log.info("contracts (CONTRACT_SHARD=%s): %s", os.environ.get("CONTRACT_SHARD"),
                   names or "none here: they run in the lockstep-contracts CI shards")
     if not names:
@@ -2068,14 +2071,12 @@ async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
     await ls.reset()
     for name in names:
         try:
-            prog = tc.compiled(name, words=refasm.program_words(0))
+            prog, buses, _ = cs.plan(name, words=refasm.program_words(0))
         except tc.C.ContractError as e:  # a 64-word test engine
             dut._log.info("%s: %s", name, e)
             continue
-        kept = {}
-        for seed in (101, 102):
-            rng = random.Random(seed)
-            bus = tc.traffic(rng, prog, 300)
+        kept, unsure = {}, set()
+        for bus in buses:
             wave = bus.samples()
             facts = tc.oracle(prog, bus)
             _, words, got = await referee_on_wave(ls, prog.asm, wave, range(len(wave)), raw_re=r"\bjudge (\d+)\b(?!, flag)")
@@ -2084,9 +2085,12 @@ async def lockstep_compiled_contracts_against_the_physical_oracle(dut):
             assert not bad, f"{name}: wrong verdicts {bad[:3]}"
             late, n = tc.missing(prog, bus, facts, verdicts)
             assert not late, f"{name}: promised and not given {late[:3]}"
-            for (_, v), k in n.items():
-                kept[v] = kept.get(v, 0) + k
-        assert kept.get("PASS", 0) > 20 and kept.get("VIOL", 0) > 0, (name, kept)
+            for key, k in n.items():
+                kept[key] = kept.get(key, 0) + k
+            unsure |= {b for b, _, v, _ in verdicts if v == "CANT"}
+        thin = {t: kept.get(t, 0) for t in dt.targets(prog) if t[1] != "BAND" and kept.get(t, 0) < dt.K}
+        silent = [r.name for r in prog.rules if prog.idx[r.name] not in unsure]
+        assert (not thin and not silent) or name in cs.EXCEPTIONS, f"{name}: promised and given {thin}, no CAN'T TELL for {silent}"
         dut._log.info("%s (%d words): no wrong verdict on the RTL; promised and given: %s", name, words, kept)
 
 
