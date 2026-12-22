@@ -94,6 +94,7 @@ module tt_um_shreyansh_referee #(
   wire [15:0] h_gwdata, h_gcrc, h_wdata, h_crc, h_grdata, h_rdata, vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [7:0] h_in_data, out_data, lost;
   wire [8:0] status;
+  wire [3:0] missed;
   wire [3:0] h_stats_slot;
   wire [3:0] vf_count;
   wire in_full, out_empty, ni, h_e;
@@ -116,7 +117,7 @@ module tt_um_shreyansh_referee #(
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
       .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
-      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
+      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .missed(missed), .ni(ni)
   );
 
   wire [7:0] uo_eng;
@@ -136,7 +137,7 @@ module tt_um_shreyansh_referee #(
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
       .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
-      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
+      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .missed(missed), .ni(ni)
   );
 
   // uo_out[4] is the host UART TX; engine_sys never drives it (uo_eng[4] = 0).

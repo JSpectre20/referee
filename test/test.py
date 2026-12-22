@@ -1214,6 +1214,75 @@ async def bank_command_and_pages(dut):
         await h.must(host.pkt_bank(e, 0))
 
 
+Q_MISSED = bytes([0x51, 0, 3, 0])  # 'Q' 0 3: the four sticky `missed` flags, a pure read (post-tag diff 7)
+
+
+async def spike(dut, ch):
+    """One clock cycle high on judge channel ch's own pad (ui_in[4 + ch], low before and after)."""
+    await FallingEdge(dut.clk)
+    dut.ui_in_pins.value = 1 << (4 + ch)
+    await FallingEdge(dut.clk)
+    dut.ui_in_pins.value = 0
+    await ClockCycles(dut.clk, 8)
+
+
+@cocotb.test()
+async def missed_flags_through_the_pins(dut):
+    """Post-tag diff 7: the host reads which judge channels saw a pulse one sample long ('Q' 0 3, bit i =
+    channel i). Each channel alone, from its own reset; then all four, one after the other. The read
+    clears nothing. The Player has no judge channels (NAK), and there is no selector 4. No image is
+    loaded, so this runs at gate level in little time."""
+    for ch in range(4):
+        h = await start(dut)
+        assert await h.must(Q_MISSED) == 0, "no pulse yet"
+        await spike(dut, ch)
+        assert await h.must(Q_MISSED) == 1 << ch, f"channel {ch} alone"
+        assert await h.must(Q_MISSED) == 1 << ch, "reading it does not clear it"
+    for ch, want in ((1, 0b1010), (0, 0b1011), (2, 0b1111)):  # (channel 3 is still set)
+        await spike(dut, ch)
+        assert await h.must(Q_MISSED) == want
+    assert (await h.transact(bytes([0x51, 1, 3, 0])))[0] == host.NAK, "the Player has no judge channels"
+    assert (await h.transact(bytes([0x51, 0, 4, 0])))[0] == host.NAK, "there is no selector 4"
+    assert await h.must(Q_MISSED) == 0b1111
+
+
+@cocotb.test(skip=GL)  # (two image loads, a forced register: the gate-level half is the test above)
+async def missed_flags_across_run_and_halt(dut):
+    """Who clears the `missed` flags: the Referee's RUN and nothing else. Not HALT (so they can be read after a
+    stop), not the Player's RUN, not a refused RUN, not the other status reads. And reading them ('Q' 0 3)
+    leaves the port's overrun and the engine's own sticky bits for their own reads."""
+    h = await start(dut)
+    loop = "loop:   jmp  loop\n"
+    imgs = {0: assemble("        pull\n" + loop, 0), 1: assemble(loop, 1)}  # (pull: IN is empty, IN_UNDERRUN)
+    for p in host.load_system_packets(host.refasm.global_image(), imgs):
+        await h.must(p)
+    assert await run_engine(h, 0)
+    assert await h.must(Q_MISSED) == 0
+    for ch in (2, 0):
+        await spike(dut, ch)
+    assert await h.must(Q_MISSED) == 0b0101
+    # the read leaves the other sticky state alone
+    dut.user_project.u_host.overrun.value = 1
+    await ClockCycles(dut.clk, 2)
+    assert await h.must(Q_MISSED) == 0b0101
+    assert await h.must(host.pkt_status(port=True)) == 0x80, "the port's overrun survived the read"
+    assert await h.must(host.pkt_status(port=True)) == 0x00
+    st = await engine_status(h, 0)
+    assert st["in_underrun"], "the engine's sticky bits survived the read"
+    assert await h.must(host.pkt_status(fault=True)) == 0x00
+    assert await h.must(Q_MISSED) == 0b0101, "no other status read clears the flags"
+    assert await run_engine(h, 1)
+    assert await h.must(Q_MISSED) == 0b0101, "the Player's RUN keeps them"
+    await h.must(host.pkt_run(False))
+    assert await h.must(Q_MISSED) == 0b0101, "HALT keeps them"
+    await h.must(host.pkt_crc(1, host.refasm.crc16(imgs[0]) ^ 1))
+    assert not await run_engine(h, 0)
+    assert await h.must(Q_MISSED) == 0b0101, "a refused RUN keeps them"
+    await h.must(host.pkt_crc(1, host.refasm.crc16(imgs[0])))
+    assert await run_engine(h, 0)
+    assert await h.must(Q_MISSED) == 0, "the Referee's RUN clears them"
+
+
 async def watch_i2c(dut, rises):
     """Record, for every SCL rise on the bus wires, the time since SDA's latest edge (ns),
     i.e. the true interval the Referee's tsget X, 0, last / tsget Y, 1, rise measures."""
