@@ -92,6 +92,9 @@ def _dimension(node, consts, text):
 
 
 def _dim(text, consts):
+    # Only a literal matched by _TIME may introduce the internal unit marker.
+    if re.search(r"\b_time_\b", str(text)):
+        raise ContractError("'_time_' is reserved for time literals")
     try:
         tree = ast.parse(asm_v1._TIME.sub("_time_", str(text)).strip(), mode="eval")
     except SyntaxError:
@@ -221,6 +224,8 @@ class Contract:
             if not isinstance(e, dict) or set(e) != {"rise", "fall"}:
                 raise ContractError(f"line {ln}: needs rise and fall (each `scope TIME` or `rc OHM FARAD`)")
         for k in self.const:
+            if k == "_time_":
+                raise ContractError("const _time_: reserved for time literals")
             if re.fullmatch(r"next|wait|h\d+(_\d+)?|CH\d", str(k)) or any(str(k).startswith(ln) for ln in self.lines):
                 raise ContractError(f"const {k}: the name is taken (generated labels, or a line's own names)")
         self.rules = [Rule(n, r, self.lines) for n, r in d["rules"].items()]

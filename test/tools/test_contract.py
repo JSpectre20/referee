@@ -679,6 +679,8 @@ def units(limit="250ns", const="", skew="5ns", tsp="0ns", edge="5ns", when=""):
 
 
 @pytest.mark.parametrize("change, what", [
+    ({"limit": "_time_", "const": "_time_: 250"}, "reserved"),
+    ({"limit": "_time_*250"}, "reserved"),
     ({"limit": "250"}, "write 250ns"), ({"limit": "0"}, "no unit"), ({"limit": "5/2"}, "no unit"), ({"limit": "250cycles"}, "not a time"),
     ({"limit": "100ns + 5"}, "adds a time and a number"), ({"limit": "250ns*250ns"}, "not a time"), ({"limit": "250ns/5ns"}, "no unit"),
     ({"limit": "TB", "const": "TB: 250"}, "no unit"), ({"limit": "TB*TB", "const": "TB: 250ns"}, "not a time"),
