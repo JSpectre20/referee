@@ -9,7 +9,7 @@ every reachable limit up to BAND = 3 intervals.
 THE BUDGET (Q-22). The cost is the number of clock cycles simulated, which this module counts exactly. A
 contract may cost BUDGET cycles. All 17 contracts of 21 December fit with their 300 edges, so nothing that ran
 before was cut. A later contract that does not fit gets fewer random edges per seed, never fewer seeds, rules
-or directed edges; one that cannot reach K within the budget needs a line in EXCEPTIONS, with its reason.
+or directed edges. Extra cycles and exceptions to a coverage target are independent decisions.
 test_contract_shards.py checks all of it.
 
 `shards(n)` deals the contracts out largest first, each to the shard with the fewest cycles so far
@@ -30,7 +30,19 @@ SEEDS = (101, 102)
 EDGES = 300
 OVERHEAD = 300 + 200  # cycles per run around the wave: RUN check / first level, and the last level
 BUDGET = 1_400_000  # cycles per contract, about 10 minutes on a CI runner
-EXCEPTIONS = {}  # name -> (its own budget in cycles, why)
+BUDGET_OVERRIDES = {}  # contract -> (cycles, reason), never waives a coverage check
+EXCEPTIONS = {}  # (contract, rule, PASS / VIOL / BAND / CANT) -> reason
+
+
+def budget(name):
+    return BUDGET_OVERRIDES.get(name, (BUDGET, ""))[0]
+
+
+def shortfalls(name, counts, required):
+    """Only the named rule and outcome may fall short, never a whole contract."""
+    return {(rule, answer): counts.get((rule, answer), 0)
+            for (rule, answer), minimum in required.items()
+            if counts.get((rule, answer), 0) < minimum and not EXCEPTIONS.get((name, rule, answer), "").strip()}
 
 
 def plan(name, words=512):
@@ -47,12 +59,12 @@ def _cost(name, n, words):
 @lru_cache(maxsize=None)
 def edges(name, words=512):
     """Random edges per seed: EDGES, or as many tens as fit the budget."""
-    budget = EXCEPTIONS.get(name, (BUDGET, ""))[0]
+    limit = budget(name)
     n = EDGES
-    while _cost(name, n, words) > budget:
+    while _cost(name, n, words) > limit:
         n -= 10 if n > 10 else n
         if n <= 0:
-            raise ValueError(f"{name}: not even its directed traffic fits {budget} cycles; it needs a line in EXCEPTIONS")
+            raise ValueError(f"{name}: directed traffic and 10 random edges per seed exceed {limit} cycles; check BUDGET_OVERRIDES")
     return n
 
 

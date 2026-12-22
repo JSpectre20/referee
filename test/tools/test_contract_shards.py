@@ -88,14 +88,64 @@ def test_the_cost_model_is_the_tests_traffic():
 
 # ------------------------------------------------------------------------------ Q-22: coverage and budget
 
+ORIGINAL = {
+    "can_500k", "dht22", "dht22_response", "dht22_turnaround", "i2c_fast", "i2c_standard",
+    "onewire", "onewire_presence", "ps2", "ps2_host", "sent", "smbus", "spi", "uart",
+    "usb_ls", "usb_ls_eop", "ws2812",
+}
+
+
+def test_original_random_coverage_is_preserved():
+    assert ORIGINAL <= set(tc.NAMES)
+    for name in ORIGINAL:
+        assert cs.edges(name) == 300, name
+
+
+def test_exceptions_are_specific_and_explained():
+    for name, (limit, reason) in cs.BUDGET_OVERRIDES.items():
+        assert name in tc.NAMES and limit > cs.BUDGET and reason.strip()
+    for (name, rule, answer), reason in cs.EXCEPTIONS.items():
+        assert name in tc.NAMES and reason.strip()
+        prog = tc.compiled(name)
+        assert (rule, answer) in dt.targets(prog) or (answer == "CANT" and rule in prog.idx)
+
+
+def test_a_single_waiver_does_not_hide_another_shortfall(monkeypatch):
+    required = {("a", "PASS"): 5, ("a", "VIOL"): 5, ("a", "CANT"): 1, ("b", "PASS"): 5}
+    monkeypatch.setitem(cs.BUDGET_OVERRIDES, "demo", (2_000_000, "slow"))
+    assert len(cs.shortfalls("demo", {}, required)) == 4
+    monkeypatch.setitem(cs.EXCEPTIONS, ("demo", "a", "PASS"), "specific reason")
+    assert set(cs.shortfalls("demo", {}, required)) == set(required) - {("a", "PASS")}
+    assert len(cs.shortfalls("other", {}, required)) == 4
+
+
+def check_plan(name):
+    prog, buses, got = cs.plan(name)
+    required = {t: dt.BAND if t[1] == "BAND" else dt.K for t in dt.targets(prog)}
+    thin = cs.shortfalls(name, got, required)
+    assert not thin, thin
+    assert cs.cycles(name) <= cs.budget(name)
+    assert 0 < cs.edges(name) <= cs.EDGES
+    assert len(buses) in (2, 3) and all(len(b.edges) >= cs.edges(name) for b in buses[:2])
+
+
 @pytest.mark.parametrize("name", tc.NAMES)
 def test_every_certain_answer_is_asked_for_five_times_within_the_budget(name):
-    prog, buses, got = cs.plan(name)
-    thin = {t: got.get(t, 0) for t in dt.targets(prog) if got.get(t, 0) < (dt.BAND if t[1] == "BAND" else dt.K)}
-    assert not thin or name in cs.EXCEPTIONS, thin
-    assert cs.cycles(name) <= cs.EXCEPTIONS.get(name, (cs.BUDGET, ""))[0]
-    assert cs.edges(name) == cs.EDGES, "on 21 December every contract fitted with all its random edges"
-    assert len(buses) in (2, 3) and all(len(b.edges) >= cs.EDGES for b in buses[:2])
+    check_plan(name)
+
+
+def test_one_cycle_over_budget_does_not_require_all_300_edges(monkeypatch):
+    name = "onewire_presence"
+    limit = cs.cycles(name) - 1
+    monkeypatch.setattr(cs, "BUDGET", limit)
+    cs.edges.cache_clear()
+    cs.cycles.cache_clear()
+    try:
+        check_plan(name)
+        assert 0 < cs.edges(name) < 300
+    finally:
+        cs.edges.cache_clear()
+        cs.cycles.cache_clear()
 
 
 def test_the_random_waves_are_the_ones_that_ran_before():
@@ -123,7 +173,9 @@ def test_the_gap_the_directed_wave_closes_is_real():
 
 def test_there_are_enough_shards():
     n, _ = ci_shards()
-    loads = [sum(cs.cycles(x) for x in s) for s in cs.shards(n)]
+    # A contract larger than a normal shard needs a justified budget override
+    # and a shard to itself. It grants no extra room to any other contract.
+    loads = [sum(min(cs.cycles(x), cs.BUDGET) for x in s) for s in cs.shards(n)]
     need = -(-sum(loads) // cs.BUDGET)
     assert n >= need, f"set the matrix in engine.yaml to {need} shards"
     assert max(loads) <= cs.BUDGET, loads
@@ -135,11 +187,13 @@ def test_a_contract_over_the_budget_loses_random_edges_only(monkeypatch):
     try:
         n = cs.edges("usb_ls")
         assert 0 < n < cs.EDGES
+        cs.cycles.cache_clear()
+        check_plan("usb_ls")
         prog, buses, got = cs.plan("usb_ls")
         assert len(buses) == 3 and all(got.get(t, 0) >= dt.K for t in dt.targets(prog) if t[1] != "BAND")
         monkeypatch.setattr(cs, "BUDGET", 100)
         cs.edges.cache_clear()
-        with pytest.raises(ValueError, match="EXCEPTIONS"):
+        with pytest.raises(ValueError, match="BUDGET_OVERRIDES"):
             cs.edges("usb_ls")
     finally:
         cs.edges.cache_clear()
