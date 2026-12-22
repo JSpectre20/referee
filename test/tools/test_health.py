@@ -27,6 +27,7 @@ class Chip(host.Referee):
         self.m, self.register, self.refuse_run, self.sent, self.e = Model(), register, refuse_run, [], host.REFEREE
         self.line = {"CS": 1, "SCK": 0, "MOSI": 0}
         self.after_run = None
+        self.bank = 0
 
     def step(self, n=1):
         ui = 0x80 | self.line["CS"] << 4 | self.line["SCK"] << 5 | self.line["MOSI"] << 6
@@ -43,11 +44,10 @@ class Chip(host.Referee):
         self.step(40)  # (a packet takes time on the wire)
         ok, nak = lambda d=0, rest=b"": (True, d, rest), (False, cmd, b"")
         if cmd == 0x47:
-            m.write_global(a, b << 8 | c)
-            return ok(a)
+            return ok(a) if m.write_global(a, b << 8 | c) else nak
         if cmd == 0x48:
             self.bank = c if b else self.bank
-            return ok()
+            return ok(self.bank)
         if cmd in (0x57, 0x77):
             m.write_engine(self.bank << 8 | a, b << 8 | c, int(cmd == 0x77))
             return ok(a)
@@ -65,8 +65,10 @@ class Chip(host.Referee):
             if self.after_run:
                 self.after_run()
             return ok(1) if m.eng[a].state == "running" else nak
-        if cmd == 0x72:  # an image read: refused unless halted
-            return ok() if m.eng[a - 1].state == "halted" else nak
+        if cmd == 0x72:  # the selected bank matters even when halted
+            addr = self.bank << 8 | b
+            valid = addr < host.engine_words(a - 1) or addr == host.ENGINE_CRC
+            return ok() if valid and m.eng[a - 1].state == "halted" else nak
         if cmd == 0x51:
             if b == 3:
                 return ok(sum(f << i for i, f in enumerate(m.edge.missed))) if self.register else nak
@@ -161,6 +163,57 @@ def test_an_old_chip_is_unknown_never_ok():
     assert health.check(chip, w)["state"] == "UNKNOWN"
     quiet = health.probe(chip, w, sleep=lambda s: None)
     assert quiet["state"] == "UNKNOWN" and "no new verdict" in quiet["reason"]
+
+
+def test_health_after_an_interrupted_crc_read_preserves_bank_three():
+    chip, w = monitor()
+    chip.must(host.pkt_bank(0, 3))
+    assert health.check(chip, w)["state"] == "OK"
+    chip.must(host.pkt_run(False))
+    assert not chip.transact(host.pkt_read(1, 0, 0))[0]  # 768 does not exist
+    assert health.check(chip, w)["state"] == "STOPPED"
+    assert chip.bank == 3 and chip.sent[-1] == host.pkt_read(1, 255, 0)
+
+
+def test_inconclusive_bank_read_never_permits_a_destructive_probe_or_restart():
+    chip, w = monitor()
+    chip.must(host.pkt_bank(0, 2))
+    chip.sent.clear()
+    assert health.check(chip, w)["state"] == "UNKNOWN"
+    assert health.probe(chip, w)["running"] is None
+    with pytest.raises(host.HostError, match="cannot confirm"):
+        health.recover(chip, w, health.Log(None))
+    assert all(p in (host.pkt_bank(), host.pkt_read(1, 0, 0)) for p in chip.sent)
+    assert chip.bank == 2
+
+
+def test_blindness_during_probe_wins_even_on_a_quiet_bus():
+    chip, w = monitor()
+    result = health.probe(chip, w, sleep=lambda _: chip.spike("SCK"))
+    assert result["state"] == "BLIND" and result["lines"] == ["SCK"]
+    assert result["start"]["flags"] == 0 and result["end"]["flags"] == 2
+    assert not result["signs"] and not result["incomplete"]
+
+
+@pytest.mark.parametrize("report,blind", [("nonpass", True), ("all", False)])
+def test_busy_fifo_cannot_starve_either_side_of_the_probe(report, blind):
+    chip, w = monitor(report=report)
+    if blind:
+        chip.spike("SCK")
+    original, sleeps, drains = chip.transact, [], []
+
+    def busy(pkt, extra=0):
+        if pkt[0] == 0x44:
+            drains.append(pkt)
+            assert len(drains) <= 2 * health.DRAIN_PACKETS
+            chip.frame(LEGAL, clocks=14)
+        return original(pkt, extra)
+
+    chip.transact = busy
+    result = health.probe(chip, w, seconds=0.2, sleep=sleeps.append)
+    assert sleeps == [0.2] and len(drains) == 2 * health.DRAIN_PACKETS
+    assert result["incomplete"] and result["state"] == ("BLIND" if blind else "UNKNOWN")
+    assert sum("incomplete sampling" in note for note in result["notes"]) == 2
 
 
 @pytest.mark.parametrize("report", ["none", "all"])
@@ -349,7 +402,30 @@ def test_health_and_recover_from_the_command_line(monkeypatch, capsys, tmp_path)
     assert "nothing was judged for" in out and "session 1" in out and "\nOK" in out
     cli(monkeypatch, chip, "health", SPI, "--probe", "--log", log)
     assert "cleared by the probe" in capsys.readouterr().out
-    assert [json.loads(x)["event"] for x in log.read_text().splitlines()] == ["health", "recover_start", "recovered", "probe"]
+    records = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [x["event"] for x in records] == ["health", "recover_start", "recovered", "probe_start", "probe"]
+    assert records[-1]["start"] == records[-2]["start"]
+    assert records[-1]["start"]["flags"] == records[-1]["end"]["flags"] == 0
+
+
+def test_probe_saves_counts_before_first_clear_even_if_the_link_fails(monkeypatch, capsys, tmp_path):
+    chip, w = monitor()
+    chip.frame(LEGAL)
+    counts = health.counters(chip, w)
+    log = tmp_path / "probe.jsonl"
+    original = chip.transact
+
+    def interrupt(pkt, extra=0):
+        if pkt[0] == 0x5A:
+            assert json.loads(log.read_text())["before"] == counts
+            assert "counters to be cleared" in capsys.readouterr().out
+            raise host.HostError("link lost")
+        return original(pkt, extra)
+
+    chip.transact = interrupt
+    with pytest.raises(SystemExit, match="link lost"):
+        cli(monkeypatch, chip, "health", SPI, "--probe", "--log", log)
+    assert health.counters(chip, w) == counts
 
 
 # ------------------------------------------------------------------------------ every shipped pair's start

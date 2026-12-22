@@ -51,6 +51,11 @@ the gap (only when you ask; the counters go on):
     python3 tools/referee_host.py --port /dev/ttyUSB0 health contracts/spi.yaml
     python3 tools/referee_host.py --port /dev/ttyUSB0 recover contracts/spi.yaml --log referee.jsonl
 
+The optional `health --probe` consumes verdicts and clears counters. With --log, probe_start records
+the counts before any clear and probe records the beginning and ending flag readings. Incomplete FIFO
+sampling is reported. If the selected image bank makes the run state ambiguous, neither probe nor
+recover changes the chip.
+
 Bit-serial controllers (load the firmware first, then talk to the bus through it):
 
     python3 tools/referee_host.py --port /dev/ttyUSB0 load firmware/engine/i2c_controller.s --pin 2:od,3:od --run
@@ -643,7 +648,7 @@ def main(argv=None):
     he = sub.add_parser("health", help="is a judged line blinded? Reads only; changes nothing in the chip")
     he.add_argument("contract", nargs="?", help="the contract the Referee runs, for the names of its lines and rules")
     he.add_argument("--probe", action="store_true",
-                    help="also look for signs in new verdicts. DESTRUCTIVE: empties the verdict FIFO and clears the counters (it prints and logs them first)")
+                    help="DESTRUCTIVE: drain verdicts and clear counters after printing them (also saved with --log)")
     he.add_argument("--seconds", type=float, default=1.0, help="how long --probe watches")
     he.add_argument("--log", help="append the result to this log (JSON lines)")
     rc = sub.add_parser("recover", help="halt and re-run the Referee (after a line was blinded), and log it. The counters go on")
@@ -694,9 +699,12 @@ def main(argv=None):
                 r = health.recover(ref, watched, log)
                 print(f"re-run: nothing was judged for {1000 * r['not_monitored_s']:.1f} ms; measurement session {log.session} (log: {args.log})")
             elif args.probe:
-                r = health.probe(ref, watched, args.seconds)
+                def save_before_clear(start, before):
+                    log.write("probe_start", contract=watched.name, start=start, before=before)
+                    print("counters to be cleared by the probe:", json.dumps(before), flush=True)
+
+                r = health.probe(ref, watched, args.seconds, before_clear=save_before_clear)
                 log.write("probe", contract=watched.name, **r)
-                print("cleared by the probe:", json.dumps(r.get("before")))
             else:
                 r = health.check(ref, watched)
                 log.write("health", contract=watched.name, **r)
