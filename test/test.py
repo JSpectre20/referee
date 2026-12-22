@@ -2087,3 +2087,131 @@ async def smbus_spoken_and_judged(dut):
     finally:
         task.cancel()
         dut.i2c_sda_low.value = 0
+
+
+def _tools_module(name):
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "tools"))
+    return __import__(name)
+
+
+async def _all_passed(h, prog):
+    counts = await rule_counts(h, prog)
+    assert all(s["pass"] and not s["viol"] and not s["indet"] for s in counts.values()), counts
+    assert await h.must(host.pkt_lost()) == 0
+    return counts
+
+
+@cocotb.test(skip=GL)
+async def can_received_and_judged(dut):
+    """CAN receive on the Player (same family as CAN transmit): two good frames from a simulated node are
+    decoded and acknowledged, a frame with a damaged CRC is refused without ACK, and the Referee judges the bus
+    with the same CAN contract: PASS only."""
+    if host.refasm.program_words(1) < 344:
+        dut._log.info("the CAN receiver needs 344 words, this variant's Player has %d", host.refasm.program_words(1))
+        return
+    cr = _tools_module("test_can_rx")
+    h = await start(dut)
+    prog = await load_pair(h, "can_rx.s", {0: 2}, "can_500k", "0:uio0", report="none")
+    f = cr.Frame(0x123)
+    w = cr.Wire(f)
+    levels, edges = w.render()
+    src = cr.Source(10**9, levels)
+    waves, task = await bus_cycles(dut, {"can": (0, 1)}, [src])
+    try:
+        await ClockCycles(dut.clk, 10)
+        await run_pair(h)
+        for _ in range(2):
+            src.start = len(waves["can"]) + 3000
+            out = [await pop_out(h, e=1) for _ in range(5)]
+            assert cr.records(out) == [(cr.OK, f)]
+            assert waves["can"][src.start + edges[w.ack] + 90] == 0, "the receiver drove ACK"
+        bad = cr.Wire(f, corrupt_crc=True)
+        src.levels = bad.render()[0]
+        src.start = len(waves["can"]) + 3000
+        out = [await pop_out(h, e=1) for _ in range(5)]
+        assert cr.records(out) == [(cr.CRC, None)]
+        await ClockCycles(dut.clk, 3000)
+        assert waves["can"][src.start + bad.ack * 120 + 90] == 1, "no ACK for a bad CRC"
+        await _all_passed(h, prog)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def midi_spoken_and_judged(dut):
+    t = _tools_module("test_proto_midi")
+    h = await start(dut)
+    p = await load_pair(h, "midi_tx.s", {0: 1}, "midi", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 1)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        data = [0x90, 60, 100, 64, 0xf8, 75]
+        for v in data:
+            await push_in(h, v, e=1)
+        await ClockCycles(dut.clk, 7 * 19200)
+        t.check_bits(waves["tx"], data)
+        await _all_passed(h, p)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def dmx512_spoken_and_judged(dut):
+    t = _tools_module("test_proto_dmx512")
+    h = await start(dut)
+    p = await load_pair(h, "dmx512_tx.s", {0: 1, 1: 1}, "dmx512", "0:uio0,1:uio1", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "tag": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        data = [0x55, 0xaa, 0, 255] * 6
+        for x in [0] + data:
+            await push_in(h, x, e=1)
+        assert await pop_out(h, e=1) == 0
+        t.inspect(waves["tx"], waves["tag"], data)
+        await _all_passed(h, p)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def lin_spoken_and_judged(dut):
+    t = _tools_module("test_proto_lin")
+    h = await start(dut)
+    p = await load_pair(h, "lin_master.s", {0: 1, 1: 1}, "lin", "0:uio0,1:uio1", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "tag": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        data = t.prepare(0x12, [1])
+        for x in data:
+            await push_in(h, x, e=1)
+        assert await pop_out(h, e=1, timeout_us=6000) == 0
+        t.inspect(waves["tx"], waves["tag"], data)
+        await _all_passed(h, p)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def modbus_spoken_and_judged(dut):
+    t = _tools_module("test_proto_modbus")
+    h = await start(dut)
+    p = await load_pair(h, "modbus_tx.s", {0: 1, 1: 1}, "modbus", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "enable": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        pkt = bytes.fromhex("01 03 00 00 00 02")
+        for x in t.host(pkt):
+            await push_in(h, x, e=1)
+        assert await pop_out(h, e=1, timeout_us=10000) == 0
+        t.inspect(waves["tx"], waves["enable"], [pkt])
+        await _all_passed(h, p)
+    finally:
+        task.cancel()

@@ -19,6 +19,11 @@ everything on this page.
 | DHT22 / AM2302, sensor and reader | [`dht22.s`](../firmware/protocols/dht22.s), 96 words | [`dht22.yaml`](../contracts/dht22.yaml), [`dht22_response.yaml`](../contracts/dht22_response.yaml), [`dht22_turnaround.yaml`](../contracts/dht22_turnaround.yaml) | sigrok `am230x` | reference model; chip RTL with both engines at work. No hardware yet |
 | SENT fast channel, transmit | [`sent_tx.s`](../firmware/protocols/sent_tx.s), 79 words | [`sent.yaml`](../contracts/sent.yaml), 6 rules | an independent receiver in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 | SMBus Write Byte / Read Byte with PEC, 100 kHz class | reuses [`i2c_controller.s`](../firmware/engine/i2c_controller.s), 70 words, re-timed | [`smbus.yaml`](../contracts/smbus.yaml), 9 rules | sigrok `i2c`, PEC checked above it | reference model; chip RTL with both engines at work. No hardware yet |
+| CAN 2.0A / 2.0B, receive and acknowledge (same family as CAN transmit) | [`can_rx.s`](../firmware/protocols/can_rx.s), 344 words (512-word Player only) | [`can_500k.yaml`](../contracts/can_500k.yaml), 3 rules (the same contract) | sigrok `can`, plus an independent CRC check in the test | reference model; chip RTL at 512 words. No hardware yet |
+| MIDI 1.0 DIN, logic-side transmit | [`midi_tx.s`](../firmware/protocols/midi_tx.s), 26 words | [`midi.yaml`](../contracts/midi.yaml), 3 rules | sigrok `uart`, `midi` | reference model; chip RTL with both engines at work. No hardware yet |
+| DMX512-A, transmit with a phase tag | [`dmx512_tx.s`](../firmware/protocols/dmx512_tx.s), 71 words | [`dmx512.yaml`](../contracts/dmx512.yaml), 5 rules | sigrok `dmx512` | reference model; chip RTL with both engines at work. No hardware yet |
+| LIN 2.2A, master with its own response | [`lin_master.s`](../firmware/protocols/lin_master.s), 90 words | [`lin.yaml`](../contracts/lin.yaml), 5 rules | sigrok `uart`, `lin` | reference model; chip RTL with both engines at work. No hardware yet |
+| Modbus RTU, request and reply replay | [`modbus_tx.s`](../firmware/protocols/modbus_tx.s), 96 words | [`modbus.yaml`](../contracts/modbus.yaml), 3 rules | sigrok `uart`, `modbus` | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -268,3 +273,79 @@ at 60 MHz. It cannot implement SMBus millisecond timeout recovery.
 The monitor gives no low-width verdict until a rising edge. A very late
 rise can still pass the minimum low width. That result says nothing about
 timeouts or cumulative extensions.
+
+## CAN receive and acknowledge
+
+`firmware/protocols/can_rx.s` is classical CAN receive on the Player, at 500 kbit/s, on uio0 open drain on a
+pulled-up logic bus. It is the receiving side of the CAN family, judged with the same `contracts/can_500k.yaml`;
+it needs a 512-word Player (344 words). The program synchronises on SOF, samples at 75% of the bit and adjusts
+only after a recessive sample. The falling-edge window is ±12 clocks: an earlier low clamps to the opening, and a
+late edge outside the window gives no correction. The idle-timeout refresh can delay SOF acquisition by two clocks.
+It removes the stuffing in firmware, uses the CRC-15 hardware, and acknowledges before it checks the ACK delimiter
+and EOF. OUT bytes are provisional until `7E 00`; the program's header gives the encoding and the status codes.
+Discard a batch after an output overflow, flush and re-arm. See
+[Bosch CAN Specification 2.0 (1991), Part B](https://tekeye.uk/downloads/can2spec.pdf#page=58).
+
+Start the Referee first, then the Player, then the traffic. The pull-up must already be present. Supply at least
+11 recessive bit times before the first SOF after the Player starts. This lab profile requires dominant reserved
+bits, DLC 0-8 and seven recessive EOF bits, stricter than a receiver's last-bit exception. It has no fault
+confinement and sends no active error flags; only ACK is driven. On one test vector it decodes from -1.10% to
++1.50% bit-rate error; these are limits of that vector, not a CAN oscillator specification. The timing contract
+observes only the wired level. Use a transceiver and a real controller for a live network.
+
+## MIDI 1.0 DIN, transmit
+
+`firmware/protocols/midi_tx.s` sends host-prepared bytes, 8N1 at 31,250 bit/s, on push-pull uio0, before the
+current-loop driver. An empty input extends the idle. The tests read the wire with sigrok `uart` and `midi`: Note
+On and Off, Control Change, running status, and an F8 clock inserted between a key and its velocity. Start the
+Player first, then the Referee, then send bytes.
+
+`contracts/midi.yaml` judges the shortest lows and highs and the longest one-cell low, conditional on a run shorter
+than 1.5 cells; see the [MIDI 1.0 Detailed Specification](https://midi.org/midi-1-0-detailed-specification) and
+[CA-033, page 2](https://midi.org/wp-content/uploads/wpforo/default_attachments/1709416667-ca33-MIDI-10-Electrical-Specification-Update.pdf#page=2).
+The Referee measures runs, not musical messages. It infers no maximum high, no count in long runs, no period and
+no message meaning. Nine cells (288 µs) and a byte (320 µs) are beyond the timestamp range; edges faster than 2 µs
+need an analog scope.
+
+## DMX512-A, transmit
+
+`firmware/protocols/dmx512_tx.s` sends a null start code and 24 or 512 data slots, 8N2 at 250 kbit/s plus a 1 µs
+mark between slots. Send 0 or 1 for the size, then the slot bytes. OUT 0 means finished, 1 means starved: flush
+and restart after starvation. TX on uio0 feeds a separate line driver. A logic-only marker on uio1 identifies the
+two edges that close BREAK and MAB; without it, the fall at the end of MAB would overwrite the one at the start of
+BREAK. Start the Player first, wait for the marker to settle low, then the Referee, then the host.
+
+`contracts/dmx512.yaml` measures the BREAK and MAB minima and the 3.92-4.08 µs cell envelope where it is
+observable ([ANSI E1.11-2024, Table 6](https://tsp.esta.org/tsp/documents/docs/ANSI%20E1.11%20-%202024.pdf#page=30)).
+The marker can lie, so the test also finds both intervals on TX alone. The tests feed one byte per 20 µs, check
+every clock and recover the whole payload through sigrok. The host schedules repeats; a nominal full frame is
+23.277 ms. The maxima near a second and the 1204 µs minimum packet interval are beyond the timestamp range.
+
+## LIN 2.2A master
+
+`firmware/protocols/lin_master.s` is a LIN master at 19.2 kbit/s that publishes its own response. Give it the
+length, the protected ID, the payload and the checksum from the schedule (`prepare()` in the test). The Player
+sends BREAK, delimiter, sync and contiguous serial fields on uio0. A bad length or a missing byte gives OUT 1 and
+halts; flush the input and restart. A separate tag on uio1 qualifies the delimiter's minimum. Start the Player
+first, wait for the tag to settle low, then the Referee, then the host.
+
+`contracts/lin.yaml` checks isolated lows and highs against the inverse of the master's rate tolerance
+([LIN Specification Package 2.2A, §§2.3, 6.3, Table 6.1](https://www.cs-group.de/wp-content/uploads/2016/11/LIN_Specification_Package_2.2A.pdf#page=33)).
+This gap-free example does not tolerate extra marks on the monitored single-cell highs. The test's decoder checks
+header and response timing and a break of at least 13 nominal bits; a stale timestamp cannot establish that
+duration. No external slave, electrical driver, wake-up or diagnostic service is claimed.
+
+## Modbus RTU, request and reply replay
+
+`firmware/protocols/modbus_tx.s` replays Modbus RTU frames at 19200 8E1: FC03 and FC06 requests and replies, with
+exclusive ownership of the line; it is not a responding server or a bus arbitrator. IN pairs a flag (1 for the
+last byte, else 0) with each byte of the PDU. The Player computes the CRC with the bitstream unit and forms even
+parity by reading TX back. OUT 0 means complete, 1 invalid or starved: flush and restart. The host sends one byte
+every 20 µs. Start the Player first; keep a real transceiver inhibited until RUN, since the push-pull enable is
+briefly high.
+
+`contracts/modbus.yaml` checks logic-side level widths against a ±1% example baud window. The host test checks the
+11-bit framing and the gaps between characters. At exactly 19200 baud, 1.5 and 3.5 characters are 859.375 µs and
+about 2005.21 µs, beyond the timestamp range; the fixed 750 / 1750 µs values apply only above 19200
+([Serial Line V1.02, §2.5.1](https://cdn.linak.com/-/media/files/ic-and-bus-actuators/modbus-over-serial-line-v1-02.pdf#page=13),
+[Application Protocol V1.1b3, §§6.3, 6.6](https://www.modbus.org/docs/Modbus_Application_Protocol_V1_1b3.pdf#page=15)).

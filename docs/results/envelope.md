@@ -90,8 +90,12 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | dht22 | 6 | 6 | 6 | 6 | 41 | 9 | 41 | 82 |
 | dht22_response | 4 | 4 | 4 | 4 | 28 | 5 | 28 | 56 |
 | dht22_turnaround | 4 | 4 | 4 | 4 | 24 | 4 | 24 | 48 |
+| dmx512 | 5 | 5 | 5 | 5 | 35 | 7 | 21 | 42 |
 | i2c_fast | 7 | 7 | 4 | 6 | 69 | 12 | 36 | 72 |
 | i2c_standard | 7 | 7 | 6 | 7 | 69 | 12 | 36 | 72 |
+| lin | 5 | 5 | 5 | 5 | 32 | 7 | 22 | 44 |
+| midi | 3 | 3 | 3 | 3 | 25 | 5 | 16 | 32 |
+| modbus | 3 | 3 | 3 | 3 | 25 | 5 | 16 | 32 |
 | onewire | 5 | 5 | 5 | 5 | 34 | 8 | 30 | 60 |
 | onewire_presence | 4 | 4 | 4 | 4 | 24 | 4 | 22 | 44 |
 | ps2 | 8 | 8 | 8 | 8 | 76 | 13 | 59 | 118 |
