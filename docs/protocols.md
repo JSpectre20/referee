@@ -51,7 +51,7 @@ A bus that is too slow is caught only if a frame holds five equal dominant bits.
 overload frame breaks the second and the third rule; the contract is for a bus whose nodes send none.
 **Not judged:** a short recessive level, because one wire does not show whether other nodes shortened it.
 
-**Limits:** no receiver yet. The transmitter sends no error flags, keeps no error counters and does not
+**Limits:** the receiver is a separate program ([below](#can-receive-and-acknowledge)). The transmitter sends no error flags, keeps no error counters and does not
 resynchronize after the start bit. It reports a lost arbitration and a bit error with the same code. At 500
 kbit/s the host must hand over each byte within about 20 us (one command and its reply at 3 Mbaud); a late
 host is reported and the frame is cut off. Faster rates need a host that sends commands without waiting for
@@ -339,7 +339,7 @@ duration. No external slave, electrical driver, wake-up or diagnostic service is
 
 `firmware/protocols/modbus_tx.s` replays Modbus RTU frames at 19200 8E1: FC03 and FC06 requests and replies, with
 exclusive ownership of the line; it is not a responding server or a bus arbitrator. IN pairs a flag (1 for the
-last byte, else 0) with each byte of the PDU. The Player computes the CRC with the bitstream unit and forms even
+last byte, else 0) with each byte of the frame before the CRC (address, function, data). The Player computes the CRC with the bitstream unit and forms even
 parity by reading TX back. OUT 0 means complete, 1 invalid or starved: flush and restart. The host sends one byte
 every 20 µs. Start the Player first; keep a real transceiver inhibited until RUN, since the push-pull enable is
 briefly high.
