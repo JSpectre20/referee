@@ -42,6 +42,8 @@ push-pull pin is high for one clock before the program's first `set`, and a Refe
 that pin would be blinded by it (tools/health.py). protocols.yaml has the order for each shipped pair;
 --start-order overrides it, for a Player that sends its first edges by itself. A contract streams only
 verdicts that are not PASS (--report nonpass); the counters (`stats`) are complete either way.
+If either RUN fails, load2 attempts to halt both engines and release their pins by rewriting the
+first global word unchanged. If communication fails, check the reported state before using the bus.
 
 Is a line blinded? `health` reads it and changes nothing; `recover` halts and re-runs the Referee and logs
 the gap (only when you ask; the counters go on):
@@ -63,6 +65,7 @@ info.yaml; `--fast` switches both ends to clock / 20 first (3 Mbaud at 60 MHz).
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -365,18 +368,43 @@ def start_order(referee_source, player_source, index=None):
                             "If this Player sends by itself, its first edges are not judged (--start-order referee-first)")
 
 
-def start_both(ref, order, settle_s=SETTLE_S):
-    """RUN both engines in `order`, `settle_s` apart."""
+def _stop_pair(ref, glob):
+    """Best effort after an unsuccessful load2 start. HALT alone retains push-pull levels."""
+    result = []
+    for engine, name in ((PLAYER, "Player"), (REFEREE, "Referee")):
+        try:
+            ref.must(pkt_run(False, engine))
+            result.append(f"{name} halted")
+        except (HostError, OSError) as exc:
+            result.append(f"{name} state unknown ({exc})")
+    try:
+        # Accepted only when BOTH are halted. The same word preserves the image
+        # and its CRC, and clears both has-run bits (post-tag diff 5).
+        ref.must(pkt_write_global(0, glob[0]))
+    except (HostError, OSError) as exc:
+        return ", ".join(result) + f"; pin release unconfirmed ({exc})"
+    return "Player halted, Referee halted, engine pins released"
+
+
+def start_both(ref, order, settle_s=SETTLE_S, *, glob):
+    """Start a newly loaded pair, or halt both and release their pins on failure."""
     import time
 
     if order not in START_ORDERS:
         raise HostError(f"start order {order!r}: one of {', '.join(START_ORDERS)}")
     first, second = (PLAYER, REFEREE) if order == "player-first" else (REFEREE, PLAYER)
-    for e in (first, second):
-        if e == second:
-            time.sleep(settle_s)
-        if not ref.transact(pkt_run(True, e))[0]:
-            raise HostError(f"RUN of engine {e} refused: {decode_status(ref.must(pkt_status(e=e)))}")
+    if not math.isfinite(settle_s) or settle_s < 0:
+        raise HostError("settling time must be finite and nonnegative")
+    try:
+        for e in (first, second):
+            if e == second:
+                time.sleep(settle_s)
+            if not ref.transact(pkt_run(True, e))[0]:
+                raise HostError(f"RUN of engine {e} refused: {decode_status(ref.must(pkt_status(e=e)))}")
+    except (HostError, OSError, OverflowError, KeyboardInterrupt) as exc:
+        result = _stop_pair(ref, glob)
+        raise HostError(f"{str(exc) or 'interrupted'}. Startup failed: {result}. "
+                        "HALT alone retains push-pull levels.") from exc
 
 
 def contract_image(path, clock_hz=None, report="all"):
@@ -718,7 +746,7 @@ def main(argv=None):
                 ref.must(p)
             if args.run:
                 order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
-                start_both(ref, order, args.settle_ms / 1000)
+                start_both(ref, order, args.settle_ms / 1000, glob=glob)
                 n1.append(f"started {order} ({why})")
                 log_start(args.log, args.referee_source if is_contract else None, order=order, crc=refasm.crc16(img0))
             print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))

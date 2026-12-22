@@ -295,6 +295,41 @@ def test_an_unlisted_pair_starts_the_player_first_with_a_warning():
     assert host.start_order("contracts/usb_ls_eop.yaml", "firmware/protocols/usb_ls_tx.s")[1].startswith("protocols.yaml, usb_ls")
 
 
+@pytest.mark.parametrize("order,second", [("player-first", 0), ("referee-first", 1)])
+def test_load2_bad_second_crc_halts_both_and_releases_push_pull(monkeypatch, order, second):
+    chip = Chip()
+    original, seen = chip.transact, []
+
+    def corrupt(pkt, extra=0):
+        if pkt[0] == 0x43 and pkt[1] == 1 + second:
+            pkt = bytes([*pkt[:3], pkt[3] ^ 1])
+        if pkt == host.pkt_run(True, second):
+            seen.append(chip.m.eng[1 - second].state)
+            if second == 0:
+                assert chip.m.pins()[1] & 1  # Player really was driving
+        return original(pkt, extra)
+
+    chip.transact = corrupt
+    args = [] if order == "player-first" else ["--start-order", order]
+    with pytest.raises(SystemExit, match="crc_fail.*Player halted, Referee halted, engine pins released.*HALT"):
+        cli(monkeypatch, chip, "load2", *pair(WS), "--run", *args)
+    assert seen == ["running"]
+    assert all(e.state == "halted" and not e.ran for e in chip.m.eng)
+    assert chip.m.pins()[1] == 0
+    assert chip.m.glob == refasm.global_image(host.pin_config("0:pp", 1), host.mux_config("0:uio0"))
+
+
+def test_load2_reports_unconfirmed_release_when_the_link_is_lost():
+    chip = Chip()
+
+    def disconnected(pkt, extra=0):
+        raise OSError("link lost")
+
+    chip.transact = disconnected
+    with pytest.raises(host.HostError, match="Player state unknown.*Referee state unknown.*release unconfirmed"):
+        host.start_both(chip, "player-first", glob=refasm.global_image())
+
+
 def test_report_is_for_contracts(monkeypatch):
     with pytest.raises(SystemExit, match="--report"):
         cli(monkeypatch, Chip(), "load", ROOT / "firmware/engine/i2c_setup_referee.s", "--report", "none")
