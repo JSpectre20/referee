@@ -1,0 +1,26 @@
+# ARINC 429 high speed, logic side: two rails ahead of the line driver. Rail A is high for the first half
+# of a cell carrying a one (HI), rail B for a zero (LO); both low is NULL. ARINC Specification 429 Part 1-17,
+# high-speed timing: bit rate 100 kbit/s +-1%, bit time Y = 10 us +-2.5%, high time X = 5 us +-5%, at least
+# four bit times of NULL between words; rise and fall 1.5 +-0.5 us are analog (line driver, scope) and not
+# judged here. One timestamp per line and direction: the bit time is judged only where a one meets a zero
+# (A rise to B rise and back); runs of equal bits leave it to the test's decoder. The word gap is judged
+# when the same rail ends one word and starts the next (the other two cases go to the decoder). Label
+# order, parity and the 32-bit length are the decoder's.
+name: ARINC 429 high speed (two logic rails)
+source: ARINC Specification 429 Part 1-17, high-speed timing (Y, X, word gap)
+const: {Y: 10us, X: 5us}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  A: {rise: scope 5ns, fall: scope 5ns}
+  B: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  a_high_min: {from: A rise, to: A fall, min: X*95/100, doc: HI half}
+  a_high_max: {from: A rise, to: A fall, max: X*105/100, doc: HI half}
+  b_high_min: {from: B rise, to: B fall, min: X*95/100, doc: LO half}
+  b_high_max: {from: B rise, to: B fall, max: X*105/100, doc: LO half}
+  ab_bit_min: {from: A rise, to: B rise, min: Y*975/1000, doc: bit time where a one meets a zero}
+  ab_bit_max: {from: A rise, to: B rise, max: Y*1025/1000, when: [A rise -> B rise at most Y*3/2], doc: adjacent cells only}
+  ba_bit_min: {from: B rise, to: A rise, min: Y*975/1000, doc: bit time where a zero meets a one}
+  ba_bit_max: {from: B rise, to: A rise, max: Y*1025/1000, when: [B rise -> A rise at most Y*3/2], doc: adjacent cells only}
+  a_gap_min: {from: A fall, to: A rise, min: (Y - X)*95/100 + 4*Y*975/1000, when: [B fall before A fall, A fall -> A rise at least Y*3/2], doc: word gap when A ends a word and starts the next}
+  b_gap_min: {from: B fall, to: B rise, min: (Y - X)*95/100 + 4*Y*975/1000, when: [A fall before B fall, B fall -> B rise at least Y*3/2], doc: word gap when B ends a word and starts the next}
