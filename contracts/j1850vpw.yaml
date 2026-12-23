@@ -1,0 +1,25 @@
+# SAE J1850 VPW at 10.4 kbit/s, logic side of the transmitter (the transceiver input). SAE J1850 (MAY2001),
+# section 9.3.3.1, Table 5, transmitter timing: a short level 49-79 us (nominal 64), a long level 112-145
+# us (128), SOF and EOD 182-218 us (200), EOF at least 261 us (280), IFS and break 280 us or more. High is
+# the active state, low passive. A level's class is told by its own length, at 95.5 us between the short
+# and long windows. Not judged here (the test's decoder checks them):
+#  - the long maximum (145 us) and the SOF minimum (182 us): telling a long level from an SOF takes a
+#    threshold between 145 and 182 us, and a condition's limit must be below 137 us on this chip;
+#  - a passive maximum above the short window: EOD (200 us) is a legal passive that runs into EOF and IFS;
+#  - EOD, EOF, IFS and break: they reach or pass the 273 us range, or merge with idle.
+# The active maximum is the SOF's 218 us: a long data level meets it too, and a break (280 us or more,
+# legal) is beyond the range, so it is never measured and cannot be called a violation.
+name: SAE J1850 VPW transmitter (10.4 kbit/s)
+source: SAE J1850 (MAY2001) section 9.3.3.1 Table 5, transmitter timing
+const: {SMID: 95500ns}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  active_min:        {from: TX rise, to: TX fall, min: 49us, doc: shortest active level}
+  active_short_max:  {from: TX rise, to: TX fall, max: 79us, when: [TX rise -> TX fall at most SMID], doc: active short (a zero)}
+  active_long_min:   {from: TX rise, to: TX fall, min: 112us, when: [TX rise -> TX fall at least SMID], doc: active long (a one) or SOF}
+  active_max:        {from: TX rise, to: TX fall, max: 218us, doc: longest active level (SOF); a break is beyond the range}
+  passive_min:       {from: TX fall, to: TX rise, min: 49us, doc: shortest passive level}
+  passive_short_max: {from: TX fall, to: TX rise, max: 79us, when: [TX fall -> TX rise at most SMID], doc: passive short (a one)}
+  passive_long_min:  {from: TX fall, to: TX rise, min: 112us, when: [TX fall -> TX rise at least SMID], doc: passive long (a zero) or EOD}
