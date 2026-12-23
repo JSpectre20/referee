@@ -112,6 +112,9 @@ def test_page_program_decoded_and_both_lane_pairs_judged():
     f = decode(w)
     assert {a: f.mem[a] for a in sorted(f.mem)} == {0x012345 + i: d for i, d in enumerate(DATA)}
     assert not f.wel
+    # lanes change apart from each other by more than the certificate's 76.7 ns (5 cycles) window
+    changes = sorted((t, n) for n in ("io0", "io1", "io2", "io3") for t in range(1, len(w[n])) if w[n][t] != w[n][t - 1])
+    assert min(b[0] - a[0] for a, b in zip(changes, changes[1:]) if a[1] != b[1]) > 5
     for table in passes(w):
         assert all(v["VIOL"] == 0 and v["PASS"] > 0 for v in table.values()), table
         # CAN'T TELL only where nothing can be measured: the first /CS fall (no rise since RUN) and data setup

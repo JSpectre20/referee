@@ -12,8 +12,9 @@
 ; byte and rises after the last; then OUT 0. A late byte only pauses CLK low
 ; with /CS held (SPI allows clock rates down to D.C.).
 ;
-; Mode 0: CLK idle low; data change LAG clocks after a falling edge, the four
-; lanes LANE clocks apart, all at least 280 clocks before the next rise.
+; Mode 0: CLK idle low; data change at least LAG clocks after a falling edge
+; (more after the bookkeeping between bytes: a longer low is allowed), the
+; four lanes at least LANE-1 clocks apart, all at least 200 clocks before the next rise.
 ; Start the Player first.
 .clock_hz 60e6
 .equ CS 0
@@ -58,6 +59,7 @@ sbit:   sho  IO0, msb
         jc   endtx
         jmp  next
 quad:   ldrc 1                  ; two nibbles
+        mark                    ; lanes are spaced from here, not from a late DL
 qnib:   sho  IO3, msb
         waitd LANE
         sho  IO2, msb
