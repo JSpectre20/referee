@@ -2,10 +2,10 @@
 # (https://betaflight.com/docs/wiki/guides/current/Dshot) gives nominal targets only:
 # bit 3.333 us, high 1.25 us for a zero and 2.5 us for a one. It gives no tolerance and
 # no universal gap between frames. The limits below are THIS FIXTURE's profile, not a
-# standard: each high within +/-10% of its nominal, the bit period within +/-3%, a low of
-# 5 us or more is a gap between frames and must last at least 10 us. A high between the
-# two windows is neither bit. Period (rise to rise) is not judged: one timestamp per
-# line and direction. A 16-bit frame (53.3 us) fits the range, but its content does not:
+# standard: each high within +/-10% of its nominal, a low of 5 us or more is a gap between
+# frames and must last at least 10 us, and the lows inside a frame within what a bit period
+# of +/-3% leaves after the highs. A high between the two windows is neither bit. The period
+# itself (rise to rise) is not judged: one timestamp per line and direction. A 16-bit frame (53.3 us) fits the range, but its content does not:
 # the checksum is checked by the test's decoder.
 name: DShot300 (fixture profile)
 source: Betaflight DSHOT guide (nominal targets); tolerances are this fixture's
