@@ -2,7 +2,8 @@
 """SAE J1850 VPW on the Player bench, logic side. The frames are read back by a decoder written here from
 SAE J1850 (MAY2001) 8.6.2.1 Figure 14 and 9.3.3.1: symbols by level and length (passive short = 0, passive long
 = 1, active short = 1, active long = 0), SOF, EOD / EOF / IFS, and the CRC-8 (CRC-8/SAE-J1850), computed here bit by bit from
-its definition; the firmware gets its CRC from the CRC unit. sigrok has no J1850 decoder."""
+its definition; the firmware gets its CRC from the CRC unit. sigrok's upstream j1850 decoder (not in the installed
+release) also reads these waveforms; the tests here do not depend on it."""
 
 import sys
 from pathlib import Path
