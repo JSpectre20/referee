@@ -115,13 +115,18 @@ def test_frames_decoded_and_judged():
     assert sum(table[r]["CANT"] for r in ("active_min", "active_short_max", "active_long_min", "active_max")) == 0, table
 
 
-def test_late_byte_reports_and_halts():
+def test_late_byte_reports_and_halts_without_a_runt():
     b, e = start()
     e.host_every = 1200
     e.send([0x68, 0])  # the second byte never comes
     b.run(SOF + 9 * LONG)
     assert e.out() == [1]
-    assert b.wave("tx")[-1] == 0
+    w = b.wave("tx")[1000:]
+    assert w[-1] == 0
+    for level, n in levels(w)[1:-1]:
+        assert n in (SHORT, LONG, SOF), (level, n)  # the symbol in progress ends whole
+    table = judged("j1850vpw", w)
+    assert all(v["VIOL"] == 0 for v in table.values()), table
 
 
 # Each rule near its limit, against an oracle written from Table 5 (short 49-79, long 112-145, SOF 182-218
@@ -164,6 +169,7 @@ def test_sof_too_long_is_a_violation_and_a_break_is_not():
 @pytest.mark.parametrize("equ,rule", [
     ({"SHORTK": 179}, "passive_min"), ({"SHORTK": 299}, "active_short_max"),
     ({"LONGK": 409}, "active_long_min"), ({"SOFK": 839}, "active_max"), ({"SHORTK": 179}, "active_min"),
+    ({"SHORTK": 299}, "passive_short_max"), ({"LONGK": 409}, "passive_long_min"),
 ])
 def test_timing_mutants(equ, rule):
     w = transmit(FRAMES[:2], equ)
