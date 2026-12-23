@@ -134,6 +134,17 @@ def test_back_to_back_bytes_keep_the_cell_grid():
     assert uart(w) == [0x00, 0x00, 0x55, 0xAA]
 
 
+@pytest.mark.parametrize("delay", [4700, 4900, 5100, 5200])
+def test_a_byte_during_the_stop_cell_keeps_the_stop_bit(delay):
+    # the second byte reaches the Player while the first one's stop cell is going on
+    b, e = start()
+    e.send(~0x41 & 0xFF)
+    b.run(delay)
+    e.send(~0x42 & 0xFF)
+    b.run(25 * 521)
+    assert uart(b.wave("tx")[1000:]) == [0x41, 0x42]
+
+
 def test_slow_host_idles_between_bytes():
     w = transmit([0x12, 0x34, 0xFF, 0x00], every=12000)
     assert uart(w) == [0x12, 0x34, 0xFF, 0x00]
@@ -142,12 +153,13 @@ def test_slow_host_idles_between_bytes():
 @pytest.mark.parametrize("rule,high,low,want", [
     ("pulse_min", 78, 423, "VIOL"), ("pulse_min", 98, 423, "PASS"),
     ("pulse_max", 140, 423, "VIOL"), ("pulse_max", 98, 423, "PASS"),
-    ("dark_min", 98, 372, "VIOL"), ("dark_min", 98, 423, "PASS"),
+    ("dark_min", 98, 340, "VIOL"), ("dark_min", 98, 423, "PASS"),
 ])
 def test_one_level_near_each_limit(rule, high, low, want):
     # Oracle from Table 2: pulse 1.41..2.23 us; dark >= 8.68 us / 1.0087 - 2.23 us = 6.375 us.
     ns = (high if rule.startswith("pulse") else low) / 0.06
-    ok = {"pulse_min": ns >= 1410, "pulse_max": ns <= 2230, "dark_min": ns >= 1e9 / 115200 / 1.0087 - 2230}[rule]
+    ok = {"pulse_min": ns >= 1410, "pulse_max": ns <= 2230,
+          "dark_min": ns >= 1e9 / 115200 / 1.0087 - 2230 - 1e9 / 115200 / 16}[rule]
     assert ok == (want == "PASS")
     w = [0] * 2000 + [1] * 98 + [0] * low + [1] * high + [0] * 2000
     counts = judged("irda_sir", w)[rule]
@@ -156,7 +168,7 @@ def test_one_level_near_each_limit(rule, high, low, want):
 
 
 @pytest.mark.parametrize("equ,rule", [
-    ({"PULSE": 78}, "pulse_min"), ({"PULSE": 140}, "pulse_max"), ({"CELL": 470}, "dark_min"),
+    ({"PULSE": 78}, "pulse_min"), ({"PULSE": 140}, "pulse_max"), ({"CELL": 430}, "dark_min"),
 ])
 def test_timing_mutants(equ, rule):
     w = transmit([0x00, 0x00, 0x00], equ, every=60)

@@ -32,7 +32,7 @@ bit:    sho  TX                 ; ~data bit: 1 = pulse
         loop tail
         waitd CELL-PULSE        ; the stop bit's slot: no pulse
         pull
-        je   idle
+        je   stop
         waitd CELL              ; the next start bit, back to back
         set  TX, 1
         waitd PULSE
@@ -40,3 +40,5 @@ bit:    sho  TX                 ; ~data bit: 1 = pulse
         ldrc 7
         jmp  tail
 .endexact
+stop:   waitd CELL              ; finish the stop cell before idling: a byte that
+        jmp  idle               ; comes now must not cut the stop bit short
