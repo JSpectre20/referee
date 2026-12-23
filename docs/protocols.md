@@ -26,7 +26,7 @@ everything on this page.
 | Modbus RTU, request and reply replay | [`modbus_tx.s`](../firmware/protocols/modbus_tx.s), 96 words | [`modbus.yaml`](../contracts/modbus.yaml), 3 rules | sigrok `uart`, `modbus` | reference model; chip RTL with both engines at work. No hardware yet |
 | DShot300, transmit (fixture profile) | [`dshot_tx.s`](../firmware/protocols/dshot_tx.s), 30 words | [`dshot.yaml`](../contracts/dshot.yaml), 7 rules | sigrok `pwm` (duty cycles), plus a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | ARINC 429 high speed, transmit (two logic rails) | [`arinc429_tx.s`](../firmware/protocols/arinc429_tx.s), 31 words | [`arinc429.yaml`](../contracts/arinc429.yaml), 10 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
-| SAE J1850 VPW, transmit | [`j1850vpw_tx.s`](../firmware/protocols/j1850vpw_tx.s), 89 words | [`j1850vpw.yaml`](../contracts/j1850vpw.yaml), 7 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| SAE J1850 VPW, transmit | [`j1850vpw_tx.s`](../firmware/protocols/j1850vpw_tx.s), 91 words | [`j1850vpw.yaml`](../contracts/j1850vpw.yaml), 7 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -367,7 +367,8 @@ The guide gives nominal targets only, so `contracts/dshot.yaml` judges **this fi
 standard: each high within ±10% of its nominal, a low of 5 µs or more is a gap and lasts at least 10 µs, and the
 lows inside a frame within what a bit period of ±3% leaves. A high between the two windows is neither bit. The
 bit period itself (rise to rise) is not judged: one timestamp per line and direction.
-The test's decoder reads every frame and its checksum, and sigrok's `pwm` decoder checks every duty cycle.
+The test's decoder reads every frame and its checksum, and sigrok's `pwm` decoder checks the duty cycle of the
+first 15 bits of each frame (the last bit has no next rise inside the frame).
 
 ## ARINC 429 high speed, transmit
 
@@ -382,15 +383,16 @@ missing when its cells are due gives OUT 1, both rails NULL, halt. Start the Pla
 one meets a zero (A rise to B rise and back), and the word gap when the same rail ends one word and starts the
 next ([ARINC 429 Part 1-17, timing diagram](https://rotate.aero/media/kunena/attachments/936/Arinc429WordList_2024-02-12.pdf#page=126)).
 The minimum gap is the shortest legal NULL after the last cell (Y min − X max = 4.5 µs) plus four shortest bit
-times: 43.5 µs. The bit time between equal bits and the other two gap cases are left to the test's decoder, which
-also checks the label order on the wire, the parity and the 32-cell length. Rise and fall times (1.5 ± 0.5 µs) are analog and need the
+times: 43.5 µs. The bit time between equal bits and the other two gap cases are left to the test's decoder, an
+exact check of this firmware's grid (stricter than Part 1's ranges, so not a conformance oracle) with the parity
+and the 32-cell length; the tests compare the labels read from the wire with the expected ones. Rise and fall times (1.5 ± 0.5 µs) are analog and need the
 line driver and a scope.
 
 ## SAE J1850 VPW, transmit
 
 `firmware/protocols/j1850vpw_tx.s` sends J1850 VPW frames at 10.4 kbit/s on push-pull uio0, the transceiver's
-input: high is active, low passive. Each bit is one level, levels alternate: passive short (64 µs) = 1, passive
-long (128 µs) = 0, active short = 0, active long = 1, after a 200 µs active SOF. For each byte of the frame (at
+input: high is active, low passive. Each bit is one level, levels alternate: passive short (64 µs) = 0, passive
+long (128 µs) = 1, active short = 1, active long = 0 (SAE J1850, 8.6.2.1, Figure 14), after a 200 µs active SOF. For each byte of the frame (at
 most 11), send the byte and then a flag, 0 if more follow, 1 for the last. The Player appends the CRC-8
 (x⁸+x⁴+x³+x²+1, initial all ones, sent inverted) from the CRC unit, then holds passive for EOD, EOF and IFS
 (300 µs) and sends OUT 0. A missing byte gives OUT 1, TX passive, halt. uio1 is a logic tag, not part of J1850:
@@ -406,3 +408,7 @@ here;
 the passive maximum, since EOD runs into EOF and IFS; and EOD, EOF, IFS and break, which reach or pass the 273 µs
 range. A legal break (280 µs or more) is at most CAN'T TELL, never a violation. The test's decoder
 checks all of these and the CRC.
+
+The tests also check, with no decoder, the literal symbol widths of SAE Table 1's example F2 01 83 37 and the
+published CRC-8 examples. The decoder takes an IFS from 280 µs (Table 5) and refuses messages outside 2 to 12
+bytes; the host must send 1 to 11 bytes (the firmware does not check the count).
