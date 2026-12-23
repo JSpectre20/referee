@@ -188,3 +188,18 @@ def test_lane_zero_on_the_wrong_pin_is_caught_by_the_flash():
     w = transmit([wren()], {"IO0": 3})
     with pytest.raises(AssertionError, match="unknown command"):
         decode(w)
+
+
+def test_literal_lanes_of_figure_17_no_decoder():
+    """W25Q80BV Rev C1 Figure 17, written out by hand, no flash model: instruction 32h on IO0 most significant bit
+    first (clocks 0-7), 24 address bits on IO0 (8-31), then a byte in two clocks with IO3, IO2, IO1, IO0 carrying
+    bits 7, 6, 5, 4 and then 3, 2, 1, 0. A5 = 1010 0101."""
+    w = transmit([wren(), page_program(0x000000, [0xA5])])
+    cs, clk = w["cs"], w["clk"]
+    falls = [t for t in range(1, len(cs)) if cs[t - 1] and not cs[t]]
+    start = falls[1]  # the second transaction: 32h
+    rises = [t for t in range(start, len(clk)) if clk[t] and not clk[t - 1] and not cs[t]]
+    io0 = [w["io0"][t] for t in rises]
+    assert io0[:8] == [0, 0, 1, 1, 0, 0, 1, 0] and io0[8:32] == [0] * 24
+    quad = [tuple(w[f"io{k}"][t] for k in (3, 2, 1, 0)) for t in rises[32:34]]
+    assert quad == [(1, 0, 1, 0), (0, 1, 0, 1)] and len(rises) == 34
