@@ -258,7 +258,7 @@ protocols:
     mux: "0:uio0"
     start: {order: player-first, why: "the line rests passive (low): a one-clock high at the start would blind the Referee. Frames wait for the host"}
     test: test/tools/test_proto_j1850vpw.py
-    decoder: null  # Decoder written in the test from SAE J1850. sigrok upstream has j1850 (not in the installed release).
+    decoder: null  # Decoder written in the test from SAE J1850. sigrok upstream has sae_j1850_vpw (not in the installed release).
     not_judged:
       - {rule: long maximum and SOF minimum, why: telling them apart needs a condition above the chip's 137 us}
       - {rule: passive maximum and EOD, why: EOD runs into EOF and IFS}
