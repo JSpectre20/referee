@@ -2,8 +2,8 @@
 """SAE J1850 VPW on the Player bench, logic side. The frames are read back by a decoder written here from
 SAE J1850 (MAY2001) 8.6.2.1 Figure 14 and 9.3.3.1: symbols by level and length (passive short = 0, passive long
 = 1, active short = 1, active long = 0), SOF, EOD / EOF / IFS, and the CRC-8 (CRC-8/SAE-J1850), computed here bit by bit from
-its definition; the firmware gets its CRC from the CRC unit. sigrok's upstream j1850 decoder (not in the installed
-release) also reads these waveforms; the tests here do not depend on it."""
+its definition; the firmware gets its CRC from the CRC unit. sigrok's upstream `sae_j1850_vpw` decoder (not in the
+installed release) also reads these waveforms; the tests here do not depend on it."""
 
 import sys
 from pathlib import Path
@@ -75,6 +75,26 @@ def test_lengths_outside_the_message_limit_are_refused():
         host(b"")
     with pytest.raises(AssertionError):
         host(bytes(12))
+
+
+def symbols(data):
+    """An encoder written here from Figure 14, for the decoder's own limits: SOF, then one level per bit."""
+    w = [0] * (300 * US) + [1] * SOF
+    for k, bit in enumerate(b for byte in data for b in map(int, f"{byte:08b}")):
+        level = 0 if k % 2 == 0 else 1
+        w += [level] * (LONG if (bit == 1) == (level == 0) else SHORT)
+    return w + [0] * (300 * US)
+
+
+@pytest.mark.parametrize("n,ok", [(1, False), (2, True), (12, True), (13, False)])
+def test_the_decoder_refuses_messages_outside_2_to_12_bytes(n, ok):
+    body = bytes(range(0x11, 0x11 + n - 1))
+    w = symbols(body + bytes([crc8(body)]))
+    if ok:
+        assert decode(w) == [body + bytes([crc8(body)])]
+    else:
+        with pytest.raises(AssertionError, match="length"):
+            decode(w)
 
 
 def start(equ=None):
