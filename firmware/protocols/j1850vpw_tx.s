@@ -3,8 +3,8 @@
 ; uio1 is a logic tag (not J1850): each symbol puts its bit there and reads it
 ; back, because a bit's level length depends on its value and the Player can
 ; only branch on a pin or a flag. Every bit is one level, levels alternate:
-; passive short (64 us) = 1, passive long (128 us) = 0, active short = 0,
-; active long = 1. SOF is active 200 us. After the CRC: passive for EOD, EOF
+; passive short (64 us) = 0, passive long (128 us) = 1, active short = 1,
+; active long = 0 (SAE J1850 MAY2001, 8.6.2.1, Figure 14). SOF is active 200 us. After the CRC: passive for EOD, EOF
 ; and IFS (300 us) before the next frame. No IFR, no arbitration (exclusive
 ; use of the line), no break.
 ;
@@ -44,24 +44,24 @@ f1:     pull                    ; its flag
 ; DUR-16 = T+DUR-2 whatever the path; WAITS ends then, the JMP after it issues
 ; at T+DUR-1 and the next SET at exactly T+DUR (WAITS on the Player is a pure
 ; timeout; the bookkeeping in between only has to finish before TO).
-dp:     set  TX, 0              ; data, passive: a 1 is short
+dp:     set  TX, 0              ; data, passive: a 0 is short, a 1 long
         mark
         sho  TAG, msb
         waitd RB
         tstp TAG
-        jc   dp1
+        jnc  dp1
         tmo  LONGK, x16
         jmp  dpw
 dp1:    tmo  SHORTK, x16
 dpw:    waits
         jmp  da
 
-da:     set  TX, 1              ; data, active: a 1 is long
+da:     set  TX, 1              ; data, active: a 1 is short, a 0 long
         mark
         sho  TAG, msb
         waitd RB
         tstp TAG
-        jc   da1
+        jnc  da1
         tmo  SHORTK, x16
         jmp  dab
 da1:    tmo  LONGK, x16
@@ -80,25 +80,25 @@ dac:    ldrc 3
         jmp  cp
 
 ; CRC symbols: `sho crc` puts L[15] on the tag; the CRC is sent inverted, so a
-; tag of 0 is a CRC bit of 1.
-cp:     set  TX, 0              ; CRC, passive: a 1 (tag 0) is short
+; tag of 0 is a CRC bit of 1 (on the wire).
+cp:     set  TX, 0              ; CRC, passive: a 0 (tag 1) is short
         mark
         sho  TAG, crc
         waitd RB
         tstp TAG
-        jnc  cp1
+        jc   cp1
         tmo  LONGK, x16
         jmp  cpw
 cp1:    tmo  SHORTK, x16
 cpw:    waits
         jmp  ca
 
-ca:     set  TX, 1              ; CRC, active: a 1 (tag 0) is long
+ca:     set  TX, 1              ; CRC, active: a 1 (tag 0) is short
         mark
         sho  TAG, crc
         waitd RB
         tstp TAG
-        jnc  ca1
+        jc   ca1
         tmo  SHORTK, x16
         jmp  cab
 ca1:    tmo  LONGK, x16
