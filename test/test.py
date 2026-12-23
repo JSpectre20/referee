@@ -2215,3 +2215,79 @@ async def modbus_spoken_and_judged(dut):
         await _all_passed(h, p)
     finally:
         task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def dshot_spoken_and_judged(dut):
+    t = _tools_module("test_proto_dshot")
+    h = await start(dut)
+    p = await load_pair(h, "dshot_tx.s", {0: 1}, "dshot", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        frames = [(1046, 1), (0x555, 0), (48, 0)]
+        for throttle, telemetry in frames:
+            value = throttle << 1 | telemetry
+            await push_in(h, value >> 4, e=1)
+            await push_in(h, (value & 15) << 4, e=1)
+        assert [await pop_out(h, e=1) for _ in frames] == [0] * len(frames)
+        assert t.decode(waves["tx"]) == frames
+        counts = await rule_counts(h, p)
+        assert all(s["pass"] and not s["viol"] for s in counts.values()), counts
+        # the first rise has no fall before it since RUN: only its low may be CAN'T TELL
+        assert {r: s["indet"] for r, s in counts.items() if s["indet"]} in ({}, {"low_min": 1}), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def arinc429_spoken_and_judged(dut):
+    t = _tools_module("test_proto_arinc429")
+    h = await start(dut)
+    p = await load_pair(h, "arinc429_tx.s", {0: 1, 1: 1}, "arinc429", "0:uio0,1:uio1", report="none")
+    waves, task = await bus_cycles(dut, {"a": (0, 0), "b": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        words = [t.word(0o310, 0, 0x12345, 3), t.word(0o205, 2, 0x55555, 2), t.word(0o200, 1, 0, 0)]
+        for w in words:
+            for x in t.host(w):
+                await push_in(h, x, e=1)
+        assert [await pop_out(h, e=1, timeout_us=1000) for _ in words] == [0] * len(words)
+        assert t.decode(waves["a"], waves["b"]) == words
+        counts = await rule_counts(h, p)
+        assert all(not s["viol"] for s in counts.values()), counts
+        assert sum(s["indet"] for s in counts.values()) <= 4, counts
+        assert all(counts[r]["pass"] for r in ("a_high_min", "b_high_max", "ab_bit_min", "ba_bit_max")), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def j1850vpw_spoken_and_judged(dut):
+    t = _tools_module("test_proto_j1850vpw")
+    h = await start(dut)
+    p = await load_pair(h, "j1850vpw_tx.s", {0: 1, 1: 1}, "j1850vpw", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 0), "tag": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        assert await run_engine(h, 0)
+        frames = [bytes.fromhex("686A"), bytes.fromhex("A5")]
+        for f in frames:
+            for x in t.host(f):
+                await push_in(h, x, e=1)
+        assert [await pop_out(h, e=1, timeout_us=6000) for _ in frames] == [0] * len(frames)
+        assert t.decode(waves["tx"]) == [f + bytes([t.crc8(f)]) for f in frames]
+        counts = await rule_counts(h, p)
+        assert all(not s["viol"] for s in counts.values()), counts
+        assert all(counts[r]["pass"] for r in ("active_min", "active_short_max", "active_long_min",
+                                                "active_max", "passive_min", "passive_short_max")), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()

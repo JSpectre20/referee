@@ -1,4 +1,471 @@
 {
+  "arinc429": {
+    "contract": "ARINC 429 high speed (two logic rails)",
+    "source": "ARINC Specification 429 Part 1-17, high-speed timing (Y, X, word gap)",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "A": 0,
+      "B": 1
+    },
+    "rules": [
+      {
+        "rule": "a_high_min",
+        "from": "A rise",
+        "to": "A fall",
+        "at": "A fall",
+        "kind": "min",
+        "limit": "X*95/100",
+        "doc": "HI half",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          4839.9,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          4659.6
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "A rise last",
+        "end": "A fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            4659.6,
+            4839.9
+          ]
+        ]
+      },
+      {
+        "rule": "a_high_max",
+        "from": "A rise",
+        "to": "A fall",
+        "at": "A fall",
+        "kind": "max",
+        "limit": "X*105/100",
+        "doc": "HI half",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          5159.6
+        ],
+        "violation_ns": [
+          5339.9,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "A rise last",
+        "end": "A fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            5159.6,
+            5339.9
+          ]
+        ]
+      },
+      {
+        "rule": "b_high_min",
+        "from": "B rise",
+        "to": "B fall",
+        "at": "B fall",
+        "kind": "min",
+        "limit": "X*95/100",
+        "doc": "LO half",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          4839.9,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          4659.6
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "B rise last",
+        "end": "B fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            4659.6,
+            4839.9
+          ]
+        ]
+      },
+      {
+        "rule": "b_high_max",
+        "from": "B rise",
+        "to": "B fall",
+        "at": "B fall",
+        "kind": "max",
+        "limit": "X*105/100",
+        "doc": "LO half",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          5159.6
+        ],
+        "violation_ns": [
+          5339.9,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "B rise last",
+        "end": "B fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            5159.6,
+            5339.9
+          ]
+        ]
+      },
+      {
+        "rule": "ab_bit_min",
+        "from": "A rise",
+        "to": "B rise",
+        "at": "B rise",
+        "kind": "min",
+        "limit": "Y*975/1000",
+        "doc": "bit time where a one meets a zero",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          9839.0,
+          null
+        ],
+        "violation_ns": [
+          72.4,
+          9660.5
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [],
+        "start": "A rise last",
+        "end": "B rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            9660.5,
+            9839.0
+          ]
+        ]
+      },
+      {
+        "rule": "ab_bit_max",
+        "from": "A rise",
+        "to": "B rise",
+        "at": "B rise",
+        "kind": "max",
+        "limit": "Y*1025/1000",
+        "doc": "adjacent cells only",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          72.4,
+          10160.5
+        ],
+        "violation_ns": [
+          10339.0,
+          null
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [
+          "A rise -> B rise at most 14910.8 ns"
+        ],
+        "start": "A rise last",
+        "end": "B rise first",
+        "while_levels": [],
+        "when": [
+          "A rise -> B rise at most Y*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            10160.5,
+            10339.0
+          ]
+        ]
+      },
+      {
+        "rule": "ba_bit_min",
+        "from": "B rise",
+        "to": "A rise",
+        "at": "A rise",
+        "kind": "min",
+        "limit": "Y*975/1000",
+        "doc": "bit time where a zero meets a one",
+        "judged": true,
+        "bound": 6,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          9839.0,
+          null
+        ],
+        "violation_ns": [
+          72.4,
+          9660.5
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [],
+        "start": "B rise last",
+        "end": "A rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            9660.5,
+            9839.0
+          ]
+        ]
+      },
+      {
+        "rule": "ba_bit_max",
+        "from": "B rise",
+        "to": "A rise",
+        "at": "A rise",
+        "kind": "max",
+        "limit": "Y*1025/1000",
+        "doc": "adjacent cells only",
+        "judged": true,
+        "bound": 7,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          72.4,
+          10160.5
+        ],
+        "violation_ns": [
+          10339.0,
+          null
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [
+          "B rise -> A rise at most 14910.8 ns"
+        ],
+        "start": "B rise last",
+        "end": "A rise first",
+        "while_levels": [],
+        "when": [
+          "B rise -> A rise at most Y*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            10160.5,
+            10339.0
+          ]
+        ]
+      },
+      {
+        "rule": "a_gap_min",
+        "from": "A fall",
+        "to": "A rise",
+        "at": "A rise",
+        "kind": "min",
+        "limit": "(Y - X)*95/100 + 4*Y*975/1000",
+        "doc": "word gap when A ends a word and starts the next",
+        "judged": true,
+        "bound": 8,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          43845.8,
+          136373.4
+        ],
+        "violation_ns": [
+          123.7,
+          43654.5
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 78.7,
+        "needs": [
+          "B fall -> A fall at least 89.4 ns",
+          "A fall -> A rise at least 15090.6 ns"
+        ],
+        "start": "A fall last",
+        "end": "A rise first",
+        "while_levels": [],
+        "when": [
+          "B fall before A fall",
+          "A fall -> A rise at least Y*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            43654.5,
+            43845.8
+          ],
+          [
+            136373.4,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "b_gap_min",
+        "from": "B fall",
+        "to": "B rise",
+        "at": "B rise",
+        "kind": "min",
+        "limit": "(Y - X)*95/100 + 4*Y*975/1000",
+        "doc": "word gap when B ends a word and starts the next",
+        "judged": true,
+        "bound": 9,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          43845.8,
+          136373.4
+        ],
+        "violation_ns": [
+          123.7,
+          43654.5
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 78.7,
+        "needs": [
+          "A fall -> B fall at least 89.4 ns",
+          "B fall -> B rise at least 15090.6 ns"
+        ],
+        "start": "B fall last",
+        "end": "B rise first",
+        "while_levels": [],
+        "when": [
+          "A fall before B fall",
+          "B fall -> B rise at least Y*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            43654.5,
+            43845.8
+          ],
+          [
+            136373.4,
+            null
+          ]
+        ]
+      }
+    ],
+    "words": 64,
+    "bounds_used": 16,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "A": 121.7,
+      "B": 121.7
+    },
+    "event_cycles": 31,
+    "event_ns": 516.7,
+    "cycles_per_event": {
+      "A fall": 13,
+      "B fall": 15,
+      "B rise": 31,
+      "A rise": 31
+    },
+    "speed": [],
+    "edges": {
+      "A": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      },
+      "B": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "Y": "10us",
+      "X": "5us"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 448,
+      "112": 48
+    },
+    "three_event_cycles": 62
+  },
   "can_500k": {
     "contract": "CAN 500 kbit/s",
     "source": "Bosch CAN Specification 2.0, part A, 3.1 (frames, interframe space) and 5 (bit stuffing); the 7% is this example's (at 5% a perfect bit would be too close to the limit to tell)",
@@ -1136,6 +1603,348 @@
     },
     "three_event_cycles": 42
   },
+  "dshot": {
+    "contract": "DShot300 (fixture profile)",
+    "source": "Betaflight DSHOT guide (nominal targets); tolerances are this fixture's",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "TX": 0
+    },
+    "rules": [
+      {
+        "rule": "high_min",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "min",
+        "limit": "T0H*9/10",
+        "doc": "shortest zero high",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          1214.5,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          1036.0
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            1036.0,
+            1214.5
+          ]
+        ]
+      },
+      {
+        "rule": "zero_high_max",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "max",
+        "limit": "T0H*11/10",
+        "doc": "a short high is a zero",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          1286.0
+        ],
+        "violation_ns": [
+          1464.5,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX rise -> TX fall at most 1786.8 ns"
+        ],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [
+          "TX rise -> TX fall at most MID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            1286.0,
+            1464.5
+          ]
+        ]
+      },
+      {
+        "rule": "one_high_min",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "min",
+        "limit": "T1H*9/10",
+        "doc": "a long high is a one",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          2339.6,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          2159.9
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX rise -> TX fall at least 1963.2 ns"
+        ],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [
+          "TX rise -> TX fall at least MID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            2159.9,
+            2339.6
+          ]
+        ]
+      },
+      {
+        "rule": "high_max",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "max",
+        "limit": "T1H*11/10",
+        "doc": "longest one high",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          2659.8
+        ],
+        "violation_ns": [
+          2839.7,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            2659.8,
+            2839.7
+          ]
+        ]
+      },
+      {
+        "rule": "low_min",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "min",
+        "limit": "BIT*97/100 - T1H*11/10",
+        "doc": "shortest low (after a one)",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          570.6,
+          null
+        ],
+        "violation_ns": [
+          123.7,
+          396.4
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            396.4,
+            570.6
+          ]
+        ]
+      },
+      {
+        "rule": "zero_low_max",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "max",
+        "limit": "BIT*103/100 - T0H*9/10",
+        "doc": "longest low inside a frame (after a zero)",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          123.7,
+          2221.2
+        ],
+        "violation_ns": [
+          2395.8,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX fall -> TX rise at most 4911.5 ns"
+        ],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [
+          "TX fall -> TX rise at most 5us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            2221.2,
+            2395.8
+          ]
+        ]
+      },
+      {
+        "rule": "gap_min",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "min",
+        "limit": "10us",
+        "doc": "gap between frames",
+        "judged": true,
+        "bound": 6,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          10089.3,
+          null
+        ],
+        "violation_ns": [
+          123.7,
+          9911.0
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX fall -> TX rise at least 5088.5 ns"
+        ],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [
+          "TX fall -> TX rise at least 5us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            9911.0,
+            10089.3
+          ]
+        ]
+      }
+    ],
+    "words": 35,
+    "bounds_used": 11,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "TX": 121.7
+    },
+    "event_cycles": 21,
+    "event_ns": 350.0,
+    "cycles_per_event": {
+      "TX fall": 21,
+      "TX rise": 20
+    },
+    "speed": [
+      {
+        "line": "TX",
+        "limit_ns": 1608.3,
+        "needs_ns": 683.3,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "TX": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "BIT": "1s/300000",
+      "T0H": "1250ns",
+      "T1H": "2500ns",
+      "MID": "1875ns"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 477,
+      "112": 77
+    },
+    "three_event_cycles": 42
+  },
   "i2c_fast": {
     "contract": "I2C Fast-mode (400 kHz)",
     "source": "NXP UM10204, table of SDA and SCL timing, Fast-mode",
@@ -1835,6 +2644,349 @@
       "112": 43
     },
     "three_event_cycles": 72
+  },
+  "j1850vpw": {
+    "contract": "SAE J1850 VPW transmitter (10.4 kbit/s)",
+    "source": "SAE J1850 (MAY2001) section 9.3.3.1 Table 5, transmitter timing",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "TX": 0
+    },
+    "rules": [
+      {
+        "rule": "active_min",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "min",
+        "limit": "49us",
+        "doc": "shortest active level",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          49134.9,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          48865.1
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            48865.1,
+            49134.9
+          ]
+        ]
+      },
+      {
+        "rule": "active_short_max",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "max",
+        "limit": "79us",
+        "doc": "active short (a zero)",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          78858.9
+        ],
+        "violation_ns": [
+          79141.0,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX rise -> TX fall at most 95360.6 ns"
+        ],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [
+          "TX rise -> TX fall at most SMID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            78858.9,
+            79141.0
+          ]
+        ]
+      },
+      {
+        "rule": "active_long_min",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "min",
+        "limit": "112us",
+        "doc": "active long (a one) or SOF",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          112147.5,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          111852.5
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX rise -> TX fall at least 95639.2 ns"
+        ],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [
+          "TX rise -> TX fall at least SMID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            111852.5,
+            112147.5
+          ]
+        ]
+      },
+      {
+        "rule": "active_max",
+        "from": "TX rise",
+        "to": "TX fall",
+        "at": "TX fall",
+        "kind": "max",
+        "limit": "218us",
+        "doc": "longest active level (SOF); a break is beyond the range",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          217831.5
+        ],
+        "violation_ns": [
+          218168.5,
+          272853.1
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX rise last",
+        "end": "TX fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            217831.5,
+            218168.5
+          ],
+          [
+            272853.1,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "passive_min",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "min",
+        "limit": "49us",
+        "doc": "shortest passive level",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          49127.3,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          48872.8
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            48872.8,
+            49127.3
+          ]
+        ]
+      },
+      {
+        "rule": "passive_short_max",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "max",
+        "limit": "79us",
+        "doc": "passive short (a one)",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          146.3,
+          78866.7
+        ],
+        "violation_ns": [
+          79133.4,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX fall -> TX rise at most 95360.8 ns"
+        ],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [
+          "TX fall -> TX rise at most SMID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            78866.7,
+            79133.4
+          ]
+        ]
+      },
+      {
+        "rule": "passive_long_min",
+        "from": "TX fall",
+        "to": "TX rise",
+        "at": "TX rise",
+        "kind": "min",
+        "limit": "112us",
+        "doc": "passive long (a zero) or EOD",
+        "judged": true,
+        "bound": 6,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          112139.8,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          111860.2
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TX fall -> TX rise at least 95639.4 ns"
+        ],
+        "start": "TX fall last",
+        "end": "TX rise first",
+        "while_levels": [],
+        "when": [
+          "TX fall -> TX rise at least SMID"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            111860.2,
+            112139.8
+          ]
+        ]
+      }
+    ],
+    "words": 35,
+    "bounds_used": 11,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "TX": 138.3
+    },
+    "event_cycles": 21,
+    "event_ns": 350.0,
+    "cycles_per_event": {
+      "TX fall": 21,
+      "TX rise": 20
+    },
+    "speed": [
+      {
+        "line": "TX",
+        "limit_ns": 98000.0,
+        "needs_ns": 683.3,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "TX": {
+        "rise": "scope 20ns",
+        "fall": "scope 20ns"
+      }
+    },
+    "const": {
+      "SMID": "95500ns"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 477,
+      "112": 77
+    },
+    "three_event_cycles": 42
   },
   "lin": {
     "contract": "LIN master at 19.2 kbit/s",

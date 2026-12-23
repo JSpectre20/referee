@@ -221,3 +221,49 @@ protocols:
       - {rule: character, us: 572.917}
       - {rule: t1.5, us: 859.375}
       - {rule: t3.5, us: 2005.208}
+  - id: dshot
+    name: DShot300 (fixture profile, transmit)
+    speaks: firmware/protocols/dshot_tx.s
+    contract: contracts/dshot.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "the line rests low: its one-clock high at the start would blind the Referee. Frames wait for the host"}
+    test: test/tools/test_proto_dshot.py
+    decoder: pwm  # duty cycles only; the test's own decoder reads the frames and checksums
+    not_judged:
+      - {rule: bit period, why: the next rise overwrites the previous rise}
+      - {rule: frame content and checksum, why: level widths alone do not decode a frame}
+      - {rule: tolerances of a real ESC, why: the guide gives nominal targets only; the limits are this fixture's}
+    beyond_range: []
+  - id: arinc429
+    name: ARINC 429 high speed (two logic rails, transmit)
+    speaks: firmware/protocols/arinc429_tx.s
+    contract: contracts/arinc429.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "both rails rest low (NULL): a one-clock high at the start would blind the Referee"}
+    test: test/tools/test_proto_arinc429.py
+    decoder: null  # Decoder written in the test from ARINC 429 Part 1. No sigrok decoder.
+    not_judged:
+      - {rule: bit time between equal bits, why: one timestamp per line and direction; judged only where a one meets a zero}
+      - {rule: word gap when the next word starts on the other rail, why: the gap rules need the same rail at both ends}
+      - {rule: rise and fall time, why: analog levels at the line driver}
+      - {rule: label order and parity, why: content, checked by the test's decoder}
+    beyond_range: []
+  - id: j1850vpw
+    name: SAE J1850 VPW (10.4 kbit/s, transmit)
+    speaks: firmware/protocols/j1850vpw_tx.s
+    contract: contracts/j1850vpw.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "the line rests passive (low): a one-clock high at the start would blind the Referee. Frames wait for the host"}
+    test: test/tools/test_proto_j1850vpw.py
+    decoder: null  # Decoder written in the test from SAE J1850 9.3.3.1. No sigrok decoder.
+    not_judged:
+      - {rule: long maximum and SOF minimum, why: telling them apart needs a condition above the chip's 137 us}
+      - {rule: passive maximum and EOD, why: EOD runs into EOF and IFS}
+      - {rule: EOF minimum, why: it merges with the IFS idle}
+      - {rule: CRC and frame content, why: level widths alone do not decode a frame}
+    beyond_range:
+      - {rule: IFS minimum, us: 280}
+      - {rule: break minimum, us: 280}

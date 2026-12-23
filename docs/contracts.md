@@ -82,7 +82,7 @@ cannot judge and why, the program's size and its speed. The two snapshot slots a
 events as long as every three events in a row span at least twice the slowest handler's cycles; the
 rules' own conditions and the host's reading of the verdicts are checked separately. `--clock-ppm`,
 `--skew-ns` and `--edge-ns` recompile the contract for a different bus, and `--split` compiles each rule
-in its own pass. All 21 contracts: the [worked SPI example and table](results/envelope.md) and the
+in its own pass. All 24 contracts: the [worked SPI example and table](results/envelope.md) and the
 [JSON catalog](results/envelope.json).
 
 ## How it is checked
