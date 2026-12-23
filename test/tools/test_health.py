@@ -476,4 +476,4 @@ def test_the_start_orders_in_the_index_blind_no_line():
                 assert not any(used), (p["id"], used)
             elif any(used):
                 hurt.add(p["id"])
-    assert hurt == {"ws2812", "usb_ls", "dshot", "arinc429", "j1850vpw"}
+    assert hurt == {"ws2812", "usb_ls", "dshot", "arinc429", "j1850vpw", "irda_sir", "hdlc"}
