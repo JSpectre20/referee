@@ -183,3 +183,16 @@ def test_fcs_fault_is_caught_by_the_decoder_not_the_referee():
     assert all(v["VIOL"] == 0 for v in table.values()), table
     with pytest.raises(AssertionError, match="FCS"):
         irlap(uart(w))
+
+
+@pytest.mark.parametrize("byte,zeros", [(0x00, list(range(1, 9))), (0xFF, []), (0x55, [2, 4, 6, 8])])
+def test_literal_pulses_no_decoder(byte, zeros):
+    """IrDA SIR without a decoder: a zero (start bit included) is one pulse of 3/16 of a bit in its cell, a one is
+    none; the cells of a byte are 1/115200 s apart. Written out by hand per byte: the start pulse, then one pulse
+    for each zero data bit k (k = 1..8, least significant first)."""
+    w = transmit([byte])
+    p = pulses(w)
+    assert len(p) == 1 + len(zeros)
+    s = p[0][0]
+    assert [round((r - s) / C) for r, _ in p[1:]] == zeros
+    assert all(f - r == 98 for r, f in p) and abs(98 - 3 / 16 * C) < 1  # 3/16 of a bit, within a clock
