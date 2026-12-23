@@ -48,7 +48,7 @@ def host_frame(protocol, info, corrupt=False):
     for i in range(0, len(bits), 8):
         chunk = bits[i:i + 8]
         out += [sum(b << k for k, b in enumerate(chunk)), len(chunk)]
-    return out + [0, 0]  # end of frame
+    return out[:-2] + [0, 0] + out[-2:]  # (any, 0): the next pair ends the frame
 
 
 def start(equ=None):
@@ -147,8 +147,24 @@ def test_a_late_n_only_stretches_one_low():
     assert decode(clk, data)[0] == [bytes([0xFF, 0x03, 0xC0, 0x21] + INFOS[1])]
 
 
+def test_a_late_last_pair_is_waited_for_not_aborted():
+    # the host stalls right after the end marker: the Player holds CLK low and finishes the frame
+    full = host_frame(LCP, INFOS[0])
+    b, e = start()
+    e.host_every = 1200
+    b.run(20 * 600)
+    e.send(full[:-2])
+    b.run(len(full) * 8 * 600 + 60 * 600)  # everything but the last pair, then a long stall
+    assert e.out() == []                   # no abort while waiting for the announced last pair
+    e.send(full[-2:])
+    b.run_until(lambda: e.out() == [0], 20 * 600)
+    b.run(20 * 600)
+    clk, data = b.wave("clk")[1000:], b.wave("data")[1000:]
+    assert decode(clk, data) == ([bytes([0xFF, 0x03, 0xC0, 0x21] + INFOS[0])], 0)
+
+
 def test_underrun_inside_a_frame_aborts_it():
-    # one byte per 400 us: slower than the 48 us per pair the wire needs inside a frame
+    # one byte per 400 us: far slower than the 40 us per byte the wire needs inside a frame
     clk, data = transmit([host_frame(LCP, INFOS[0])[:8]], every=24000, outs=[1])
     frames, aborts = decode(clk, data)
     assert frames == [] and aborts == 1
@@ -171,12 +187,13 @@ def test_fcs_fault_is_caught_by_the_decoder_not_the_referee():
 def test_fill_of_ones_instead_of_flags_is_caught():
     clk, data = transmit([host_frame(LCP, INFOS[0])], {"FLAG": 0xFF})
     frames, aborts = decode(clk, data)
-    assert frames == [] or aborts > 0  # no opening flag: the frame is not received
+    assert frames == []  # no opening flag before it: the frame is never received
 
 
 def test_too_fast_a_clock_is_caught_by_the_decoder_and_never_passed():
-    """HALF 7: 117 ns high and low, a 233 ns cycle, all below the Z85C30's limits. The decoder refuses the
-    period; the Referee may not PASS a high or low that short (and its events come too fast: lost, counted)."""
+    """HALF 7: a 233 ns cycle and highs and lows of 117 ns or less (the n chain's cycles squeeze some to 2-4),
+    all below the Z85C30's limits. The decoder refuses the period; the Referee never PASSes a high or low that
+    short, and accuses nothing (its events come too fast: lost, counted)."""
     clk, data = transmit([host_frame(LCP, INFOS[1])], {"HALF": 7, "LAG": 2}, every=10, tail=2000)
     with pytest.raises(AssertionError, match="cycle"):
         decode(clk, data)
@@ -184,4 +201,4 @@ def test_too_fast_a_clock_is_caught_by_the_decoder_and_never_passed():
     prog = contract.Program(contract.Contract((ROOT / "contracts/hdlc.yaml").read_text()))
     verdicts, lost = capture.judge(prog, [[0] * 40 + clk + [0] * 400, [0] * 40 + data + [data[-1]] * 400])
     assert not [v for v in verdicts if v[0] in ("tTRXh", "tTRXl") and v[2] == "PASS" and v[1] <= 7], verdicts[:5]
-    assert not [v for v in verdicts if v[2] == "VIOL" and v[0] != "thRXD"]
+    assert not [v for v in verdicts if v[2] == "VIOL"]

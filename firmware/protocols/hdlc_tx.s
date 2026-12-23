@@ -6,12 +6,16 @@
 ;
 ; Host: the frame as (bits, n) pairs, n = 1..8 of the byte's low bits: the
 ; frame already stuffed (a 0 after five 1s), with its FCS and closing flag,
-; as RFC 1662 builds it; then (any, 0) to end it: OUT 0. Between frames the
-; Player sends flags (7Eh) as time fill, so a frame opens after a whole flag.
-; Inside a frame the host must keep up (a byte at least every 48 us at one
-; pair per 8 bits): if the next pair is missing, the Player aborts the frame
-; (eight ones), sends OUT 1 and returns to flags. A late n only stretches one
-; CLK low. Start the Player first.
+; as RFC 1662 builds it. Before its last pair, the host sends (any, 0): "the
+; next pair ends the frame"; the Player then waits for that pair (CLK held
+; low), sends it and gives OUT 0. Between frames the Player sends flags (7Eh)
+; as time fill, so a frame opens after a whole flag. Inside a frame the next
+; pair must already be in IN when a pair's bits are out (80 us for 8 bits):
+; at one host byte per 20 us it is; slower than one per 40 us it is not, and
+; the Player aborts the frame (eight ones), sends OUT 1 and returns to flags.
+; A late n only stretches one CLK low. The CRC register holds one bit of
+; state, "the last pair": L = 0 (Z) normally, all ones after the marker.
+; Start the Player first.
 .clock_hz 60e6
 .equ CLK 0
 .equ DATA 1
@@ -21,6 +25,7 @@
 
         set  CLK, 0
         set  DATA, 0
+        bsc  off, zeros         ; Z: not the last pair
         mark
 idle:   pull                    ; a frame?
         jne  getn
@@ -40,7 +45,7 @@ nw:     pull hi                 ; late n: CLK waits low (a longer low is allowed
         je   nw
         mark                    ; then the schedule restarts from now
 gotn:   cmp  0, hi, o
-        jc   fend
+        jc   last
         cmp  8, hi, o
         jc   n8
         cmp  7, hi, o
@@ -77,6 +82,7 @@ dbit:   waitd LAG
         waitd HALF
         set  CLK, 0
         loop dbit
+        jnz  fend               ; that was the last pair
         pull                    ; the next pair of this frame
         jne  getn
         ldsr 1                  ; underrun: OUT 1, abort with eight ones
@@ -84,6 +90,14 @@ dbit:   waitd LAG
         ldsr 0xFF
         ldrc 7
         jmp  fbit
-fend:   ldsr 0
+last:   bsc  off, ones          ; the next pair is the last (L != 0)
+        pull
+        jne  getn
+lw:     pull                    ; late: wait for it (CLK held low)
+        je   lw
+        mark                    ; then the schedule restarts from now
+        jmp  getn
+fend:   bsc  off, zeros
+        ldsr 0
         push o
         jmp  idle
