@@ -1,0 +1,19 @@
+# IrDA SIR at 115.2 kbit/s, the logic drive of the IR LED (high = light). Pulse limits from TI TIDUCF0
+# (IrDA SIR reference design), Table 2: at 115.2 kbit/s a pulse is 1.41 us minimum, 1.63 us nominal (3/16 of
+# a bit), 2.23 us maximum, and the bit rate is within +-0.87 %. A zero is one pulse per cell, a one none, so
+# the shortest dark time is between two zeros: the shortest cell less the longest pulse, less 1/16 of a bit
+# for an encoder that places pulses on a 16x clock (Table 2 gives no dark limit: this one is derived, and it
+# assumes no more than that jitter). Not judged: the bit
+# period (rise to rise: one timestamp per line and direction), a dark time's maximum (runs of ones and idle
+# have no bound), the pulse's position in its cell, the UART framing and any IrLAP frame (the test's decoder
+# reads them), and the optical side (power, rise and fall of the light).
+name: IrDA SIR transmitter, 115.2 kbit/s (LED drive)
+source: TI TIDUCF0 (IrDA SIR reference design) Table 2
+const: {CELL: 1s/115200}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  pulse_min: {from: TX rise, to: TX fall, min: 1410ns, doc: shortest pulse}
+  pulse_max: {from: TX rise, to: TX fall, max: 2230ns, doc: longest pulse}
+  dark_min:  {from: TX fall, to: TX rise, min: CELL*10000/10087 - 2230ns - CELL/16, doc: two zeros in a row}
