@@ -332,19 +332,19 @@
         "to": "A rise",
         "at": "A rise",
         "kind": "min",
-        "limit": "(Y - X)*95/100 + 4*Y*975/1000",
+        "limit": "Y*975/1000 - X*105/100 + 4*Y*975/1000",
         "doc": "word gap when A ends a word and starts the next",
         "judged": true,
         "bound": 8,
         "can_violate": true,
         "can_pass": true,
         "pass_ns": [
-          43845.8,
+          43595.7,
           136373.4
         ],
         "violation_ns": [
           123.7,
-          43654.5
+          43404.6
         ],
         "short_why": "a level of 5 cycles or less may be a runt or a spike",
         "clear_ns": 78.7,
@@ -365,8 +365,8 @@
             123.7
           ],
           [
-            43654.5,
-            43845.8
+            43404.6,
+            43595.7
           ],
           [
             136373.4,
@@ -380,19 +380,19 @@
         "to": "B rise",
         "at": "B rise",
         "kind": "min",
-        "limit": "(Y - X)*95/100 + 4*Y*975/1000",
+        "limit": "Y*975/1000 - X*105/100 + 4*Y*975/1000",
         "doc": "word gap when B ends a word and starts the next",
         "judged": true,
         "bound": 9,
         "can_violate": true,
         "can_pass": true,
         "pass_ns": [
-          43845.8,
+          43595.7,
           136373.4
         ],
         "violation_ns": [
           123.7,
-          43654.5
+          43404.6
         ],
         "short_why": "a level of 5 cycles or less may be a runt or a spike",
         "clear_ns": 78.7,
@@ -413,8 +413,8 @@
             123.7
           ],
           [
-            43654.5,
-            43845.8
+            43404.6,
+            43595.7
           ],
           [
             136373.4,

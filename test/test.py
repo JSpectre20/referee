@@ -2226,6 +2226,7 @@ async def dshot_spoken_and_judged(dut):
     try:
         assert await run_engine(h, 1)
         await ClockCycles(dut.clk, 1000)
+        settled = len(waves["tx"])  # after the Player's one-clock high at RUN (why it starts first)
         assert await run_engine(h, 0)
         frames = [(1046, 1), (0x555, 0), (48, 0)]
         for throttle, telemetry in frames:
@@ -2233,7 +2234,7 @@ async def dshot_spoken_and_judged(dut):
             await push_in(h, value >> 4, e=1)
             await push_in(h, (value & 15) << 4, e=1)
         assert [await pop_out(h, e=1) for _ in frames] == [0] * len(frames)
-        assert t.decode(waves["tx"]) == frames
+        assert t.decode(waves["tx"][settled:]) == frames
         counts = await rule_counts(h, p)
         assert all(s["pass"] and not s["viol"] for s in counts.values()), counts
         # the first rise has no fall before it since RUN: only its low may be CAN'T TELL
@@ -2252,13 +2253,14 @@ async def arinc429_spoken_and_judged(dut):
     try:
         assert await run_engine(h, 1)
         await ClockCycles(dut.clk, 1000)
+        settled = len(waves["a"])  # after the Player's one-clock high at RUN (why it starts first)
         assert await run_engine(h, 0)
         words = [t.word(0o310, 0, 0x12345, 3), t.word(0o205, 2, 0x55555, 2), t.word(0o200, 1, 0, 0)]
         for w in words:
             for x in t.host(w):
                 await push_in(h, x, e=1)
         assert [await pop_out(h, e=1, timeout_us=1000) for _ in words] == [0] * len(words)
-        assert t.decode(waves["a"], waves["b"]) == words
+        assert t.decode(waves["a"][settled:], waves["b"][settled:]) == words
         counts = await rule_counts(h, p)
         assert all(not s["viol"] for s in counts.values()), counts
         assert sum(s["indet"] for s in counts.values()) <= 4, counts
@@ -2277,13 +2279,14 @@ async def j1850vpw_spoken_and_judged(dut):
     try:
         assert await run_engine(h, 1)
         await ClockCycles(dut.clk, 1000)
+        settled = len(waves["tx"])  # after the Player's one-clock high at RUN (why it starts first)
         assert await run_engine(h, 0)
         frames = [bytes.fromhex("686A"), bytes.fromhex("A5")]
         for f in frames:
             for x in t.host(f):
                 await push_in(h, x, e=1)
         assert [await pop_out(h, e=1, timeout_us=6000) for _ in frames] == [0] * len(frames)
-        assert t.decode(waves["tx"]) == [f + bytes([t.crc8(f)]) for f in frames]
+        assert t.decode(waves["tx"][settled:]) == [f + bytes([t.crc8(f)]) for f in frames]
         counts = await rule_counts(h, p)
         assert all(not s["viol"] for s in counts.values()), counts
         assert all(counts[r]["pass"] for r in ("active_min", "active_short_max", "active_long_min",

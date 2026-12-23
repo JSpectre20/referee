@@ -364,8 +364,9 @@ value × x⁴ by x⁴ + 1, which the CRC unit computes. OUT 0 follows each frame
 (inverted) mode, no ESC attached. Start the Player first.
 
 The guide gives nominal targets only, so `contracts/dshot.yaml` judges **this fixture's profile**, not a
-standard: each high within ±10% of its nominal, the bit period within ±3%, a low of 5 µs or more is a gap and
-lasts at least 10 µs. A high between the two windows is neither bit. The bit period (rise to rise) is not judged.
+standard: each high within ±10% of its nominal, a low of 5 µs or more is a gap and lasts at least 10 µs, and the
+lows inside a frame within what a bit period of ±3% leaves. A high between the two windows is neither bit. The
+bit period itself (rise to rise) is not judged: one timestamp per line and direction.
 The test's decoder reads every frame and its checksum, and sigrok's `pwm` decoder checks every duty cycle.
 
 ## ARINC 429 high speed, transmit
@@ -380,8 +381,9 @@ missing when its cells are due gives OUT 1, both rails NULL, halt. Start the Pla
 `contracts/arinc429.yaml` judges each rail's active half (X = 5 µs ±5%), the bit time (Y = 10 µs ±2.5%) where a
 one meets a zero (A rise to B rise and back), and the word gap when the same rail ends one word and starts the
 next ([ARINC 429 Part 1-17, timing diagram](https://rotate.aero/media/kunena/attachments/936/Arinc429WordList_2024-02-12.pdf#page=126)).
-The bit time between equal bits and the other two gap cases are left to the test's decoder, which also checks
-the label order, the parity and the 32-cell length. Rise and fall times (1.5 ± 0.5 µs) are analog and need the
+The minimum gap is the shortest legal NULL after the last cell (Y min − X max = 4.5 µs) plus four shortest bit
+times: 43.5 µs. The bit time between equal bits and the other two gap cases are left to the test's decoder, which
+also checks the label order on the wire, the parity and the 32-cell length. Rise and fall times (1.5 ± 0.5 µs) are analog and need the
 line driver and a scope.
 
 ## SAE J1850 VPW, transmit
@@ -399,7 +401,8 @@ branch only on a pin or a flag. No IFR, no arbitration, no break. Start the Play
 [SAE J1850 (MAY2001), 9.3.3.1, Table 5](https://ptacts.uspto.gov/ptacts/public-informations/petitions/1550976/download-documents?artifactId=QGQwZoktVLveEWpRa99iGOGx70-jm6KK_y9Ab1KTWpRpdVadxs8mUsI#page=33):
 short 49-79 µs, long 112 µs or more, and the 218 µs SOF maximum for every active level, each level classified by
 its own length at 95.5 µs. Not judged on the chip: the long maximum (145 µs) and the SOF minimum (182 µs), because
-telling them apart needs a threshold between 145 and 182 µs and a condition's limit must be below 137 µs here;
+telling them apart needs a threshold between 145 and 182 µs and a condition's limit must be below about 136 µs
+here;
 the passive maximum, since EOD runs into EOF and IFS; and EOD, EOF, IFS and break, which reach or pass the 273 µs
-range. A legal break (280 µs or more) is never measured, so it is never called a violation. The test's decoder
+range. A legal break (280 µs or more) is at most CAN'T TELL, never a violation. The test's decoder
 checks all of these and the CRC.
