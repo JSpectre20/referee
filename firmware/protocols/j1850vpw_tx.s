@@ -119,7 +119,9 @@ eod:    set  TX, 0              ; EOD, EOF and IFS: 300 us or more
         push o
         jmp  idle
 
-late:   set  TX, 0
+late:   waits                   ; finish the symbol in progress (TO is set), so no runt
+        nop                     ; at T+DUR, as a next symbol would
+        set  TX, 0
         set  TAG, 0
         ldsr 1
         push o

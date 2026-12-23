@@ -4,11 +4,11 @@
 # the active state, low passive. A level's class is told by its own length, at 95.5 us between the short
 # and long windows. Not judged here (the test's decoder checks them):
 #  - the long maximum (145 us) and the SOF minimum (182 us): telling a long level from an SOF takes a
-#    threshold between 145 and 182 us, and a condition's limit must be below 137 us on this chip;
+#    threshold between 145 and 182 us, and a condition's limit must be below about 136 us on this chip;
 #  - a passive maximum above the short window: EOD (200 us) is a legal passive that runs into EOF and IFS;
 #  - EOD, EOF, IFS and break: they reach or pass the 273 us range, or merge with idle.
 # The active maximum is the SOF's 218 us: a long data level meets it too, and a break (280 us or more,
-# legal) is beyond the range, so it is never measured and cannot be called a violation.
+# legal) is beyond the range: at most CAN'T TELL, never a violation.
 name: SAE J1850 VPW transmitter (10.4 kbit/s)
 source: SAE J1850 (MAY2001) section 9.3.3.1 Table 5, transmitter timing
 const: {SMID: 95500ns}
