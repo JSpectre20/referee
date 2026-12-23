@@ -202,3 +202,25 @@ def test_too_fast_a_clock_is_caught_by_the_decoder_and_never_passed():
     verdicts, lost = capture.judge(prog, [[0] * 40 + clk + [0] * 400, [0] * 40 + data + [data[-1]] * 400])
     assert not [v for v in verdicts if v[0] in ("tTRXh", "tTRXl") and v[2] == "PASS" and v[1] <= 7], verdicts[:5]
     assert not [v for v in verdicts if v[2] == "VIOL"]
+
+
+def test_rfc1662_good_fcs_residue_no_decoder():
+    """RFC 1662 Appendix C: running the FCS over a frame AND its transmitted FCS (low byte first) leaves
+    PPPGOODFCS16 = 0xF0B8 in the register (initial 0xFFFF, no final complement)."""
+    for info in INFOS:
+        body = bytes([0xFF, 0x03, 0xC0, 0x21] + info)
+        c = 0xFFFF
+        for byte in body + fcs16(body).to_bytes(2, "little"):
+            c ^= byte
+            for _ in range(8):
+                c = (c >> 1) ^ 0x8408 if c & 1 else c >> 1
+        assert c == 0xF0B8
+
+
+def test_literal_wire_bits_no_decoder():
+    """RFC 1662 5.5: octets least significant bit first; flags 01111110; a 0 after five 1s. Written by hand: idle
+    flags, then FF 03 on the wire as 11111 0 111, 11 0 000000 (the run of ones carries across the octet)."""
+    clk, data = transmit([host_frame(LCP, INFOS[0])])
+    bits = "".join(str(data[t]) for t in range(1, len(clk)) if clk[t] and not clk[t - 1])
+    assert "01111110" + "111110111" + "110000000" in bits  # a flag, then the frame's first two octets
+    assert bits.count("01111110") >= 3                       # flags before and after it
