@@ -98,14 +98,17 @@ def fields(w):
     return label, (w >> 8) & 3, (w >> 10) & 0x7FFFF, (w >> 29) & 3
 
 
-WORDS = [word(0o310, 0, 0x12345, 3), word(0o001, 1, 0, 0), word(0o377, 3, 0x7FFFF, 1),
-         word(0o205, 2, 0x55555, 2), word(0o100, 0, 0x2AAAA, 0)]
+SPEC = [(0o310, 0, 0x12345, 3), (0o001, 1, 0, 0), (0o377, 3, 0x7FFFF, 1), (0o205, 2, 0x55555, 2), (0o100, 0, 0x2AAAA, 0)]
+WORDS = [word(*f) for f in SPEC]
 
 
 def test_words_decoded_and_judged():
     a, b = transmit(WORDS)
-    assert decode(a, b) == WORDS
-    assert [fields(w) for w in WORDS][0] == (0o310, 0, 0x12345, 3)
+    got = decode(a, b)
+    assert got == WORDS and [fields(w) for w in got] == SPEC
+    # Label order on the wire: the first eight cells are the label's octal digits, most significant bit first.
+    for w, (label, *_) in zip(got, SPEC):
+        assert "".join(str(w >> k & 1) for k in range(8)) == f"{label:08b}"
     table = judged("arinc429", a, b)
     assert all(v["VIOL"] == 0 for v in table.values()), table
     # The capture's first rise on each rail has no fall before it, and the first rail switch has no
@@ -204,6 +207,23 @@ def test_word_gap_limit(gap_cells, want):
     b = null_cells(6) + end[1] + null_cells(gap_cells - 1) + nxt[1] + null_cells(6)
     counts = judged("arinc429", a, b)["a_gap_min"]
     assert counts[want] == 1 and sum(counts[k] for k in ("PASS", "VIOL", "CANT")) == 1, counts
+
+
+def test_legal_extremes_are_not_accused():
+    # X at its longest (5.25 us = 315), Y at its shortest (9.75 us = 585), and the shortest legal gap after the
+    # last cell: NULL 4.5 us + four bit times of 9.75 us = 43.5 us (2610 cycles), all within Part 1's table.
+    a, b = [0] * 3600, [0] * 3600
+    for bit in [1, 0, 1, 1]:
+        a += ([1] * 315 if bit else [0] * 315) + [0] * 270
+        b += ([0] * 315 if bit else [1] * 315) + [0] * 270
+    a += [0] * (2610 - 270)
+    b += [0] * (2610 - 270)
+    for bit in [1, 0]:
+        a += ([1] * 315 if bit else [0] * 315) + [0] * 270
+        b += ([0] * 315 if bit else [1] * 315) + [0] * 270
+    table = judged("arinc429", a + [0] * 3600, b + [0] * 3600)
+    assert all(v["VIOL"] == 0 for v in table.values()), table
+    assert table["a_gap_min"]["PASS"] + table["a_gap_min"]["CANT"] == 1, table
 
 
 @pytest.mark.parametrize("equ,rule", [

@@ -30,7 +30,7 @@ hi1:    pull hi
 .exact
 tail:   waitd CELL-HALF
 cell:   sho  A                  ; A <- SRO[0]: HI for a one
-        sho  B                  ; B <- the complement, one clock later
+        sho  B                  ; B <- the next host bit (one-hot: the host sends the complement)
         waitd HALF
         set  A, 0               ; NULL half (only the active rail falls)
         set  B, 0
