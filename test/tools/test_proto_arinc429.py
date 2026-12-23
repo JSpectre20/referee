@@ -69,8 +69,10 @@ def pulses(wave):
 
 
 def decode(a, b):
-    """-> [32-bit words]. Each cell: exactly one rail active, 5 us; the cells of a word 10 us apart; four
-    NULL cells (40 us) or more between words; odd parity. Asserts the shape, returns the words."""
+    """-> [32-bit words]. An exact check of THIS firmware's grid (stricter than Part 1, which allows X 4.75-5.25
+    us and Y 9.75-10.25 us): each cell has exactly one rail active for 5 us, the cells of a word are 10 us apart,
+    four NULL cells or more separate words, odd parity. Not a general conformance oracle: a legal 99.3 kbit/s
+    word fails it. Label order is checked against the expected labels by the tests, not recovered from it."""
     cells = sorted([(r, f, 1) for r, f in pulses(a)] + [(r, f, 0) for r, f in pulses(b)])
     assert all(x[1] <= y[0] for x, y in zip(cells, cells[1:])), "both rails active at once"
     words, bits, last = [], [], None
