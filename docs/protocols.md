@@ -26,7 +26,7 @@ everything on this page.
 | Modbus RTU, request and reply replay | [`modbus_tx.s`](../firmware/protocols/modbus_tx.s), 96 words | [`modbus.yaml`](../contracts/modbus.yaml), 3 rules | sigrok `uart`, `modbus` | reference model; chip RTL with both engines at work. No hardware yet |
 | DShot300, transmit (fixture profile) | [`dshot_tx.s`](../firmware/protocols/dshot_tx.s), 30 words | [`dshot.yaml`](../contracts/dshot.yaml), 7 rules | sigrok `pwm` (duty cycles), plus a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | ARINC 429 high speed, transmit (two logic rails) | [`arinc429_tx.s`](../firmware/protocols/arinc429_tx.s), 31 words | [`arinc429.yaml`](../contracts/arinc429.yaml), 10 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
-| SAE J1850 VPW, transmit | [`j1850vpw_tx.s`](../firmware/protocols/j1850vpw_tx.s), 91 words | [`j1850vpw.yaml`](../contracts/j1850vpw.yaml), 7 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| SAE J1850 VPW, transmit | [`j1850vpw_tx.s`](../firmware/protocols/j1850vpw_tx.s), 91 words | [`j1850vpw.yaml`](../contracts/j1850vpw.yaml), 7 rules | a decoder in the test, and literal widths and CRCs from SAE J1850 (sigrok's upstream `j1850` decoder is not in the installed release) | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
