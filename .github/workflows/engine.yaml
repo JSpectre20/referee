@@ -91,13 +91,13 @@ jobs:
   # checks that these shards together run every contract exactly once.
   lockstep-contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45  # each shard ~1.2 M cycles, no contract over 1.4 M (contract_shards.py): ~17 min on a laptop, ~10 min on a runner
+    timeout-minutes: 45  # each shard at most ~1.3 M cycles, no contract over 1.4 M (contract_shards.py): ~17 min on a laptop, ~10 min on a runner
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     env:
-      CONTRACT_SHARD: ${{ matrix.shard }}/8
+      CONTRACT_SHARD: ${{ matrix.shard }}/10
     steps:
       - uses: actions/checkout@v6
 
@@ -123,6 +123,10 @@ jobs:
       - uses: YosysHQ/setup-oss-cad-suite@v3
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}  # avoid the anonymous API rate limit
+          # Pinned: the nightly of 2026-12-23 ships without the slang plugin, so yosys could not read the
+          # isolation proof's SystemVerilog and every task errored before it started. The proofs are
+          # unchanged; a fixed toolchain keeps a proof's result from depending on the day it runs.
+          version: "2026-12-22"
 
       - name: Engine and snapshot properties, covers, and negative controls (must fail)
         run: |

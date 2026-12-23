@@ -138,3 +138,86 @@ protocols:
       - {rule: target tLOW:TEXT per message, us: 25000}
       - {rule: controller tLOW:CEXT per byte, us: 10000}
       - {rule: power-on readiness tPOR maximum, us: 500000}
+  - id: can-rx
+    name: Classical CAN receive and acknowledge (same family as can)
+    speaks: firmware/protocols/can_rx.s
+    contract: contracts/can_500k.yaml
+    pins: "0:od"
+    mux: "0:uio0"
+    start: {order: referee-first, why: "open drain, start watching before external traffic"}
+    test: test/tools/test_can_rx.py
+    decoder: can
+    not_judged:
+      - {rule: short recessive level, why: other nodes can shorten it}
+      - {rule: stuck level, why: no ending edge}
+      - {rule: frame validity and ACK source, why: the timing contract only observes aggregate widths}
+    beyond_range: []
+  - id: midi
+    name: MIDI 1.0 DIN (logic-side transmit)
+    speaks: firmware/protocols/midi_tx.s
+    contract: contracts/midi.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "host supplies the first byte after both RUNs"}
+    test: test/tools/test_proto_midi.py
+    decoder: uart + midi
+    not_judged:
+      - {rule: byte framing and message order, why: timing rules cannot decode the serial stream}
+      - {rule: maximum high time, why: stop time can include arbitrary idle}
+      - {rule: rise and fall below 2 us, why: requires analog measurement}
+      - {rule: intended run length, why: a constant level has no internal edges}
+    beyond_range:
+      - {rule: nine consecutive cells, us: 288}
+      - {rule: one byte, us: 320}
+  - id: dmx512
+    name: DMX512-A (transmit with phase tag)
+    speaks: firmware/protocols/dmx512_tx.s
+    contract: contracts/dmx512.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "the low phase tag must settle before monitoring"}
+    test: test/tools/test_proto_dmx512.py
+    decoder: dmx512
+    not_judged:
+      - {rule: slot boundaries and two stops, why: continuous levels merge idle and stop}
+      - {rule: independent BREAK and MAB identification, why: separate phase tag required}
+      - {rule: RS-485 electrical compliance, why: logic-side output}
+    beyond_range:
+      - {rule: minimum break to break and packet length, us: 1204}
+      - {rule: MAB and interslot and before-break mark maxima, us: 1000000}
+      - {rule: packet and break-to-break upper bounds, us: 1000000}
+  - id: lin
+    name: LIN 2.2A (master with local response)
+    speaks: firmware/protocols/lin_master.s
+    contract: contracts/lin.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "the low phase tag must settle before monitoring"}
+    test: test/tools/test_proto_lin.py
+    decoder: uart + lin
+    not_judged:
+      - {rule: field identity, why: delimiter uses a separate qualifier and single-cell checks assume no extra idle}
+      - {rule: full byte and contents, why: the timing contract has no UART decoder}
+      - {rule: electrical thresholds, why: logic side only}
+    beyond_range:
+      - {rule: minimum break, us: 677.083}
+      - {rule: full byte, us: 520.833}
+      - {rule: maximum header, us: 2479.167}
+      - {rule: maximum response even with only one data byte, us: 1458.333}
+  - id: modbus
+    name: Modbus RTU (request and reply replay)
+    speaks: firmware/protocols/modbus_tx.s
+    contract: contracts/modbus.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "host supplies the first byte after both RUNs"}
+    test: test/tools/test_proto_modbus.py
+    decoder: uart + modbus
+    not_judged:
+      - {rule: framing and parity and CRC, why: wire timing alone cannot decode fields}
+      - {rule: maximum high width, why: idle and stop merge}
+      - {rule: RS-485 electrical limits, why: observes UART only}
+    beyond_range:
+      - {rule: character, us: 572.917}
+      - {rule: t1.5, us: 859.375}
+      - {rule: t3.5, us: 2005.208}
