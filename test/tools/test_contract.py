@@ -721,7 +721,11 @@ def test_two_rules_no_interval_can_meet_are_a_warning():
 
 def test_rules_that_can_never_accuse_are_named_first():
     never = {n: compiled(n).cert["never_violation"] for n in NAMES}
-    assert {n: v for n, v in never.items() if v} == {"i2c_fast": ["tSUDAT"], "spi": ["tSU"], "smbus": ["tHDDAT"]}
+    assert {n: v for n, v in never.items() if v} == {
+        "i2c_fast": ["tSUDAT"], "spi": ["tSU"], "smbus": ["tHDDAT"],
+        # nanosecond limits at 60 MHz: these can only confirm (the contracts say so)
+        "hdlc": ["tTRXh", "tTRXl"],
+        "qspi": ["tCLH", "tCLL", "tSLCH", "tCHSH", "tSHSL", "tDVCH_A", "tDVCH_B", "tCHDX_A", "tCHDX_B"]}
     assert "NEVER A VIOLATION: tSUDAT (min 100ns): on this bus" in compiled("i2c_fast").text()
     assert "an interval is never shorter than that" in compiled("smbus").text()
     assert "NEVER A VIOLATION: r0 (min 1us), not judged at all" in build("{from: A rise, to: A rise, min: 1us}").text()

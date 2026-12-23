@@ -17,9 +17,9 @@ lines:
   TX: {rise: scope 20ns, fall: scope 20ns}
 rules:
   active_min:        {from: TX rise, to: TX fall, min: 49us, doc: shortest active level}
-  active_short_max:  {from: TX rise, to: TX fall, max: 79us, when: [TX rise -> TX fall at most SMID], doc: active short (a zero)}
-  active_long_min:   {from: TX rise, to: TX fall, min: 112us, when: [TX rise -> TX fall at least SMID], doc: active long (a one) or SOF}
+  active_short_max:  {from: TX rise, to: TX fall, max: 79us, when: [TX rise -> TX fall at most SMID], doc: active short (a one)}
+  active_long_min:   {from: TX rise, to: TX fall, min: 112us, when: [TX rise -> TX fall at least SMID], doc: active long (a zero) or SOF}
   active_max:        {from: TX rise, to: TX fall, max: 218us, doc: longest active level (SOF); a break is beyond the range}
   passive_min:       {from: TX fall, to: TX rise, min: 49us, doc: shortest passive level}
-  passive_short_max: {from: TX fall, to: TX rise, max: 79us, when: [TX fall -> TX rise at most SMID], doc: passive short (a one)}
-  passive_long_min:  {from: TX fall, to: TX rise, min: 112us, when: [TX fall -> TX rise at least SMID], doc: passive long (a zero) or EOD}
+  passive_short_max: {from: TX fall, to: TX rise, max: 79us, when: [TX fall -> TX rise at most SMID], doc: passive short (a zero)}
+  passive_long_min:  {from: TX fall, to: TX rise, min: 112us, when: [TX fall -> TX rise at least SMID], doc: passive long (a one) or EOD}

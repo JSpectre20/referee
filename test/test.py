@@ -2281,12 +2281,13 @@ async def j1850vpw_spoken_and_judged(dut):
         await ClockCycles(dut.clk, 1000)
         settled = len(waves["tx"])  # after the Player's one-clock high at RUN (why it starts first)
         assert await run_engine(h, 0)
-        frames = [bytes.fromhex("686A"), bytes.fromhex("A5")]
+        frames = [bytes.fromhex("686A"), bytes.fromhex("F20183")]  # F2 01 83 (+ 37): SAE J1850's published example
         for f in frames:
             for x in t.host(f):
                 await push_in(h, x, e=1)
         assert [await pop_out(h, e=1, timeout_us=6000) for _ in frames] == [0] * len(frames)
         assert t.decode(waves["tx"][settled:]) == [f + bytes([t.crc8(f)]) for f in frames]
+        assert t.crc8(frames[1]) == 0x37
         counts = await rule_counts(h, p)
         assert all(not s["viol"] for s in counts.values()), counts
         assert all(counts[r]["pass"] for r in ("active_min", "active_short_max", "active_long_min",

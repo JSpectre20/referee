@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """SAE J1850 VPW on the Player bench, logic side. The frames are read back by a decoder written here from
-SAE J1850 (MAY2001) 9.3.3.1: symbols by level and length (passive short = 1, passive long = 0, active short
-= 0, active long = 1), SOF, EOD / EOF / IFS, and the CRC-8 (CRC-8/SAE-J1850), computed here bit by bit from
-its definition; the firmware gets its CRC from the CRC unit. sigrok has no J1850 decoder."""
+SAE J1850 (MAY2001) 8.6.2.1 Figure 14 and 9.3.3.1: symbols by level and length (passive short = 0, passive long
+= 1, active short = 1, active long = 0), SOF, EOD / EOF / IFS, and the CRC-8 (CRC-8/SAE-J1850), computed here bit by bit from
+its definition; the firmware gets its CRC from the CRC unit. sigrok's upstream `sae_j1850_vpw` decoder (not in the
+installed release) also reads these waveforms; the tests here do not depend on it."""
 
 import sys
 from pathlib import Path
@@ -30,6 +31,72 @@ def test_crc_reference_value():
     assert crc8(b"123456789") == 0x4B  # the catalogue's check value for CRC-8/SAE-J1850
 
 
+@pytest.mark.parametrize("data,crc", [
+    ("00000000", 0x59), ("F20183", 0x37), ("0FAA0055", 0x79), ("00FF5511", 0xB8),
+    ("332255AABBCCDDEEFF", 0xCB), ("926B55", 0x8C), ("FFFFFFFF", 0x74),
+])
+def test_crc_published_examples(data, crc):
+    # the published SAE J1850 CRC-8 examples (SAE J1850 Table 1; the same values in AUTOSAR's CRC library)
+    assert crc8(bytes.fromhex(data)) == crc
+
+
+def test_literal_symbol_widths_of_a_published_example():
+    """No decoder: the widths on the wire for SAE Table 1's F2 01 83 37, against Figure 14 written out by hand.
+    F2 = 11110010: 1 passive long, 1 active short, 1 passive long, 1 active short, 0 passive short, 0 active long,
+    1 passive long, 0 active long."""
+    w = transmit([bytes.fromhex("F20183")])
+    lv = levels(w)
+    assert lv[1] == (1, SOF)
+    want = [128, 64, 128, 64, 64, 128, 128, 128]
+    assert [n // US for _, n in lv[2:10]] == want and [lvl for lvl, _ in lv[2:10]] == [0, 1] * 4
+    bits = [b for byte in bytes.fromhex("F2018337") for b in map(int, f"{byte:08b}")]
+    for k, (level, n) in enumerate(lv[2:2 + 32]):
+        assert level == k % 2
+        assert n == (LONG if (bits[k] == 1) == (level == 0) else SHORT), (k, level, n)  # CRC symbols too
+    assert lv[2 + 32][0] == 0 and lv[2 + 32][1] >= 300 * US
+
+
+@pytest.mark.parametrize("gap_us,ok", [(279, False), (280, True), (290, True), (299, True), (300, True)])
+def test_ifs_boundary_in_the_decoder(gap_us, ok):
+    # two frames spliced with a passive gap: Table 5 Tv6 makes 280 us the minimum
+    one = transmit([bytes.fromhex("A5")])
+    lv = levels(one)
+    frame = [lvl for lvl, n in lv[1:-1] for _ in range(n)]  # SOF .. last symbol
+    w = [0] * 1000 + frame + [0] * (gap_us * US) + frame + [0] * (400 * US)
+    if ok:
+        assert decode(w) == [bytes.fromhex("A5") + bytes([crc8(b"\xa5")])] * 2
+    else:
+        with pytest.raises(AssertionError):
+            decode(w)
+
+
+def test_lengths_outside_the_message_limit_are_refused():
+    with pytest.raises(AssertionError):
+        host(b"")
+    with pytest.raises(AssertionError):
+        host(bytes(12))
+
+
+def symbols(data):
+    """An encoder written here from Figure 14, for the decoder's own limits: SOF, then one level per bit."""
+    w = [0] * (300 * US) + [1] * SOF
+    for k, bit in enumerate(b for byte in data for b in map(int, f"{byte:08b}")):
+        level = 0 if k % 2 == 0 else 1
+        w += [level] * (LONG if (bit == 1) == (level == 0) else SHORT)
+    return w + [0] * (300 * US)
+
+
+@pytest.mark.parametrize("n,ok", [(1, False), (2, True), (12, True), (13, False)])
+def test_the_decoder_refuses_messages_outside_2_to_12_bytes(n, ok):
+    body = bytes(range(0x11, 0x11 + n - 1))
+    w = symbols(body + bytes([crc8(body)]))
+    if ok:
+        assert decode(w) == [body + bytes([crc8(body)])]
+    else:
+        with pytest.raises(AssertionError, match="length"):
+            decode(w)
+
+
 def start(equ=None):
     b = Bench()
     b.net("tx", pull=0)
@@ -41,6 +108,8 @@ def start(equ=None):
 
 
 def host(frame):
+    """(byte, last-flag) pairs. A VPW message is at most 12 bytes (9.2.2): 1 to 11 here plus the Player's CRC."""
+    assert 1 <= len(frame) <= 11, "1 to 11 bytes before the CRC"
     out = []
     for i, byte in enumerate(frame):
         out += [byte, int(i == len(frame) - 1)]
@@ -76,14 +145,14 @@ def decode(wave):
         while True:
             level, n = lv[k]
             if level == 0 and n >= 280 * US:
-                break  # EOD, EOF and IFS: passive 280 us or more
+                break  # EOD, EOF and IFS: passive 280 us or more (Table 5 Tv6: IFS 280 us minimum)
             assert 49 * US <= n <= 79 * US or 112 * US <= n <= 145 * US, ("symbol", k, level, n)
             longer = n > 96 * US
-            bits.append(int(longer) if level else int(not longer))
+            bits.append(int(not longer) if level else int(longer))  # Figure 14: active short and passive long are 1
             k += 1
-        assert lv[k][1] >= 300 * US or k == len(lv) - 1, ("IFS", lv[k])
+        assert lv[k][1] >= 280 * US or k == len(lv) - 1, ("IFS", lv[k])
         k += 1
-        assert len(bits) % 8 == 0
+        assert len(bits) % 8 == 0 and 2 <= len(bits) // 8 <= 12, ("length", len(bits))
         data = bytes(int("".join(map(str, bits[i:i + 8])), 2) for i in range(0, len(bits), 8))
         assert crc8(data[:-1]) == data[-1], f"CRC of {data[:-1].hex()}: {data[-1]:#04x}"
         frames.append(data)
@@ -91,7 +160,8 @@ def decode(wave):
 
 
 def check_grid(wave):
-    """Every symbol exactly 64 or 128 us, every SOF exactly 200 us."""
+    """The firmware's own grid (stricter than the standard): every symbol exactly 64 or 128 us, every SOF exactly
+    200 us, and 300 us or more of passive between frames."""
     for level, n in levels(wave)[1:-1]:
         assert n in (SHORT, LONG, SOF) or (level == 0 and n >= 300 * US), (level, n)
 
