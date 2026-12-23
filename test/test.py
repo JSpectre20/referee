@@ -2310,7 +2310,7 @@ async def irda_sir_spoken_and_judged(dut):
         wire = t.frame(t.PAYLOADS[0], 2)
         for x in wire:
             await push_in(h, ~x & 0xFF, e=1)
-        await ClockCycles(dut.clk, 12 * 521)
+        await ClockCycles(dut.clk, 60 * 521)  # the bytes still queued in IN (four at most) and their stop cells
         data = t.uart(waves["tx"][settled:])
         assert data == wire and t.irlap(data) == [t.PAYLOADS[0]]
         counts = await rule_counts(h, p)
@@ -2358,6 +2358,7 @@ async def hdlc_spoken_and_judged(dut):
         await ClockCycles(dut.clk, 1000)
         settled = len(waves["clk"])
         assert await run_engine(h, 0)
+        await ClockCycles(dut.clk, 20 * 600)  # whole flags first: the capture began inside one
         info = [0x01, 0x7E, 0xFF, 0x00]
         for x in t.host_frame(t.LCP, info):
             await push_in(h, x, e=1)
