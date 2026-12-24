@@ -58,20 +58,26 @@ def test_header_crc_of_a_vendor_example():
     assert len(frame(1, [0] * 8)) == 16
 
 
-def transmit(frames, equ=None, every=200, outs=None):
+def fixed(f):
+    """The program's .equ F0..F7: the frame's bytes (an empty static frame: 8 bytes)."""
+    assert len(f) == 8
+    return {f"F{k}": b for k, b in enumerate(f)}
+
+
+def transmit(f, n=1, equ=None, src="flexray_tx.s"):
+    """n frames of the fixed frame f: one host byte each."""
     b = Bench()
     b.net("txd", pull=1)
     b.net("txen", pull=1)
-    e = player(b, "flexray_tx.s", {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"}, equ)
-    e.host_every = every  # 3.3 us a byte: a 3 Mbaud host
+    e = player(b, src, {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"}, {**fixed(f), **(equ or {})})
+    e.host_every = 1200
     b.run(SETTLED)
-    for f in frames:
-        n = len(e.out()) + 1
-        e.send(f)
-        b.run_until(lambda: len(e.out()) >= n, len(f) * 12 * BIT + 4000 + len(f) * every)
+    for _ in range(n):
+        k = len(e.out()) + 1
+        e.send(0x00)
+        b.run_until(lambda: len(e.out()) >= k, 120 * BIT + 4000)
         b.run(40 * BIT)
-    b.run(20 * BIT)
-    assert e.out() == (outs if outs is not None else [0] * len(frames))
+    assert e.out() == [0] * n
     return b.wave("txd")[SETTLED:], b.wave("txen")[SETTLED:]
 
 
@@ -105,24 +111,30 @@ def decode(txd, txen):
         k = end
 
 
-PAYLOADS = [[0x55] * 8, [0x00, 0xFF, 0x12, 0x34, 0xAA, 0x0F, 0xF0, 0x81]]
+def test_the_program_holds_the_frame_its_header_says():
+    src = (Path(__file__).resolve().parents[2] / "firmware/protocols/flexray_tx.s").read_text()
+    have = [int(line.split()[2], 16) for line in src.splitlines() if line.startswith(".equ F")]
+    assert have == frame(3, [], cycle=7)
 
 
 def test_literal_coding_no_decoder():
     """The coded bits of a frame, cell by cell, while TxEN is low; TxEN rises at the end of the FES."""
-    f = frame(1, PAYLOADS[1], sync=1, startup=1)
-    txd, txen = transmit([f])
+    f = frame(1, [], sync=1, startup=1, cycle=63)
+    txd, txen = transmit(f)
     k = txen.index(0)
     start = txd.index(0, k)
     want = [v for v in coded(f) for _ in range(BIT)]
-    assert txd[start:start + len(want)] == want
+    assert len(coded(f)) == 88 and txd[start:start + len(want)] == want
     assert txen.index(1, k) - (start + len(want)) in range(-1, 3)
 
 
-def test_frames_decoded_and_judged():
-    frames = [frame(3, p, cycle=7) for p in PAYLOADS]
-    txd, txen = transmit(frames)
-    assert decode(txd, txen) == [((3, 4, 7, 0, 0), p) for p in PAYLOADS]
+@pytest.mark.parametrize("f,fields", [
+    (frame(3, [], cycle=7), (3, 0, 7, 0, 0)), (frame(1, [], sync=1, startup=1, cycle=63), (1, 0, 63, 1, 1)),
+    (frame(2047, [], cycle=0), (2047, 0, 0, 0, 0)),
+])
+def test_frames_decoded_and_judged(f, fields):
+    txd, txen = transmit(f, n=3)
+    assert decode(txd, txen) == [(fields, [])] * 3
     table = judged("flexray", txd, txen)  # (asserts no event lost)
     assert all(v["VIOL"] == 0 for v in table.values()), table
     for rule in ("low_max", "high_max", "tss_min"):
@@ -130,73 +142,56 @@ def test_frames_decoded_and_judged():
     if have_sigrok():
         text = sigrok("flexray:channel=TXD:bitrate=2500000", "flexray", {"TXD": txd}, every=4)
         assert not any("warning" in s.lower() or "error" in s.lower() for s in text), text
-        assert sum("Header CRC" in s and s.endswith("(OK)") for s in text) == 2, text
-        assert sum("Frame CRC" in s and s.endswith("(OK)") for s in text) == 2, text
-        assert [int(s.rsplit(" ", 1)[1], 16) for s in text if ": Data byte " in s] == PAYLOADS[0] + PAYLOADS[1]
+        assert sum("Header CRC" in s and s.endswith("(OK)") for s in text) == 3, text
+        assert sum("Frame CRC" in s and s.endswith("(OK)") for s in text) == 3, text
+        assert sum(s.endswith(f"Frame ID: {fields[0]}") for s in text) == 3, text
 
 
 @pytest.mark.parametrize("equ,rule", [({"TSS": 2}, "tss_min"), ({"TSS": 16}, "low_max"), ({"BIT": 18}, "low_min")])
 def test_timing_mutants(equ, rule):
-    txd, txen = transmit([frame(3, PAYLOADS[1])], equ, every=100)  # (a faster host for the faster bits)
+    txd, txen = transmit(frame(3, [], cycle=7), equ=equ)
     assert judged("flexray", txd, txen)[rule]["VIOL"] > 0
 
 
-def test_a_late_txen_is_accused():
-    src = (Path(__file__).resolve().parents[2] / "firmware/protocols/flexray_tx.s").read_text()
-    old = "        waitd BIT\n        set  TXEN, 1            ; at the end of the FES"
-    assert old in src
+def mutant(old, new):
     import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".s", delete=False) as f:
-        f.write(src.replace(old, "        waitd BIT*2\n        set  TXEN, 1"))
+    src = (Path(__file__).resolve().parents[2] / "firmware/protocols/flexray_tx.s").read_text()
+    assert old in src
+    f = tempfile.NamedTemporaryFile("w", suffix=".s", delete=False)
+    f.write(src.replace(old, new))
+    f.close()
+    return f.name
+
+
+def test_a_late_txen_is_accused():
+    name = mutant("        waitd BIT\n        set  TXEN, 1            ; at the end of the FES", "        waitd BIT*2\n        set  TXEN, 1")
     try:
-        b = Bench()
-        b.net("txd", pull=1)
-        b.net("txen", pull=1)
-        e = player(b, f.name, {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"})
-        e.host_every = 200
-        b.run(SETTLED)
-        e.send(frame(3, PAYLOADS[1]))
-        b.run(16 * 12 * BIT + 4000)
-        assert e.out() == [0]
-        assert judged("flexray", b.wave("txd")[SETTLED:], b.wave("txen")[SETTLED:])["fes_max"]["VIOL"] == 1
+        txd, txen = transmit(frame(3, [], cycle=7), src=name)
+        assert judged("flexray", txd, txen)["fes_max"]["VIOL"] == 1
     finally:
-        Path(f.name).unlink()
+        Path(name).unlink()
 
 
 def test_least_significant_first_is_caught_by_the_decoder_not_the_referee():
-    src = (Path(__file__).resolve().parents[2] / "firmware/protocols/flexray_tx.s").read_text()
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".s", delete=False) as f:
-        f.write(src.replace("pull hi", "pull").replace("sho  TXD, msb", "sho  TXD"))
+    name = mutant("sho  TXD, msb", "sho  TXD")
     try:
-        b = Bench()
-        b.net("txd", pull=1)
-        b.net("txen", pull=1)
-        e = player(b, f.name, {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"})
-        e.host_every = 200
-        b.run(SETTLED)
-        e.send(frame(3, PAYLOADS[1]))
-        b.run(16 * 12 * BIT + 4000)
-        txd, txen = b.wave("txd")[SETTLED:], b.wave("txen")[SETTLED:]
+        src = Path(name).read_text().replace(", hi\n", "\n")  # (the byte in SRO's low half, shifted out to the right)
+        Path(name).write_text(src)
+        txd, txen = transmit(frame(3, [], cycle=7), src=name)
         assert all(v["VIOL"] == 0 for v in judged("flexray", txd, txen).values())
         with pytest.raises(AssertionError, match="CRC"):
             decode(txd, txen)
     finally:
-        Path(f.name).unlink()
+        Path(name).unlink()
 
 
-def test_a_slow_host_cuts_the_frame_and_reports_1():
-    # one byte per 10 us: the second byte is late; the rest, if the host keeps sending, start frames that fail too
-    b = Bench()
-    b.net("txd", pull=1)
-    b.net("txen", pull=1)
-    e = player(b, "flexray_tx.s", {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"})
-    e.host_every = 600
-    b.run(SETTLED)
-    e.send(frame(3, PAYLOADS[1]))
-    b.run(16 * 600 + 4000)
-    assert e.out()[0] == 1 and set(e.out()) == {1}
-    txd, txen = b.wave("txd")[SETTLED:], b.wave("txen")[SETTLED:]
-    assert txen[-1] == 1 and txd[-1] == 1
-    with pytest.raises((AssertionError, ValueError)):
+def test_a_wrong_frame_crc_is_caught_by_the_decoder_and_sigrok_not_the_referee():
+    f = frame(3, [], cycle=7)
+    f[-1] ^= 0x01
+    txd, txen = transmit(f)
+    assert all(v["VIOL"] == 0 for v in judged("flexray", txd, txen).values())
+    with pytest.raises(AssertionError, match="frame CRC"):
         decode(txd, txen)
+    if have_sigrok():
+        text = sigrok("flexray:channel=TXD:bitrate=2500000", "flexray", {"TXD": txd}, every=4)
+        assert any("Frame CRC" in s and not s.endswith("(OK)") for s in text), text
