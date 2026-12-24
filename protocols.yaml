@@ -292,7 +292,7 @@ protocols:
     test: test/tools/test_proto_qspi.py
     decoder: null  # Flash model written in the test from the datasheet. sigrok's spiflash decoder reads one lane.
     not_judged:
-      - {rule: any violation of the AC limits, why: they are a few ns; the chip can only confirm them (PASS or CAN'T TELL)}
+      - {rule: any violation of the AC limits, why: they are a few ns; the chip can only confirm them (PASS or CAN'T TELL or no answer)}
       - {rule: clock frequency, why: rise to rise}
       - {rule: all six lines at once, why: four judge channels; two passes}
       - {rule: instruction address and data, why: content, read by the test's flash model}

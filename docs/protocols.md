@@ -428,7 +428,8 @@ EOF C1h). Start the Player first.
 `contracts/irda_sir.yaml` judges the pulse width, 1.41 to 2.23 µs, from
 [TI TIDUCF0, Table 2](https://www.ti.com/lit/ug/tiducf0/tiducf0.pdf#page=6), and the shortest dark time between two
 zeros. The table gives no dark limit: that one is derived (the shortest cell at −0.87 % less the longest pulse,
-less 1/16 of a bit for 16x-clocked encoders) and says so. The test's decoder reads the bytes from the pulses and the
+less twice the ±6.5 % edge jitter of [IrPHY 1.2](https://web.mit.edu/rec/iap/mirror/irda/IrPHY_1_2.PDF), taken as a
+share of the bit, the reading that never accuses a legal transmitter: 5.25 µs) and says so. The test's decoder reads the bytes from the pulses and the
 IrLAP frames, FCS included. Optical power and edges are out of scope.
 
 ## Quad SPI write (a write-only variant of SPI)
@@ -444,7 +445,7 @@ Player first. A real flash must not be wired for programming during these tests.
 
 `contracts/qspi.yaml` takes the W25Q80BV's AC table (Revision C1, section 8.6): clock high and low 4 ns, /CS setup and
 hold 5 ns, data setup 2 ns and hold 5 ns, /CS deselect 100 ns. These are a few nanoseconds: at 60 MHz the chip
-**never accuses** on this bus; every rule answers PASS or CAN'T TELL, so the contract confirms margins rather than
+**never accuses** on this bus; every rule answers PASS, CAN'T TELL or nothing, so the contract confirms margins rather than
 finding violations. Four judge channels cover six lines in two passes, CS, CLK, IO0, IO1 and then CS, CLK, IO2, IO3;
 no claim is made that all six were judged at once. A flash model in the test reads both lane pairs and checks Write
 Enable, the address, page wrap and that programming only clears bits.
@@ -458,7 +459,9 @@ Between frames it sends flags (7Eh). The host sends the frame already stuffed (a
 and closing flag, as (bits, n) pairs of 1 to 8 bits, and announces the last pair with (any, 0) just before it; the
 Player then sends OUT 0. The CRC unit's stuffing rules are CAN's and USB's, not HDLC's, so the stuffing is the
 host's. Inside a frame the host must stay ahead: at one byte per 20 µs it does; slower than one per 40 µs the Player
-aborts the frame (eight ones), sends OUT 1 and returns to flags. Start the Player first.
+aborts the frame (eight ones), sends OUT 1 and returns to flags. After OUT 1 the host must stop sending that frame:
+its remaining pairs would go out as a new frame with a bad FCS and earn their own OUT 0, which is not a success.
+Start the Player first.
 
 `contracts/hdlc.yaml` judges the electrical timing of a Zilog Z85C30 receiving with an external TRxC clock
 ([PS011708-0115, Table 7](https://www.allelcoelec.com/datasheets.b4/Z85C3008PSG.pdf#page=67), 10 MHz grade): clock high

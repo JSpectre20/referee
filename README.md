@@ -162,7 +162,7 @@ hide, so a slow bus gets more CAN'T TELL rather than a wrong verdict (modelled, 
 **Scope of the referee programs.** Three hand-written ISA v1 referees (I2C Fast-mode, SPI, UART) and the
 programs compiled from the 27 contracts in [`contracts/`](contracts) run on the chip's RTL. Some rules can
 confirm but never accuse: I2C Fast-mode's 100 ns data setup is 6 clock cycles, less than the chip needs to
-put an SDA and an SCL edge in order on a real bus, so the compiled contract answers PASS or CAN'T TELL there,
+put an SDA and an SCL edge in order on a real bus, so the compiled contract answers PASS, CAN'T TELL or nothing there,
 never VIOLATION. The certificate names such rules first (today also SPI's 50 ns setup; SMBus's 0 ns hold, which
 nothing can break). The small [`i2c_setup_referee.s`](firmware/engine/i2c_setup_referee.s) can answer VIOLATION, but
 about the moments the pads switched, without a guard band. Most rules involve a falling edge (an I2C START, a UART start bit): the proof covers the verdict on any

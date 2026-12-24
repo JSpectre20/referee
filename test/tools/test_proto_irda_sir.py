@@ -153,13 +153,14 @@ def test_slow_host_idles_between_bytes():
 @pytest.mark.parametrize("rule,high,low,want", [
     ("pulse_min", 78, 423, "VIOL"), ("pulse_min", 98, 423, "PASS"),
     ("pulse_max", 140, 423, "VIOL"), ("pulse_max", 98, 423, "PASS"),
-    ("dark_min", 98, 340, "VIOL"), ("dark_min", 98, 423, "PASS"),
+    ("dark_min", 98, 300, "VIOL"), ("dark_min", 98, 423, "PASS"),
 ])
 def test_one_level_near_each_limit(rule, high, low, want):
-    # Oracle from Table 2: pulse 1.41..2.23 us; dark >= 8.68 us / 1.0087 - 2.23 us = 6.375 us.
+    # Oracle from Table 2 and IrPHY 1.2: pulse 1.41..2.23 us; dark >= 8.68 us / 1.0087 - 2.23 us - 2 x 6.5 % of a
+    # bit = 5.247 us.
     ns = (high if rule.startswith("pulse") else low) / 0.06
     ok = {"pulse_min": ns >= 1410, "pulse_max": ns <= 2230,
-          "dark_min": ns >= 1e9 / 115200 / 1.0087 - 2230 - 1e9 / 115200 / 16}[rule]
+          "dark_min": ns >= 1e9 / 115200 / 1.0087 - 2230 - 1e9 / 115200 * 0.13}[rule]
     assert ok == (want == "PASS")
     w = [0] * 2000 + [1] * 98 + [0] * low + [1] * high + [0] * 2000
     counts = judged("irda_sir", w)[rule]
@@ -167,8 +168,28 @@ def test_one_level_near_each_limit(rule, high, low, want):
     assert counts["VIOL"] == (1 if want == "VIOL" else 0), counts  # only the level under test
 
 
+def test_legal_irphy_jitter_is_never_accused():
+    """IrPHY 1.2 lets each leading edge sit up to +-6.5 % of a bit from its place, counted from the Start pulse. A
+    legal transmitter at the fast end of the rate (+0.87 %) with the longest pulses (2.23 us), its edges pushed
+    alternately late and early by 98 % of that jitter, brings two zeros' pulses within about 5.27 us of dark."""
+    bit, f = 1 / 115200 / 1.0087, 60e6
+    jit, width = 0.065 * 0.98 / 115200, 2.23e-6
+    edges, t = [], 30e-6
+    for _ in range(20):                      # bytes of 00h: a start and eight zeros, all pulses
+        edges += [t + k * bit + (0 if k == 0 else jit if k % 2 else -jit) for k in range(9)]
+        t += 10 * bit + 3e-6
+    w = [0] * int((t + 30e-6) * f)
+    for e in edges:
+        w[int(e * f) + 1:int((e + width) * f) + 1] = [1] * (int((e + width) * f) - int(e * f))
+    darks = [round(b - a - width, 9) for a, b in zip(edges, edges[1:])]
+    assert min(darks) < 1 / 115200 / 1.0087 - 2230e-9 - 1 / 115200 / 16  # shorter than the old 1/16-bit limit
+    table = judged("irda_sir", w)
+    assert all(v["VIOL"] == 0 for v in table.values()), table
+    assert table["dark_min"]["PASS"] + table["dark_min"]["CANT"] >= len(edges) - 1, table
+
+
 @pytest.mark.parametrize("equ,rule", [
-    ({"PULSE": 78}, "pulse_min"), ({"PULSE": 140}, "pulse_max"), ({"CELL": 430}, "dark_min"),
+    ({"PULSE": 78}, "pulse_min"), ({"PULSE": 140}, "pulse_max"), ({"CELL": 395}, "dark_min"),
 ])
 def test_timing_mutants(equ, rule):
     w = transmit([0x00, 0x00, 0x00], equ, every=60)

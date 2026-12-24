@@ -2806,7 +2806,7 @@
   },
   "irda_sir": {
     "contract": "IrDA SIR transmitter, 115.2 kbit/s (LED drive)",
-    "source": "TI TIDUCF0 (IrDA SIR reference design) Table 2",
+    "source": "TI TIDUCF0 (IrDA SIR reference design) Table 2; IrDA IrPHY 1.2 edge jitter",
     "clock_hz": 60000000,
     "bus": {
       "ppm": 100,
@@ -2900,19 +2900,19 @@
         "to": "TX rise",
         "at": "TX rise",
         "kind": "min",
-        "limit": "CELL*10000/10087 - 2230ns - CELL/16",
+        "limit": "CELL*10000/10087 - 2230ns - CELL*13/100",
         "doc": "two zeros in a row",
         "judged": true,
         "bound": 2,
         "can_violate": true,
         "can_pass": true,
         "pass_ns": [
-          5921.1,
+          5335.7,
           null
         ],
         "violation_ns": [
           123.7,
-          5744.8
+          5159.4
         ],
         "short_why": "a level of 5 cycles or less may be a runt or a spike",
         "clear_ns": null,
@@ -2927,8 +2927,8 @@
             123.7
           ],
           [
-            5744.8,
-            5921.1
+            5159.4,
+            5335.7
           ]
         ]
       }
@@ -2949,7 +2949,7 @@
     "speed": [
       {
         "line": "TX",
-        "limit_ns": 7243.2,
+        "limit_ns": 6657.2,
         "needs_ns": 416.7,
         "keeps_up": true
       }

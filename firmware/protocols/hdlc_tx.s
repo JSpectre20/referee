@@ -13,6 +13,9 @@
 ; pair must already be in IN when a pair's bits are out (80 us for 8 bits):
 ; at one host byte per 20 us it is; slower than one per 40 us it is not, and
 ; the Player aborts the frame (eight ones), sends OUT 1 and returns to flags.
+; After OUT 1 the host must stop sending that frame: its remaining pairs
+; would go out as a new frame with a bad FCS and earn their own OUT 0,
+; which is not a success.
 ; A late n only stretches one CLK low. The CRC register holds one bit of
 ; state, "the last pair": L = 0 (Z) normally, all ones after the marker.
 ; Start the Player first.

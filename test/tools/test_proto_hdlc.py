@@ -142,6 +142,21 @@ def test_a_pause_between_frames_is_filled_with_flags():
     assert aborts == 0
 
 
+# A frame's last pair carries 1..8 bits (the closing flag's tail); each n takes its own path in the firmware.
+# These payloads were found by search so that, stuffed and closed, the frame's last pair has exactly n bits.
+ENDS_IN = {1: [104, 0xFF, 0xFF, 0xFF], 2: [2], 3: [0], 4: [31], 5: [159], 6: [126, 0xFF], 7: [241, 0xFF],
+           8: [230, 0xFF, 0xFF]}
+
+
+@pytest.mark.parametrize("n", sorted(ENDS_IN))
+def test_a_good_frame_whose_last_pair_has_n_bits(n):
+    stream = host_frame(LCP, ENDS_IN[n])
+    assert stream[-1] == n and stream[-3] == 0  # the end marker, then a last pair of n bits
+    clk, data = transmit([stream])
+    assert decode(clk, data) == ([bytes([0xFF, 0x03, 0xC0, 0x21] + ENDS_IN[n])], 0)
+    assert all(v["VIOL"] == 0 for v in judged("hdlc", clk, data).values())
+
+
 def test_a_late_n_only_stretches_one_low():
     clk, data = transmit([host_frame(LCP, INFOS[1])], every=1500)
     assert decode(clk, data)[0] == [bytes([0xFF, 0x03, 0xC0, 0x21] + INFOS[1])]

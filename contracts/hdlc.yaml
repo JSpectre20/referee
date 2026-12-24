@@ -2,7 +2,7 @@
 # NRZ: Z85C30 Product Specification PS011708-0115, Table 7: TRxC high width (row 18) and low width (row 19) at least
 # 120 ns, RxD hold after the rising RxC edge (row 5) at least 125 ns; the setup before it (row 4) is 0 ns. The
 # falling-edge rows (6, 7) apply only to FM and are not used. At 60 MHz the two widths are a few clock cycles:
-# they can only confirm (PASS or CAN'T TELL, never a violation); the hold can accuse. Electrical timing only: the TRxC cycle (row 20,
+# they can only confirm (PASS, CAN'T TELL or no answer, never a violation); the hold can accuse. Electrical timing only: the TRxC cycle (row 20,
 # 400 ns) is rise to rise, which one timestamp per line and direction cannot give, so the test's decoder checks
 # it; flags, zero-bit insertion, abort and the FCS-16 are RFC 1662's and are checked by the decoder too.
 name: Synchronous HDLC into a Z85C30 (10 MHz grade, external TRxC)

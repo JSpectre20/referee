@@ -66,7 +66,7 @@ them (I2C data that changes right after SCL falls costs the clock-high verdict o
 answer is missing or CAN'T TELL, not wrong. Three kinds of rule stand out:
 
 - **It can confirm but never accuse.** SPI's 50 ns setup time is 3 clock cycles; a shorter one cannot be
-  told from two edges in an unknown order. The rule can say PASS or CAN'T TELL.
+  told from two edges in an unknown order. The rule can say PASS or CAN'T TELL, or give no answer.
 - **Possible, never certain.** A violation can be seen, but whether it is depends on where the edges fall
   between clock ticks.
 - **Not judged**, with the reason. The chip keeps one timestamp per line and direction, so "rise to the
