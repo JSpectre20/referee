@@ -66,7 +66,7 @@ them (I2C data that changes right after SCL falls costs the clock-high verdict o
 answer is missing or CAN'T TELL, not wrong. Three kinds of rule stand out:
 
 - **It can confirm but never accuse.** SPI's 50 ns setup time is 3 clock cycles; a shorter one cannot be
-  told from two edges in an unknown order. The rule can say PASS or CAN'T TELL.
+  told from two edges in an unknown order. The rule can say PASS or CAN'T TELL, or give no answer.
 - **Possible, never certain.** A violation can be seen, but whether it is depends on where the edges fall
   between clock ticks.
 - **Not judged**, with the reason. The chip keeps one timestamp per line and direction, so "rise to the
@@ -82,7 +82,7 @@ cannot judge and why, the program's size and its speed. The two snapshot slots a
 events as long as every three events in a row span at least twice the slowest handler's cycles; the
 rules' own conditions and the host's reading of the verdicts are checked separately. `--clock-ppm`,
 `--skew-ns` and `--edge-ns` recompile the contract for a different bus, and `--split` compiles each rule
-in its own pass. All 24 contracts: the [worked SPI example and table](results/envelope.md) and the
+in its own pass. All 27 contracts: the [worked SPI example and table](results/envelope.md) and the
 [JSON catalog](results/envelope.json).
 
 ## How it is checked

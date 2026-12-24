@@ -93,8 +93,10 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | dht22_turnaround | 4 | 4 | 4 | 4 | 24 | 4 | 24 | 48 |
 | dmx512 | 5 | 5 | 5 | 5 | 35 | 7 | 21 | 42 |
 | dshot | 7 | 7 | 7 | 7 | 35 | 11 | 21 | 42 |
+| hdlc | 3 | 3 | 0 | 1 | 34 | 3 | 17 | 34 |
 | i2c_fast | 7 | 7 | 4 | 6 | 69 | 12 | 36 | 72 |
 | i2c_standard | 7 | 7 | 6 | 7 | 69 | 12 | 36 | 72 |
+| irda_sir | 3 | 3 | 3 | 3 | 19 | 3 | 13 | 26 |
 | j1850vpw | 7 | 7 | 7 | 7 | 35 | 11 | 21 | 42 |
 | lin | 5 | 5 | 5 | 5 | 32 | 7 | 22 | 44 |
 | midi | 3 | 3 | 3 | 3 | 25 | 5 | 16 | 32 |
@@ -103,6 +105,7 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | onewire_presence | 4 | 4 | 4 | 4 | 24 | 4 | 22 | 44 |
 | ps2 | 8 | 8 | 8 | 8 | 76 | 13 | 59 | 118 |
 | ps2_host | 5 | 5 | 5 | 5 | 35 | 8 | 52 | 104 |
+| qspi | 9 | 9 | 0 | 0 | 82 | 11 | 29 | 58 |
 | sent | 6 | 6 | 6 | 6 | 30 | 8 | 23 | 46 |
 | smbus | 9 | 9 | 7 | 8 | 81 | 14 | 37 | 74 |
 | spi | 6 | 6 | 5 | 5 | 52 | 9 | 25 | 50 |

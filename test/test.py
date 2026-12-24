@@ -2295,3 +2295,80 @@ async def j1850vpw_spoken_and_judged(dut):
         assert await h.must(host.pkt_lost()) == 0
     finally:
         task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def irda_sir_spoken_and_judged(dut):
+    t = _tools_module("test_proto_irda_sir")
+    h = await start(dut)
+    p = await load_pair(h, "irda_sir_tx.s", {0: 1}, "irda_sir", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tx": (0, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["tx"])  # after the Player's one-clock high at RUN (why it starts first)
+        assert await run_engine(h, 0)
+        wire = t.frame(t.PAYLOADS[0], 2)
+        for x in wire:
+            await push_in(h, ~x & 0xFF, e=1)
+        await ClockCycles(dut.clk, 60 * 521)  # the bytes still queued in IN (four at most) and their stop cells
+        data = t.uart(waves["tx"][settled:])
+        assert data == wire and t.irlap(data) == [t.PAYLOADS[0]]
+        counts = await rule_counts(h, p)
+        assert all(s["pass"] and not s["viol"] for s in counts.values()), counts
+        assert sum(s["indet"] for s in counts.values()) <= 1, counts  # the first pulse's dark time
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def qspi_spoken_and_judged(dut):
+    t = _tools_module("test_proto_qspi")
+    h = await start(dut)
+    pins = {k: 1 for k in range(6)}
+    p = await load_pair(h, "qspi_tx.s", pins, "qspi", "0:uio0,1:uio1,2:uio2,3:uio3", report="none")
+    waves, task = await bus_cycles(dut, {n: (k, 0) for k, n in enumerate(t.NETS)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["cs"])
+        assert await run_engine(h, 0)
+        for tr in (t.wren(), t.page_program(0x000100, [0x5A, 0xC3, 0x00])):
+            for x in (v for pair in tr for v in pair):
+                await push_in(h, x, e=1)
+            assert await pop_out(h, e=1, timeout_us=1000) == 0
+        f = t.decode({n: waves[n][settled:] for n in t.NETS})
+        assert f.mem == {0x100: 0x5A, 0x101: 0xC3, 0x102: 0x00}
+        counts = await rule_counts(h, p)
+        assert all(not s["viol"] for s in counts.values()), counts  # never a VIOLATION on this bus
+        assert all(counts[r]["pass"] for r in ("tCLH", "tCLL", "tSLCH", "tCHSH", "tDVCH_A", "tCHDX_A")), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def hdlc_spoken_and_judged(dut):
+    t = _tools_module("test_proto_hdlc")
+    h = await start(dut)
+    p = await load_pair(h, "hdlc_tx.s", {0: 1, 1: 1}, "hdlc", "0:uio0,1:uio1", report="none")
+    waves, task = await bus_cycles(dut, {"clk": (0, 0), "data": (1, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["clk"])
+        assert await run_engine(h, 0)
+        await ClockCycles(dut.clk, 20 * 600)  # whole flags first: the capture began inside one
+        info = [0x01, 0x7E, 0xFF, 0x00]
+        for x in t.host_frame(t.LCP, info):
+            await push_in(h, x, e=1)
+        assert await pop_out(h, e=1, timeout_us=2000) == 0
+        await ClockCycles(dut.clk, 16 * 600)  # flags after the frame
+        frames, aborts = t.decode(waves["clk"][settled:], waves["data"][settled:])
+        assert frames == [bytes([0xFF, 0x03, 0xC0, 0x21] + info)] and aborts == 0
+        counts = await rule_counts(h, p)
+        assert all(s["pass"] and not s["viol"] for s in counts.values()), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()

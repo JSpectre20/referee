@@ -1,0 +1,28 @@
+# Write-only quad SPI into a Winbond W25Q80BV (Revision C1, 2018), section 8.6 AC Electrical Characteristics:
+# clock high and low 4 ns minimum, /CS active setup (tSLCH) and hold (tCHSH) 5 ns, data in setup (tDVCH) 2 ns and
+# hold (tCHDX) 5 ns, /CS deselect after a program (tSHSL2) 100 ns; mode 0, data sampled on the CLK rise. Six
+# lines and four judge channels: CS, CLK and two data lanes per pass (DA, DB = IO0, IO1, or IO2, IO3 through the
+# mux), so a pass judges two lanes; no claim that all six were judged at once. Every limit here is a few clock
+# cycles or less: the chip never accuses on this bus. Every rule is PASS, CAN'T TELL or no answer (the certificate
+# says so); it confirms margins, it does not find violations. Not judged: the
+# clock frequency (80 MHz: period is rise to rise), the instruction, address and data (the test's decoder and
+# simulated flash read them), the page program time tPP (4 ms, beyond the range: the host waits) and the analog
+# rise and fall rates.
+name: Quad SPI write into a W25Q80BV (mode 0)
+source: Winbond W25Q80BV Revision C1 (July 2018), 8.6 AC Electrical Characteristics
+bus: {ppm: 100, skew: 5ns, vil: 0.3, vih: 0.7}
+lines:
+  CS:  {rise: scope 5ns, fall: scope 5ns}
+  CLK: {rise: scope 5ns, fall: scope 5ns}
+  DA:  {rise: scope 5ns, fall: scope 5ns}
+  DB:  {rise: scope 5ns, fall: scope 5ns}
+rules:
+  tCLH:  {from: CLK rise, to: CLK fall, min: 4ns, while: CS low, doc: clock high}
+  tCLL:  {from: CLK fall, to: CLK rise, min: 4ns, while: CS low, when: [CS fall before CLK fall], doc: clock low inside a transaction}
+  tSLCH: {from: CS fall, to: CLK rise, min: 5ns, while: CS low, when: [CLK fall before CS fall], doc: /CS setup to the first CLK rise}
+  tCHSH: {from: CLK rise, to: CS rise, min: 5ns, doc: /CS hold after the last CLK rise}
+  tSHSL: {from: CS rise, to: CS fall, min: 100ns, doc: /CS deselect (tSHSL2; stricter than the 10 ns tSHSL1 after other commands)}
+  tDVCH_A: {from: DA any, to: CLK rise, min: 2ns, while: CS low, doc: data setup (lane A)}
+  tDVCH_B: {from: DB any, to: CLK rise, min: 2ns, while: CS low, doc: data setup (lane B)}
+  tCHDX_A: {from: CLK rise, to: DA any, min: 5ns, while: CS low, doc: data hold (lane A)}
+  tCHDX_B: {from: CLK rise, to: DB any, min: 5ns, while: CS low, doc: data hold (lane B)}

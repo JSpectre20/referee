@@ -267,3 +267,48 @@ protocols:
     beyond_range:
       - {rule: IFS minimum, us: 280}
       - {rule: break minimum, us: 280}
+  - id: irda_sir
+    name: IrDA SIR 115.2 kbit/s (LED drive, transmit)
+    speaks: firmware/protocols/irda_sir_tx.s
+    contract: contracts/irda_sir.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "the LED drive rests low (dark): a one-clock high at the start would blind the Referee"}
+    test: test/tools/test_proto_irda_sir.py
+    decoder: null  # Decoder written in the test (UART from pulses, IrLAP async frames). No sigrok decoder.
+    not_judged:
+      - {rule: bit period and pulse position, why: one timestamp per line and direction}
+      - {rule: maximum dark time, why: runs of ones and idle have no bound}
+      - {rule: UART framing and IrLAP frames, why: level widths alone do not decode a byte}
+      - {rule: optical power and edges, why: logic drive only}
+    beyond_range: []
+  - id: qspi
+    name: Quad SPI write into a W25Q80BV (write-only variant of SPI)
+    speaks: firmware/protocols/qspi_tx.s
+    contract: contracts/qspi.yaml
+    pins: "0:pp,1:pp,2:pp,3:pp,4:pp,5:pp"
+    mux: "0:uio0,1:uio1,2:uio2,3:uio3"  # one pass: CS, CLK, IO0, IO1; the other pass: 2:uio4,3:uio5
+    start: {order: player-first, why: "every transaction waits for the host; on the model neither order blinds a judged line"}
+    test: test/tools/test_proto_qspi.py
+    decoder: null  # Flash model written in the test from the datasheet. sigrok's spiflash decoder reads one lane.
+    not_judged:
+      - {rule: any violation of the AC limits, why: they are a few ns; the chip can only confirm them (PASS or CAN'T TELL or no answer)}
+      - {rule: clock frequency, why: rise to rise}
+      - {rule: all six lines at once, why: four judge channels; two passes}
+      - {rule: instruction address and data, why: content, read by the test's flash model}
+    beyond_range:
+      - {rule: page program time tPP maximum, us: 4000}
+  - id: hdlc
+    name: Synchronous HDLC for PPP (RFC 1662) into a Z85C30 (line driver)
+    speaks: firmware/protocols/hdlc_tx.s
+    contract: contracts/hdlc.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "CLK and DATA rest low until the first flag: a one-clock high at the start would blind the Referee"}
+    test: test/tools/test_proto_hdlc.py
+    decoder: null  # Decoder written in the test from RFC 1662. No sigrok decoder.
+    not_judged:
+      - {rule: TRxC cycle, why: rise to rise; the test's decoder checks the 400 ns}
+      - {rule: violations of the clock widths, why: a few clock cycles; only the hold can accuse}
+      - {rule: flags stuffing abort and FCS, why: content, checked by the test's decoder}
+    beyond_range: []

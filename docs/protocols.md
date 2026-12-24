@@ -27,6 +27,9 @@ everything on this page.
 | DShot300, transmit (fixture profile) | [`dshot_tx.s`](../firmware/protocols/dshot_tx.s), 30 words | [`dshot.yaml`](../contracts/dshot.yaml), 7 rules | sigrok `pwm` (duty cycles), plus a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | ARINC 429 high speed, transmit (two logic rails) | [`arinc429_tx.s`](../firmware/protocols/arinc429_tx.s), 31 words | [`arinc429.yaml`](../contracts/arinc429.yaml), 10 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 | SAE J1850 VPW, transmit | [`j1850vpw_tx.s`](../firmware/protocols/j1850vpw_tx.s), 91 words | [`j1850vpw.yaml`](../contracts/j1850vpw.yaml), 7 rules | a decoder in the test, and literal widths and CRCs from SAE J1850 (sigrok's upstream `sae_j1850_vpw` decoder is not in the installed release) | reference model; chip RTL with both engines at work. No hardware yet |
+| IrDA SIR 115.2 kbit/s, transmit (LED drive) | [`irda_sir_tx.s`](../firmware/protocols/irda_sir_tx.s), 25 words | [`irda_sir.yaml`](../contracts/irda_sir.yaml), 3 rules | a decoder in the test: UART from pulses and IrLAP frames (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| Quad SPI write into a W25Q80BV (a write-only variant of SPI) | [`qspi_tx.s`](../firmware/protocols/qspi_tx.s), 57 words | [`qspi.yaml`](../contracts/qspi.yaml), 9 rules, PASS-only | a flash model in the test | reference model; chip RTL with both engines at work. No hardware yet |
+| Synchronous HDLC for PPP (RFC 1662), line driver | [`hdlc_tx.s`](../firmware/protocols/hdlc_tx.s), 78 words | [`hdlc.yaml`](../contracts/hdlc.yaml), 3 rules | a decoder in the test from RFC 1662 (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -412,3 +415,56 @@ checks all of these and the CRC.
 The tests also check, with no decoder, the literal symbol widths of SAE Table 1's example F2 01 83 37 and the
 published CRC-8 examples. The decoder takes an IFS from 280 µs (Table 5) and refuses messages outside 2 to 12
 bytes; the host must send 1 to 11 bytes (the firmware does not check the count).
+
+## IrDA SIR, transmit
+
+`firmware/protocols/irda_sir_tx.s` drives the IR LED driver's input on push-pull uio0 (high = light) at
+115.2 kbit/s: each UART bit (start, 8 data least significant first, stop) is a cell of 521 clocks, and a zero is
+a pulse of 98 clocks (3/16 of a bit, 1.63 µs) from 7/16 of its cell. Send each byte inverted (~b): the Player
+shifts it out and a data zero drives the pulse without a branch. Bytes may come at any pace; a byte that arrives
+during a stop cell waits for the cell to end. The host builds any IrLAP framing (XBOFs, BOF C0h, escapes, FCS-16,
+EOF C1h). Start the Player first.
+
+`contracts/irda_sir.yaml` judges the pulse width, 1.41 to 2.23 µs, from
+[TI TIDUCF0, Table 2](https://www.ti.com/lit/ug/tiducf0/tiducf0.pdf#page=6), and the shortest dark time between two
+zeros. The table gives no dark limit: that one is derived (the shortest cell at −0.87 % less the longest pulse,
+less twice the ±6.5 % edge jitter of [IrPHY 1.2](https://web.mit.edu/rec/iap/mirror/irda/IrPHY_1_2.PDF), taken as a
+share of the bit, the reading that never accuses a legal transmitter: 5.25 µs) and says so. The test's decoder reads the bytes from the pulses and the
+IrLAP frames, FCS included. Optical power and edges are out of scope.
+
+## Quad SPI write (a write-only variant of SPI)
+
+`firmware/protocols/qspi_tx.s` is the host side of Winbond W25Q80BV writes, mode 0 at 100 kHz: uio0 /CS, uio1 CLK,
+uio2..5 IO0..IO3, all push-pull. The host sends (byte, flag) pairs: 0 a single-lane byte on IO0 (most significant
+bit first), 1 the same and the last of the transaction, 2 a quad byte (IO3..IO0 carry bits 7..4, then 3..0), 3 the
+same and the last; /CS falls before the first byte and rises after the last, then OUT 0. Write Enable (06h) and Quad
+Page Program (32h, 24-bit address on IO0, data on four lanes) are built this way. A late byte only pauses CLK low.
+There are no reads and no turnaround: a pin's direction cannot change while a program runs, so the flash's QE bit
+must already be set and the host waits out the page program time (4 ms maximum) instead of polling status. Start the
+Player first. A real flash must not be wired for programming during these tests.
+
+`contracts/qspi.yaml` takes the W25Q80BV's AC table (Revision C1, section 8.6): clock high and low 4 ns, /CS setup and
+hold 5 ns, data setup 2 ns and hold 5 ns, /CS deselect 100 ns. These are a few nanoseconds: at 60 MHz the chip
+**never accuses** on this bus; every rule answers PASS, CAN'T TELL or nothing, so the contract confirms margins rather than
+finding violations. Four judge channels cover six lines in two passes, CS, CLK, IO0, IO1 and then CS, CLK, IO2, IO3;
+no claim is made that all six were judged at once. A flash model in the test reads both lane pairs and checks Write
+Enable, the address, page wrap and that programming only clears bits.
+
+## Synchronous HDLC for PPP, line driver
+
+`firmware/protocols/hdlc_tx.s` drives a synchronous HDLC line for PPP
+([RFC 1662](https://www.rfc-editor.org/rfc/rfc1662.html)) at 100 kHz: uio0 CLK, running all the time, and uio1
+DATA, changing after each falling edge for a receiver that samples on the rising edge, least significant bit first.
+Between frames it sends flags (7Eh). The host sends the frame already stuffed (a 0 after five 1s), with its FCS-16
+and closing flag, as (bits, n) pairs of 1 to 8 bits, and announces the last pair with (any, 0) just before it; the
+Player then sends OUT 0. The CRC unit's stuffing rules are CAN's and USB's, not HDLC's, so the stuffing is the
+host's. Inside a frame the host must stay ahead: at one byte per 20 µs it does; slower than one per 40 µs the Player
+aborts the frame (eight ones), sends OUT 1 and returns to flags. After OUT 1 the host must stop sending that frame:
+its remaining pairs would go out as a new frame with a bad FCS and earn their own OUT 0, which is not a success.
+Start the Player first.
+
+`contracts/hdlc.yaml` judges the electrical timing of a Zilog Z85C30 receiving with an external TRxC clock
+([PS011708-0115, Table 7](https://www.allelcoelec.com/datasheets.b4/Z85C3008PSG.pdf#page=67), 10 MHz grade): clock high
+and low at least 120 ns (at 60 MHz these can only be confirmed) and data hold after the rising edge at least 125 ns.
+The 400 ns clock cycle is rise to rise, which the chip cannot measure; the test's decoder checks it, and checks all
+of RFC 1662's framing: flags, zero-bit insertion, abort and the FCS-16.
