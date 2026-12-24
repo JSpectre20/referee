@@ -31,7 +31,7 @@ everything on this page.
 | Quad SPI write into a W25Q80BV (a write-only variant of SPI) | [`qspi_tx.s`](../firmware/protocols/qspi_tx.s), 57 words | [`qspi.yaml`](../contracts/qspi.yaml), 9 rules, PASS-only | a flash model in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | Synchronous HDLC for PPP (RFC 1662), line driver | [`hdlc_tx.s`](../firmware/protocols/hdlc_tx.s), 78 words | [`hdlc.yaml`](../contracts/hdlc.yaml), 3 rules | a decoder in the test from RFC 1662 (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 | DYNAMIXEL Protocol 2.0 controller, PING and status reply (half duplex) | [`dynamixel.s`](../firmware/protocols/dynamixel.s), 53 words | [`dynamixel.yaml`](../contracts/dynamixel.yaml), 5 rules | sigrok `uart`; a servo model and packet decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
-| FlexRay static frame, 2.5 Mbit/s, transmit | [`flexray_tx.s`](../firmware/protocols/flexray_tx.s), 88 words | [`flexray.yaml`](../contracts/flexray.yaml), 6 rules | sigrok `flexray`; a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
+| FlexRay static frame, 2.5 Mbit/s, transmit | [`flexray_tx.s`](../firmware/protocols/flexray_tx.s), 89 words | [`flexray.yaml`](../contracts/flexray.yaml), 6 rules | sigrok `flexray`; a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | VGA 800x600 at 60 Hz sync (sync timing only, no video) | [`vga_sync.s`](../firmware/protocols/vga_sync.s), 42 words | [`vga_hsync.yaml`](../contracts/vga_hsync.yaml), 4 rules, and [`vga_vsync.yaml`](../contracts/vga_vsync.yaml), 3 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
@@ -500,14 +500,18 @@ channel A: TSS, FSS, a BSS and eight bits for each byte, FES, with TxEN low from
 (FlexRay Protocol Specification 2.1 Rev. A, chapter 3). The frame is an empty static frame (payload length 0: the
 5-byte header and the 24-bit frame CRC, 88 bits), built into the program as fixed vectors `F0`..`F7`, computed
 offline and set when assembling: the specification has the header CRC configured offline, and the chip's host link
-(one IN byte per request and reply) cannot feed a byte every 4 us. Any host byte sends one frame and gives OUT 0.
+(one IN byte per request and reply) cannot feed a byte every 4 us. Any host byte sends one frame; the program then
+waits the 11 idle bits of cChannelIdleDelimiter, so queued host bytes still leave the channel idle between frames,
+and gives OUT 0.
 No schedule, clock synchronization, bus guardian or dynamic segment. Start the Player first.
 
 `contracts/flexray.yaml` judges what the coding rules and Appendices A and B fix: a LOW at least gdBitMin (1500 ppm),
 no LOW longer than the longest TSS (15 bits), no HIGH inside a frame longer than ten bits (derived from the coding),
 a TSS of at least three bits, and TxEN rising one bit after the FES's HIGH begins. One-bit levels within 1500 ppm
 are inside the chip's guard band: legal ones are CAN'T TELL, and only gross errors are accused. A HIGH's minimum is
-left out: with it the program could not keep up with one-bit levels. The test's decoder and sigrok's `flexray`
+left out: with it the program could not keep up with one-bit levels. The idle time between frames is not judged: a
+rule from TxEN's rise to its next fall gives no verdict, because TxEN and TxD fall at most a clock apart; a test
+queues six host bytes and checks the 11 bits. The test's decoder and sigrok's `flexray`
 decoder read the frames and check both CRCs; the specification gives no worked CRC example, so the header CRC is
 checked against a value from a vendor's example configuration.
 

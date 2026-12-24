@@ -248,7 +248,7 @@ protocols:
       - {rule: bit time between equal bits, why: one timestamp per line and direction; judged only where a one meets a zero}
       - {rule: word gap when the next word starts on the other rail, why: the gap rules need the same rail at both ends}
       - {rule: rise and fall time, why: analog levels at the line driver}
-      - {rule: label order and parity, why: content, checked by the test's decoder}
+      - {rule: label order and parity, why: content checked by the test's decoder}
     beyond_range: []
   - id: j1850vpw
     name: SAE J1850 VPW (10.4 kbit/s, transmit)
@@ -295,7 +295,7 @@ protocols:
       - {rule: any violation of the AC limits, why: they are a few ns; the chip can only confirm them (PASS or CAN'T TELL or no answer)}
       - {rule: clock frequency, why: rise to rise}
       - {rule: all six lines at once, why: four judge channels; two passes}
-      - {rule: instruction address and data, why: content, read by the test's flash model}
+      - {rule: instruction address and data, why: content read by the test's flash model}
     beyond_range:
       - {rule: page program time tPP maximum, us: 4000}
   - id: hdlc
@@ -310,7 +310,7 @@ protocols:
     not_judged:
       - {rule: TRxC cycle, why: rise to rise; the test's decoder checks the 400 ns}
       - {rule: violations of the clock widths, why: a few clock cycles; only the hold can accuse}
-      - {rule: flags stuffing abort and FCS, why: content, checked by the test's decoder}
+      - {rule: flags stuffing abort and FCS, why: content checked by the test's decoder}
     beyond_range: []
   - id: dynamixel
     name: DYNAMIXEL Protocol 2.0 controller (PING and status reply, half duplex)
@@ -341,7 +341,8 @@ protocols:
       - {rule: one-bit levels within 1500 ppm, why: inside the guard band; legal ones are CAN'T TELL and only gross errors are accused}
       - {rule: a HIGH level's minimum, why: the program could not keep up with one-bit levels with it}
       - {rule: bit period, why: one timestamp per line and direction}
-      - {rule: header payload and CRCs, why: content, read by the test's decoder and sigrok}
+      - {rule: header payload and CRCs, why: content read by the test's decoder and sigrok}
+      - {rule: idle time between frames (11 bits), why: a rule from TxEN rise to TxEN fall gives no verdict as TxEN and TxD fall at most a clock apart; the program waits the 11 bits and a test checks them}
       - {rule: physical layer schedule clock synchronization and bus guardian, why: logic transmitter only}
     beyond_range: []
   - id: vga_sync
