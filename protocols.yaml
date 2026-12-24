@@ -248,7 +248,7 @@ protocols:
       - {rule: bit time between equal bits, why: one timestamp per line and direction; judged only where a one meets a zero}
       - {rule: word gap when the next word starts on the other rail, why: the gap rules need the same rail at both ends}
       - {rule: rise and fall time, why: analog levels at the line driver}
-      - {rule: label order and parity, why: content, checked by the test's decoder}
+      - {rule: label order and parity, why: content checked by the test's decoder}
     beyond_range: []
   - id: j1850vpw
     name: SAE J1850 VPW (10.4 kbit/s, transmit)
@@ -295,7 +295,7 @@ protocols:
       - {rule: any violation of the AC limits, why: they are a few ns; the chip can only confirm them (PASS or CAN'T TELL or no answer)}
       - {rule: clock frequency, why: rise to rise}
       - {rule: all six lines at once, why: four judge channels; two passes}
-      - {rule: instruction address and data, why: content, read by the test's flash model}
+      - {rule: instruction address and data, why: content read by the test's flash model}
     beyond_range:
       - {rule: page program time tPP maximum, us: 4000}
   - id: hdlc
@@ -310,5 +310,54 @@ protocols:
     not_judged:
       - {rule: TRxC cycle, why: rise to rise; the test's decoder checks the 400 ns}
       - {rule: violations of the clock widths, why: a few clock cycles; only the hold can accuse}
-      - {rule: flags stuffing abort and FCS, why: content, checked by the test's decoder}
+      - {rule: flags stuffing abort and FCS, why: content checked by the test's decoder}
     beyond_range: []
+  - id: dynamixel
+    name: DYNAMIXEL Protocol 2.0 controller (PING and status reply, half duplex)
+    speaks: firmware/protocols/dynamixel.s
+    contract: contracts/dynamixel.yaml
+    pins: "0:pp,1:pp"  # uio0 TX, uio1 DIR; uio4 is the bus, an input
+    mux: "0:uio4,1:uio1"
+    start: {order: player-first, why: "each exchange waits for the host; on the model neither order blinds a judged line (the bus rests high on its pull-up)"}
+    test: test/tools/test_proto_dynamixel.py
+    decoder: uart  # plus a servo model and a packet decoder (header, length, stuffing, CRC-16) written in the test
+    not_judged:
+      - {rule: packet content, why: header length stuffing and CRC are read by the test's decoder}
+      - {rule: maximum of a high level, why: idle has no bound}
+      - {rule: the servo's reply after a late release or a last byte ending in 1, why: the servo counts from the packet's end; no answer rather than a wrong one}
+    beyond_range:
+      - {rule: byte-to-byte limit within a packet, us: 1500}
+      - {rule: default Return Delay Time (register 9 = 250), us: 500}
+  - id: flexray
+    name: FlexRay static frame transmitter, 2.5 Mbit/s (TxD, TxEN)
+    speaks: firmware/protocols/flexray_tx.s
+    contract: contracts/flexray.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio0,1:uio1"
+    start: {order: player-first, why: "TxD and TxEN rest high, so the one-clock high at the start changes nothing; frames wait for the host"}
+    test: test/tools/test_proto_flexray.py
+    decoder: flexray
+    not_judged:
+      - {rule: one-bit levels within 1500 ppm, why: inside the guard band; legal ones are CAN'T TELL and only gross errors are accused}
+      - {rule: a HIGH level's minimum, why: the program could not keep up with one-bit levels with it}
+      - {rule: bit period, why: one timestamp per line and direction}
+      - {rule: header payload and CRCs, why: content read by the test's decoder and sigrok}
+      - {rule: idle time between frames (11 bits), why: a rule from TxEN rise to TxEN fall gives no verdict as TxEN and TxD fall at most a clock apart; the program waits the 11 bits and a test checks them}
+      - {rule: physical layer schedule clock synchronization and bus guardian, why: logic transmitter only}
+    beyond_range: []
+  - id: vga_sync
+    name: VGA 800x600 at 60 Hz sync generator (sync timing only, no video)
+    speaks: firmware/protocols/vga_sync.s
+    contract: contracts/vga_hsync.yaml  # and contracts/vga_vsync.yaml in its own pass: VSYNC's edges come with HSYNC's
+    pins: "0:pp,1:pp"
+    mux: "0:uio0"  # HSYNC; the VSYNC pass: 0:uio1
+    start: {order: player-first, why: "HSYNC and VSYNC rest low: a one-clock high at the start would blind the Referee. The generator runs freely"}
+    test: test/tools/test_proto_vga_sync.py
+    decoder: null  # Decoder written in the test (lines, pixels, VSYNC lines). No sigrok decoder for sync timing.
+    not_judged:
+      - {rule: HSYNC width within 0.5 percent, why: inside the guard band; legal widths are CAN'T TELL and only gross errors are accused}
+      - {rule: line and frame period, why: rise to rise}
+      - {rule: HSYNC and VSYNC in one program, why: their edges coincide and could not be ordered}
+      - {rule: video, why: sync timing only}
+    beyond_range:
+      - {rule: VSYNC low time (624 lines; judged only to 130 us), us: 16470}
