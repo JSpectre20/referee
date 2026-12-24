@@ -170,7 +170,7 @@ def exchange(instruction, servo=None, equ=None, every=1200, outs=None, extra=0):
     b.net("tx", pull=1)
     b.net("dir", pull=0)
     b.net("bus", pull=1)
-    e = player(b, "dynamixel.s", {"uio0": "tx", "uio1": "dir", "uio2": "bus"}, {"uio0": "pp", "uio1": "pp"}, equ)
+    e = player(b, "dynamixel.s", {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"}, equ)
     e.host_every = every
     b.add(Buffer())
     s = servo or Servo()
@@ -260,7 +260,7 @@ def test_a_late_host_byte_cuts_the_packet_after_its_stop_bit():
     b = Bench()
     for n, p in (("tx", 1), ("dir", 0), ("bus", 1)):
         b.net(n, pull=p)
-    e = player(b, "dynamixel.s", {"uio0": "tx", "uio1": "dir", "uio2": "bus"}, {"uio0": "pp", "uio1": "pp"})
+    e = player(b, "dynamixel.s", {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"})
     e.host_every = 1200
     b.add(Buffer())
     b.run(2000)
@@ -315,7 +315,7 @@ def test_releasing_before_the_stop_bit_ends_is_accused():
         b = Bench()
         for n, p in (("tx", 1), ("dir", 0), ("bus", 1)):
             b.net(n, pull=p)
-        e = player(b, f.name, {"uio0": "tx", "uio1": "dir", "uio2": "bus"}, {"uio0": "pp", "uio1": "pp"})
+        e = player(b, f.name, {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"})
         e.host_every = 1200
         b.add(Buffer())
         b.run(2000)
@@ -338,7 +338,7 @@ def test_most_significant_first_is_caught_by_the_servo_not_the_referee():
         b = Bench()
         for n, p in (("tx", 1), ("dir", 0), ("bus", 1)):
             b.net(n, pull=p)
-        e = player(b, f.name, {"uio0": "tx", "uio1": "dir", "uio2": "bus"}, {"uio0": "pp", "uio1": "pp"})
+        e = player(b, f.name, {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"})
         e.host_every = 1200
         b.add(Buffer())
         s = Servo()
