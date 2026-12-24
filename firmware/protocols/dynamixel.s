@@ -1,7 +1,7 @@
 ; DYNAMIXEL Protocol 2.0 controller, 57,600 bit/s 8N1, half duplex through a
 ; direction buffer (ROBOTIS e-Manual: Protocol 2.0; XL430-W250 control table).
 ; uio0 TX and uio1 DIR, push-pull: DIR 1 lets the buffer drive the bus with
-; TX, DIR 0 releases it. uio2 is an input: RX, the bus itself.
+; TX, DIR 0 releases it. uio4 is an input: RX, the bus itself.
 ;
 ; Host: the instruction packet as (flag, byte) pairs, flag 0 "more", 1 "the
 ; last byte", built on the host: header FF FF FD 00, ID, length, instruction,
@@ -17,7 +17,7 @@
 .clock_hz 60e6
 .equ TX 0
 .equ DIR 1
-.equ RX 2
+.equ RX 4
 .equ BIT 1042                   ; 60 MHz / 57,600 = 1041.7 (+0.03 %)
 .equ QUIET 938                  ; x16 cycles: 6 x 15,008 = 1.5 ms
 
