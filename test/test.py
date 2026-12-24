@@ -2325,28 +2325,35 @@ async def irda_sir_spoken_and_judged(dut):
 
 @cocotb.test(skip=GL)
 async def qspi_spoken_and_judged(dut):
+    """Both pairs of data lanes, one pass each (four judge channels for six lines): CS, CLK and IO0 / IO1, then
+    CS, CLK and IO2 / IO3. Each pass a write enable and a page program the flash model reads back."""
     t = _tools_module("test_proto_qspi")
     h = await start(dut)
     pins = {k: 1 for k in range(6)}
-    p = await load_pair(h, "qspi_tx.s", pins, "qspi", "0:uio0,1:uio1,2:uio2,3:uio3", report="none")
-    waves, task = await bus_cycles(dut, {n: (k, 0) for k, n in enumerate(t.NETS)}, [])
-    try:
-        assert await run_engine(h, 1)
-        await ClockCycles(dut.clk, 1000)
-        settled = len(waves["cs"])
-        assert await run_engine(h, 0)
-        for tr in (t.wren(), t.page_program(0x000100, [0x5A, 0xC3, 0x00])):
-            for x in (v for pair in tr for v in pair):
-                await push_in(h, x, e=1)
-            assert await pop_out(h, e=1, timeout_us=1000) == 0
-        f = t.decode({n: waves[n][settled:] for n in t.NETS})
-        assert f.mem == {0x100: 0x5A, 0x101: 0xC3, 0x102: 0x00}
-        counts = await rule_counts(h, p)
-        assert all(not s["viol"] for s in counts.values()), counts  # never a VIOLATION on this bus
-        assert all(counts[r]["pass"] for r in ("tCLH", "tCLL", "tSLCH", "tCHSH", "tDVCH_A", "tCHDX_A")), counts
-        assert await h.must(host.pkt_lost()) == 0
-    finally:
-        task.cancel()
+    data = t.DATA
+    for mux, also in (("0:uio0,1:uio1,2:uio2,3:uio3", ("tCLH", "tCLL", "tSLCH", "tCHSH")),
+                      ("0:uio0,1:uio1,2:uio4,3:uio5", ())):
+        p = await load_pair(h, "qspi_tx.s", pins, "qspi", mux, report="none")
+        waves, task = await bus_cycles(dut, {n: (k, 0) for k, n in enumerate(t.NETS)}, [])
+        try:
+            assert await run_engine(h, 1)
+            await ClockCycles(dut.clk, 1000)
+            settled = len(waves["cs"])
+            assert await run_engine(h, 0)
+            for tr in (t.wren(), t.page_program(0x000100, data)):
+                for x in (v for pair in tr for v in pair):
+                    await push_in(h, x, e=1)
+                assert await pop_out(h, e=1, timeout_us=1000) == 0
+            f = t.decode({n: waves[n][settled:] for n in t.NETS})
+            assert f.mem == {0x100 + i: d for i, d in enumerate(data)}
+            counts = await rule_counts(h, p)
+            assert all(not s["viol"] for s in counts.values()), counts  # never a VIOLATION on this bus
+            assert all(counts[r]["pass"] for r in also + ("tDVCH_A", "tDVCH_B", "tCHDX_A", "tCHDX_B")), (mux, counts)
+            assert await h.must(host.pkt_lost()) == 0
+        finally:
+            task.cancel()
+        await h.must(host.pkt_run(False, 0))  # both halted: the next pass loads new images
+        await h.must(host.pkt_run(False, 1))
 
 
 @cocotb.test(skip=GL)
