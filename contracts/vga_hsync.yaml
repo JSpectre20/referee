@@ -1,0 +1,18 @@
+# VGA 800 x 600 at 60 Hz, HSYNC (positive), sync timing only, no video: VESA DMT 1.0 Rev. 13, DMT ID 09h (adopted,
+# VESA #900602): pixel clock 40.000 MHz +-0.5 %, a line 1056 pixels (26.400 us), HSYNC 128 pixels (3.200 us), so
+# HSYNC is low for 928 pixels (23.200 us). Every time scales with the pixel clock: the limits are those times at
+# +-0.5 %, widened by 10 ns for edge jitter the standard does not state (derived limits, and said so). At 60 MHz the
+# HSYNC width's +-16 ns is inside the chip's guard band: a legal width is CAN'T TELL, only a gross error is accused;
+# the low time can be confirmed. VSYNC has its own contract (vga_vsync.yaml): its edges come with HSYNC's, and one
+# program watching both could not order them. Not judged: the line period (rise to rise), the pixel data.
+name: VGA 800x600 at 60 Hz, HSYNC (sync timing only)
+source: VESA Display Monitor Timing Standard 1.0 Rev. 13, 800 x 600 at 60 Hz (DMT ID 09h)
+const: {PX: 1s/40000000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  HSYNC: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  hs_min:  {from: HSYNC rise, to: HSYNC fall, min: PX*128*1000/1005 - 10ns, doc: sync pulse}
+  hs_max:  {from: HSYNC rise, to: HSYNC fall, max: PX*128*1000/995 + 10ns, doc: sync pulse}
+  low_min: {from: HSYNC fall, to: HSYNC rise, min: PX*928*1000/1005 - 10ns, doc: back porch + video + front porch}
+  low_max: {from: HSYNC fall, to: HSYNC rise, max: PX*928*1000/995 + 10ns, doc: back porch + video + front porch}
