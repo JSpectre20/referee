@@ -9,6 +9,8 @@
 # and LOW and two one-bit levels last 800 ns (the speed check); LOW's minimum stays. Not judged: the bit period and
 # anything between two edges of the same
 # kind; the content (the test's decoder and sigrok's flexray decoder read the header, both CRCs and the payload);
+# the idle time between frames (the 11 bits of cChannelIdleDelimiter: the program waits them after TxEN rises,
+# and a rule from TxEN's rise to its next fall gives no verdict: TxEN and TxD fall at most a clock apart);
 # the electrical physical layer (asymmetric delays, bus levels), the schedule, clock synchronization, the bus
 # guardian and the dynamic segment. The TSS is measured from TxEN's fall (this transmitter drops TxEN one clock before
 # TxD); every later rise of TxD in the frame comes after the TSS's end, so only a short TSS can be accused.

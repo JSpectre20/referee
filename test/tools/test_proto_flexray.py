@@ -130,7 +130,7 @@ def test_literal_coding_no_decoder():
 
 @pytest.mark.parametrize("f,fields", [
     (frame(3, [], cycle=7), (3, 0, 7, 0, 0)), (frame(1, [], sync=1, startup=1, cycle=63), (1, 0, 63, 1, 1)),
-    (frame(2047, [], cycle=0), (2047, 0, 0, 0, 0)),
+    (frame(1023, [], cycle=0), (1023, 0, 0, 0, 0)),  # cStaticSlotIDMax
 ])
 def test_frames_decoded_and_judged(f, fields):
     txd, txen = transmit(f, n=3)
@@ -145,6 +145,34 @@ def test_frames_decoded_and_judged(f, fields):
         assert sum("Header CRC" in s and s.endswith("(OK)") for s in text) == 3, text
         assert sum("Frame CRC" in s and s.endswith("(OK)") for s in text) == 3, text
         assert sum(s.endswith(f"Frame ID: {fields[0]}") for s in text) == 3, text
+
+
+def test_queued_host_bytes_still_leave_the_idle_delimiter_between_frames():
+    """Six host bytes queued at once: each frame ends, the channel stays idle (TxEN and TxD HIGH) for at least
+    cChannelIdleDelimiter (11 bits) and only then does the next frame begin; every frame decodes."""
+    f = frame(3, [], cycle=7)
+    b = Bench()
+    b.net("txd", pull=1)
+    b.net("txen", pull=1)
+    e = player(b, "flexray_tx.s", {"uio0": "txd", "uio1": "txen"}, {"uio0": "pp", "uio1": "pp"}, fixed(f))
+    e.host_every = 780
+    b.run(SETTLED)
+    e.send([0x00] * 6)
+    b.run_until(lambda: len(e.out()) >= 6, 6 * (120 * BIT + 2000))
+    b.run(40 * BIT)
+    assert e.out() == [0] * 6
+    txd, txen = b.wave("txd")[SETTLED:], b.wave("txen")[SETTLED:]
+    edges = [i for i in range(1, len(txen)) if txen[i] != txen[i - 1]]
+    rises, falls = edges[1::2], edges[2::2]
+    assert len(falls) == 5
+    for r, fl in zip(rises, falls):
+        assert fl - r >= 11 * BIT, (fl - r) / BIT
+        assert all(txd[r:fl]), "TxD idle HIGH"
+    assert decode(txd, txen) == [((3, 0, 7, 0, 0), [])] * 6
+    assert all(v["VIOL"] == 0 for v in judged("flexray", txd, txen).values())
+    if have_sigrok():
+        text = sigrok("flexray:channel=TXD:bitrate=2500000", "flexray", {"TXD": txd}, every=4)
+        assert sum("Frame CRC" in s and s.endswith("(OK)") for s in text) == 6, text
 
 
 @pytest.mark.parametrize("equ,rule", [({"TSS": 2}, "tss_min"), ({"TSS": 16}, "low_max"), ({"BIT": 18}, "low_min")])
