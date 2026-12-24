@@ -11,7 +11,8 @@
 ; cannot feed a byte every 4 us, so the frame does not stream from IN.
 ; Host: any byte sends one frame: TxEN falls, TSS bits low, FSS, each byte as
 ; BSS (high, low) and eight bits most significant first, FES; TxEN rises at
-; the end of the FES and OUT 0. Start the Player first.
+; the end of the FES; 11 idle bits later (cChannelIdleDelimiter, so queued host
+; bytes still leave the channel idle between frames) OUT 0. Start the Player first.
 .clock_hz 60e6
 .equ TXD 0
 .equ TXEN 1
@@ -111,6 +112,7 @@ b7:     waitd BIT
         set  TXD, 1             ; FES high
         waitd BIT
         set  TXEN, 1            ; at the end of the FES
+        waitd BIT*11            ; cChannelIdleDelimiter: 11 idle bits before the next frame
         ldsr 0
         push o
         jmp  idle
