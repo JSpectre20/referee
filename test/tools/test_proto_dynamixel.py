@@ -234,6 +234,7 @@ def test_ping_exchange_matches_the_published_status():
     bus, dr = b.wave("bus"), b.wave("dir")
     table = judged("dynamixel", bus, dr)
     assert all(v["VIOL"] == 0 and v["PASS"] > 0 for v in table.values()), table
+    assert table["reply"]["PASS"] == 1 and table["reply"]["CANT"] == 0, table  # one verdict: the reply's first start bit
     if have_sigrok():
         text = sigrok("uart:rx=BUS:baudrate=57600", "uart=rx-data", {"BUS": bus}, every=6)
         got = [int(t.split()[-1], 16) for t in text]
@@ -301,7 +302,8 @@ def test_timing_mutants(equ, rule):
 def test_a_servo_that_answers_too_soon_is_accused():
     """Register 9 = 50 promises 100 us; a servo answering after 40 us breaks it (and risks a collision)."""
     b, e, s = exchange(PING_1, Servo(rdt=40 * 60))
-    assert judged("dynamixel", b.wave("bus"), b.wave("dir"))["reply"]["VIOL"] == 1
+    reply = judged("dynamixel", b.wave("bus"), b.wave("dir"))["reply"]
+    assert reply["VIOL"] == 1 and reply["PASS"] == 0, reply
 
 
 def test_releasing_before_the_stop_bit_ends_is_accused():
@@ -351,3 +353,61 @@ def test_most_significant_first_is_caught_by_the_servo_not_the_referee():
         assert all(v["VIOL"] == 0 for v in judged("dynamixel", b.wave("bus"), b.wave("dir")).values())
     finally:
         Path(f.name).unlink()
+
+
+def late_release(delay):
+    """A controller that releases the bus `delay` cycles after the stop bit ends (the firmware with a longer wait)."""
+    src = (Path(__file__).resolve().parents[2] / "firmware/protocols/dynamixel.s").read_text()
+    assert "last:   waitd BIT " in src
+    import tempfile
+    f = tempfile.NamedTemporaryFile("w", suffix=".s", delete=False)
+    f.write(src.replace("last:   waitd BIT ", f"last:   waitd BIT+{delay} "))
+    f.close()
+    return f.name
+
+
+@pytest.mark.parametrize("late_us", [20, 30, 60])
+def test_a_late_release_never_blames_the_servo(late_us):
+    """The servo counts its 100 us from the packet's end, not from DIR's fall, and no source bounds how late a
+    controller may let go: after a late release `reply` gives no answer (it judged a false VIOLATION before)."""
+    name = late_release(late_us * 60)
+    try:
+        b = Bench()
+        for n, pl in (("tx", 1), ("dir", 0), ("bus", 1)):
+            b.net(n, pull=pl)
+        e = player(b, name, {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"})
+        e.host_every = 1200
+        b.add(Buffer())
+        s = Servo()
+        b.add(s)
+        b.run(SETTLED)
+        e.send(host(PING_1))
+        b.run_until(lambda: 1 in e.out()[::2], 25 * 10 * BIT + QUIET + 60_000)
+        assert s.sent == STATUS_1 and e.out() == [v for x in STATUS_1 for v in (0, x)] + [1]
+        reply = judged("dynamixel", b.wave("bus"), b.wave("dir"))["reply"]
+        assert reply["VIOL"] == 0 and reply["PASS"] == 0, reply
+    finally:
+        Path(name).unlink()
+
+
+def test_a_last_byte_ending_in_a_one_leaves_the_reply_unjudged():
+    """The rule's cost: when the last byte's top bit is 1 the last rise is earlier than the stop bit, so even an
+    early reply gets no answer (said in the contract and the docs)."""
+    ping = packet(1, 0x01)
+    assert ping[-1] >> 7 == 0
+    alt = None
+    for ident in range(1, 253):
+        q = packet(ident, 0x01)
+        if q[-1] >> 7:
+            alt = (ident, q)
+            break
+    ident, q = alt
+    b, e, s = exchange(q, Servo(ident=ident, rdt=40 * 60))
+    reply = judged("dynamixel", b.wave("bus"), b.wave("dir"))["reply"]
+    assert s.sent and reply["VIOL"] == 0 and reply["PASS"] == 0, reply
+
+
+@pytest.mark.parametrize("bit", [1012, 1073])  # 1 / 57,600 s at 3 % fast and 3 % slow
+def test_the_receiver_reads_a_servo_3_percent_off(bit):
+    exchange(PING_1, Servo(bit=bit), outs=[v for x in STATUS_1 for v in (0, x)] + [1])
+

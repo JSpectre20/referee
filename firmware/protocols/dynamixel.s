@@ -13,6 +13,9 @@
 ; due inside a packet gives OUT 3: the stop bit is finished, the bus released, and the cut
 ; packet is the servo's to discard (flush IN before the next one).
 ; Feed one byte per 20 us; read OUT at least once per 80 us while listening.
+; Set the servo's Return Delay Time to 10 us or more (register 9 >= 5): a
+; servo 3 % fast ends the packet up to 5 us early and could answer before
+; the bus is released.
 ; Start the Player first.
 .clock_hz 60e6
 .equ TX 0
