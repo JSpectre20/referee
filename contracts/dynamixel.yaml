@@ -4,8 +4,12 @@
 # so every bit, the controller's and the servo's, lasts 1/57,600 s within 3 %. Return Delay Time (register 9) in 2 us
 # units: this fixture sets 50, 100 us ("a Status Packet will be returned [that long] after an Instruction Packet
 # is received"); the servo may count from the middle of the last stop bit, so the reply may start up to one bit
-# sooner after the controller releases the bus at that bit's end: 100 us - 1 bit. The default 500 us is beyond the
-# 273 us range. The controller keeps driving through the whole last stop bit: the last rise before DIR falls (the
+# sooner after the controller releases the bus at that bit's end: 100 us - 1 bit. The reply is judged only when the
+# release came promptly (DIR fell within 1.5 bits of the last rise of the bus, the rise into the stop bit): the servo
+# counts from the packet's end and nothing in the sources bounds how late a controller may let go, so after a late
+# release the rule gives no answer rather than blame the servo. It also gives no answer when the last byte's top bit
+# is 1 (the last rise is then earlier), and only the reply's first start bit is judged. The default 500 us is beyond
+# the 273 us range. The controller keeps driving through the whole last stop bit: the last rise before DIR falls (the
 # stop bit's, or earlier) is at least a bit before it. Not judged: the 1.5 ms byte-to-byte limit (beyond the 273 us
 # range: the test's servo model checks it), a high level's maximum (idle has no bound), the packet's content (the
 # test's decoder checks header, length, stuffing and CRC-16; sigrok's uart reads the bytes).
@@ -21,4 +25,4 @@ rules:
   high_min:  {from: BUS rise, to: BUS fall, min: BIT*100/103, doc: a high lasts at least a bit}
   low_max:   {from: BUS fall, to: BUS rise, max: BIT*103/100, when: [BUS fall -> BUS rise at most BIT*3/2], doc: a one-bit low}
   stop_kept: {from: BUS rise, to: DIR fall, min: BIT*100/103, doc: the last stop bit is driven to its end}
-  reply:     {from: DIR fall, to: BUS fall, min: RDT - BIT, doc: the servo waits its return delay}
+  reply:     {from: DIR fall, to: BUS fall, min: RDT - BIT, when: [BUS rise before DIR fall, BUS rise -> DIR fall at most BIT*3/2], doc: the servo waits its return delay}
