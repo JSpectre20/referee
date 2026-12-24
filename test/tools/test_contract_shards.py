@@ -209,3 +209,19 @@ def test_a_contract_over_the_budget_loses_random_edges_only(monkeypatch):
     finally:
         cs.edges.cache_clear()
         cs.cycles.cache_clear()
+
+
+@pytest.mark.parametrize("name", tc.NAMES)
+def test_every_rule_says_cant_tell_on_the_model(name):
+    """The RTL lockstep (lockstep_compiled_contracts_against_the_physical_oracle) wants a CAN'T TELL from every rule on
+    the planned waves, unless an exception waives it. The same on the reference model, in seconds, so a rule whose
+    uncertain zone the planner never reaches is caught here and not only in a CI shard (23 Dec: qspi tSLCH)."""
+    prog, buses, _ = cs.plan(name)
+    unsure = set()
+    for bus in buses:
+        got = tc.run(prog, bus, bus.samples())
+        got = got[0] if isinstance(got, tuple) else got
+        unsure |= {v[0] for v in got if v[2] == "CANT"}
+    waived = {r for (c, r, a), why in cs.EXCEPTIONS.items() if c == name and a == "CANT" and why.strip()}
+    silent = [r.name for r in prog.rules if prog.idx[r.name] not in unsure and r.name not in waived]
+    assert not silent, f"{name}: no CAN'T TELL for {silent}"

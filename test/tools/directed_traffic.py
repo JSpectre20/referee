@@ -125,6 +125,29 @@ def directed(rng, prog, have=None, k=K, tries=20_000):
     return bus, missing
 
 
+# (contract, rule) -> (levels before, edges in order, the last gap being the measured interval). For a CAN'T TELL that needs
+# several edges in one order and is about one clock wide.
+SCRIPTS = {("qspi", "tSLCH"): ({"CS": 1, "CLK": 1}, ("CLK", "CS", "CLK"))}
+
+
+def scripted(name, prog, bus):
+    """Append, for each SCRIPTS entry, 12 bursts whose measured interval steps through the 4 clocks around 3 clocks."""
+    gap = 2.2 * (prog.cert["event_cycles"] + 8) / tc.F
+    for (c, _), (before, order) in SCRIPTS.items():
+        if c != name:
+            continue
+        t = max(bus.busy.values()) + QUIET / tc.F
+        for k in range(12):
+            for ln, lv in before.items():
+                if bus.level[ln] != lv:
+                    t = bus.edge(t, ln)["last"] + gap
+            t += QUIET / tc.F
+            for ln in order[:-1]:
+                e = bus.edge(t, ln)
+                t = e["last"] + gap
+            t = bus.edge(e["first"] + (1 + 4 * k / 11) / tc.F, order[-1])["last"] + gap
+
+
 def waves(name, seeds, edges, words=512):
     """The buses of one contract, in the order the lockstep test runs them: the random ones, then the directed one
     if anything is missing. -> (prog, [bus], {target: count over all of them}). Fresh copies each time: sampling a
@@ -142,6 +165,7 @@ def _waves(name, seeds, edges, words):
         for key, n in count(prog, b).items():
             total[key] = total.get(key, 0) + n
     extra, _ = directed(random.Random(SEED), prog, total)
+    scripted(name, prog, extra)
     if extra.edges:
         buses.append(extra)
         for key, n in count(prog, extra).items():

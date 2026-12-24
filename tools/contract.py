@@ -751,7 +751,7 @@ class Program:
             zero = r["kind"] == "min" and self.asmb.cycles(r["limit"]) <= 0
             out.append(f"  NEVER A VIOLATION: {n} ({r['kind']} {r['limit']})" + (", not judged at all" if not r["judged"] else
                        ": an interval is never shorter than that" if zero else
-                       ": on this bus a broken limit gets CAN'T TELL. It can only confirm"))
+                       ": on this bus a broken limit gets CAN'T TELL or no answer. It can only confirm"))
         out.append("")
 
         def span(x, can):
