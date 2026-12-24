@@ -270,6 +270,23 @@ def test_a_late_host_byte_cuts_the_packet_after_its_stop_bit():
     assert e.out() == [3]
     dr = b.wave("dir")
     assert dr[-1] == 0 and sum(1 for a, c in zip(dr[SETTLED:], dr[SETTLED + 1:]) if a != c) == 2
+    sent = uart(b.wave("tx"), BIT, SETTLED)
+    assert [v for _, v in sent] == PING_1[:4]
+    stop = sent[-1][0] + 9 * BIT  # the last byte's stop bit begins
+    release = dr.index(0, dr.index(1, SETTLED))
+    assert release - stop in range(BIT - 1, BIT + 3)  # the whole stop bit, then DIR falls
+
+
+@pytest.mark.parametrize("after_us,received", [(1400, True), (1600, False)])
+def test_the_player_waits_1_5_ms_for_a_reply(after_us, received):
+    """The Player ends a reply after 1.5 ms without a start bit (the e-Manual's 1.5 ms byte-to-byte limit), counted
+    from the release: a reply that starts 1,400 us after the packet is received; one that starts after 1,600 us
+    finds the Player already done (OUT 1 alone)."""
+    status = [v for x in STATUS_1 for v in (0, x)] + [1]
+    b, e, s = exchange(PING_1, Servo(rdt=after_us * 60), extra=150_000)
+    b.run(25 * 10 * BIT)  # (the late servo's reply has come and gone)
+    assert s.sent == STATUS_1
+    assert e.out() == (status if received else [1])
 
 
 def test_a_reply_byte_with_a_low_stop_bit_gives_2():
