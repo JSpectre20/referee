@@ -1572,6 +1572,8 @@ async def load_pair(h, program, pins, contract_name, mux, report="all", equ=None
     glob = host.refasm.global_image({p: (2, m) for p, m in pins.items()}, host.mux_config(mux))
     for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: img1}):
         await h.must(p)
+    for r in prog.rules:  # the counters outlive a RUN: a second pass would start with the first one's
+        await h.must(host.pkt_stats_clear(prog.idx[r.name]))
     return prog
 
 

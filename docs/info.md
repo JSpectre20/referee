@@ -53,12 +53,15 @@ that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
   The **G pin** (global word 7) pulses a chosen unowned pin for every non-PASS verdict (or
   every VIOLATION), so a scope or logic analyser can trigger on it.
 - **More reasons to say CAN'T TELL, never a wrong verdict** (ISA v1): each bound is a band
-  (its near end and a width, in 1/16 cycle), so a guard band declared for slow edges is part of the
-  bound: PASS is tested against the far end, VIOLATION against the near end. A timestamp next to a
-  level of SHORT cycles or less is flagged; a trigger edge within TWIN cycles of another channel's
-  edge sets flag W, so a program can skip that event (SHORT and TWIN are configuration words of the
-  image). Snapshots wait in a queue of depth 2; a capture that finds no free slot is counted in LOST
-  and poisons the next snapshot, and a poisoned JUDGE counts only in its own counter.
+  (a stored end and a width, in 1/16 cycle), so a guard band declared for slow edges is part of the
+  bound. PASS and VIOLATION must each clear the whole band by the 2-cycle measurement uncertainty;
+  anything else is CAN'T TELL. A timestamp next to a level of SHORT cycles or less is flagged; a
+  trigger edge within TWIN cycles of another channel's edge sets flag W, so a program can skip that
+  event (SHORT and TWIN are configuration words of the image). Snapshots wait in a queue of depth 2;
+  a capture that finds no free slot is counted in LOST. The engine is poisoned at RUN, by `desync`,
+  and when the snapshot after a lost capture becomes the current one, and stays poisoned until
+  `resync`: meanwhile every `judge` answers CAN'T TELL and counts only in its own counter. The
+  counters keep counting across RUN until the host clears them (`5A`).
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.
