@@ -1945,6 +1945,562 @@
     },
     "three_event_cycles": 42
   },
+  "dynamixel": {
+    "contract": "DYNAMIXEL Protocol 2.0 controller, 57,600 bit/s (half duplex)",
+    "source": "ROBOTIS e-Manual, Protocol 2.0 and XL430-W250 (Baud Rate 8, Return Delay Time 9)",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "BUS": 0,
+      "DIR": 1
+    },
+    "rules": [
+      {
+        "rule": "low_min",
+        "from": "BUS fall",
+        "to": "BUS rise",
+        "at": "BUS rise",
+        "kind": "min",
+        "limit": "BIT*100/103",
+        "doc": "a low lasts at least a bit",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          16976.1,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          16735.4
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 83.0,
+        "needs": [],
+        "start": "BUS fall last",
+        "end": "BUS rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            16735.4,
+            16976.1
+          ]
+        ]
+      },
+      {
+        "rule": "high_min",
+        "from": "BUS rise",
+        "to": "BUS fall",
+        "at": "BUS fall",
+        "kind": "min",
+        "limit": "BIT*100/103",
+        "doc": "a high lasts at least a bit",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          16983.8,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          16726.6
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 83.0,
+        "needs": [],
+        "start": "BUS rise last",
+        "end": "BUS fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            16726.6,
+            16983.8
+          ]
+        ]
+      },
+      {
+        "rule": "low_max",
+        "from": "BUS fall",
+        "to": "BUS rise",
+        "at": "BUS rise",
+        "kind": "max",
+        "limit": "BIT*103/100",
+        "doc": "a one-bit low",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          146.3,
+          17761.3
+        ],
+        "violation_ns": [
+          18002.3,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 83.0,
+        "needs": [
+          "BUS fall -> BUS rise at most 25915.6 ns"
+        ],
+        "start": "BUS fall last",
+        "end": "BUS rise first",
+        "while_levels": [],
+        "when": [
+          "BUS fall -> BUS rise at most BIT*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            17761.3,
+            18002.3
+          ]
+        ]
+      },
+      {
+        "rule": "stop_kept",
+        "from": "BUS rise",
+        "to": "DIR fall",
+        "at": "DIR fall",
+        "kind": "min",
+        "limit": "BIT*100/103",
+        "doc": "the last stop bit is driven to its end",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          16965.0,
+          null
+        ],
+        "violation_ns": [
+          71.7,
+          16745.4
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "BUS rise last",
+        "end": "DIR fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            71.7
+          ],
+          [
+            16745.4,
+            16965.0
+          ]
+        ]
+      },
+      {
+        "rule": "reply",
+        "from": "DIR fall",
+        "to": "BUS fall",
+        "at": "BUS fall",
+        "kind": "min",
+        "limit": "RDT - BIT",
+        "doc": "the servo waits its return delay",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          82763.5,
+          null
+        ],
+        "violation_ns": [
+          89.6,
+          82514.8
+        ],
+        "short_why": "the order of edges within 3 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "DIR fall last",
+        "end": "BUS fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            89.6
+          ],
+          [
+            82514.8,
+            82763.5
+          ]
+        ]
+      }
+    ],
+    "words": 36,
+    "bounds_used": 6,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "BUS": 138.3,
+      "DIR": 121.7
+    },
+    "event_cycles": 17,
+    "event_ns": 283.3,
+    "cycles_per_event": {
+      "BUS rise": 16,
+      "BUS fall": 17,
+      "DIR fall": 17,
+      "DIR rise": 13
+    },
+    "speed": [
+      {
+        "line": "BUS",
+        "limit_ns": 33710.9,
+        "needs_ns": 550.0,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "BUS": {
+        "rise": "scope 20ns",
+        "fall": "scope 20ns"
+      },
+      "DIR": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "BIT": "1s/57600",
+      "RDT": "100us"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 476,
+      "112": 76
+    },
+    "three_event_cycles": 34
+  },
+  "flexray": {
+    "contract": "FlexRay static frame transmitter, 2.5 Mbit/s (TxD, TxEN)",
+    "source": "FlexRay Protocol Specification 2.1 Rev. A, chapter 3 and Appendices A and B",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "TXD": 0,
+      "TXEN": 1
+    },
+    "rules": [
+      {
+        "rule": "low_min",
+        "from": "TXD fall",
+        "to": "TXD rise",
+        "at": "TXD rise",
+        "kind": "min",
+        "limit": "BIT*9985/10000",
+        "doc": "a LOW lasts at least gdBitMin",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          486.2,
+          null
+        ],
+        "violation_ns": [
+          123.7,
+          312.0
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "TXD fall last",
+        "end": "TXD rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            312.0,
+            486.2
+          ]
+        ]
+      },
+      {
+        "rule": "low_max",
+        "from": "TXD fall",
+        "to": "TXD rise",
+        "at": "TXD rise",
+        "kind": "max",
+        "limit": "BIT*15*10015/10000",
+        "doc": "no LOW longer than the longest TSS",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          123.7,
+          5920.8
+        ],
+        "violation_ns": [
+          6097.2,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 62.0,
+        "needs": [],
+        "start": "TXD fall last",
+        "end": "TXD rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            5920.8,
+            6097.2
+          ]
+        ]
+      },
+      {
+        "rule": "high_max",
+        "from": "TXD rise",
+        "to": "TXD fall",
+        "at": "TXD fall",
+        "kind": "max",
+        "limit": "BIT*10*10015/10000",
+        "doc": "no HIGH inside a frame longer than ten bits",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          3915.9
+        ],
+        "violation_ns": [
+          4096.0,
+          136369.4
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": 78.7,
+        "needs": [
+          "TXEN fall -> TXD rise at least 88.0 ns"
+        ],
+        "start": "TXD rise last",
+        "end": "TXD fall first",
+        "while_levels": [
+          "TXEN low"
+        ],
+        "when": [
+          "TXEN fall before TXD rise"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            3915.9,
+            4096.0
+          ],
+          [
+            136369.4,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "tss_min",
+        "from": "TXEN fall",
+        "to": "TXD rise",
+        "at": "TXD rise",
+        "kind": "min",
+        "limit": "BIT*3*9985/10000",
+        "doc": "the TSS lasts at least three bits",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          1285.2,
+          null
+        ],
+        "violation_ns": [
+          73.7,
+          1110.9
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [],
+        "start": "TXEN fall last",
+        "end": "TXD rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            73.7
+          ],
+          [
+            1110.9,
+            1285.2
+          ]
+        ]
+      },
+      {
+        "rule": "fes_min",
+        "from": "TXD rise",
+        "to": "TXEN rise",
+        "at": "TXEN rise",
+        "kind": "min",
+        "limit": "BIT*9985/10000",
+        "doc": "TxEN rises one bit after the FES's HIGH begins",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          487.0,
+          null
+        ],
+        "violation_ns": [
+          72.4,
+          311.5
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [],
+        "start": "TXD rise last",
+        "end": "TXEN rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            311.5,
+            487.0
+          ]
+        ]
+      },
+      {
+        "rule": "fes_max",
+        "from": "TXD rise",
+        "to": "TXEN rise",
+        "at": "TXEN rise",
+        "kind": "max",
+        "limit": "BIT*10015/10000",
+        "doc": "and no later",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          72.4,
+          313.5
+        ],
+        "violation_ns": [
+          488.1,
+          null
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 78.7,
+        "needs": [],
+        "start": "TXD rise last",
+        "end": "TXEN rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            72.4
+          ],
+          [
+            313.5,
+            488.1
+          ]
+        ]
+      }
+    ],
+    "words": 41,
+    "bounds_used": 7,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "TXD": 121.7,
+      "TXEN": 121.7
+    },
+    "event_cycles": 21,
+    "event_ns": 350.0,
+    "cycles_per_event": {
+      "TXD rise": 16,
+      "TXD fall": 21,
+      "TXEN rise": 18,
+      "TXEN fall": 13
+    },
+    "speed": [],
+    "edges": {
+      "TXD": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      },
+      "TXEN": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "BIT": "1s/2500000"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 471,
+      "112": 71
+    },
+    "three_event_cycles": 42
+  },
   "hdlc": {
     "contract": "Synchronous HDLC into a Z85C30 (10 MHz grade, external TRxC)",
     "source": "Zilog Z85C30 Product Specification PS011708-0115, Table 7 rows 4, 5, 18-20",
@@ -7235,6 +7791,386 @@
       "112": 59
     },
     "three_event_cycles": 84
+  },
+  "vga_hsync": {
+    "contract": "VGA 800x600 at 60 Hz, HSYNC (sync timing only)",
+    "source": "VESA Display Monitor Timing Standard 1.0 Rev. 13, 800 x 600 at 60 Hz (DMT ID 09h)",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "HSYNC": 0
+    },
+    "rules": [
+      {
+        "rule": "hs_min",
+        "from": "HSYNC rise",
+        "to": "HSYNC fall",
+        "at": "HSYNC fall",
+        "kind": "min",
+        "limit": "PX*128*1000/1005 - 10ns",
+        "doc": "sync pulse",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          3263.7,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          3084.8
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "HSYNC rise last",
+        "end": "HSYNC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            3084.8,
+            3263.7
+          ]
+        ]
+      },
+      {
+        "rule": "hs_max",
+        "from": "HSYNC rise",
+        "to": "HSYNC fall",
+        "at": "HSYNC fall",
+        "kind": "max",
+        "limit": "PX*128*1000/995 + 10ns",
+        "doc": "sync pulse",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          3135.8
+        ],
+        "violation_ns": [
+          3315.7,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "HSYNC rise last",
+        "end": "HSYNC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            3135.8,
+            3315.7
+          ]
+        ]
+      },
+      {
+        "rule": "low_min",
+        "from": "HSYNC fall",
+        "to": "HSYNC rise",
+        "at": "HSYNC rise",
+        "kind": "min",
+        "limit": "PX*928*1000/1005 - 10ns",
+        "doc": "back porch + video + front porch",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          23166.6,
+          null
+        ],
+        "violation_ns": [
+          123.7,
+          22982.6
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "HSYNC fall last",
+        "end": "HSYNC rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            22982.6,
+            23166.6
+          ]
+        ]
+      },
+      {
+        "rule": "low_max",
+        "from": "HSYNC fall",
+        "to": "HSYNC rise",
+        "at": "HSYNC rise",
+        "kind": "max",
+        "limit": "PX*928*1000/995 + 10ns",
+        "doc": "back porch + video + front porch",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          123.7,
+          23234.7
+        ],
+        "violation_ns": [
+          23418.7,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "HSYNC fall last",
+        "end": "HSYNC rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            23234.7,
+            23418.7
+          ]
+        ]
+      }
+    ],
+    "words": 20,
+    "bounds_used": 4,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "HSYNC": 121.7
+    },
+    "event_cycles": 13,
+    "event_ns": 216.7,
+    "cycles_per_event": {
+      "HSYNC fall": 13,
+      "HSYNC rise": 13
+    },
+    "speed": [
+      {
+        "line": "HSYNC",
+        "limit_ns": 26248.7,
+        "needs_ns": 433.3,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "HSYNC": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "PX": "1s/40000000"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 492,
+      "112": 92
+    },
+    "three_event_cycles": 26
+  },
+  "vga_vsync": {
+    "contract": "VGA 800x600 at 60 Hz, VSYNC (sync timing only)",
+    "source": "VESA Display Monitor Timing Standard 1.0 Rev. 13, 800 x 600 at 60 Hz (DMT ID 09h)",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "VSYNC": 0
+    },
+    "rules": [
+      {
+        "rule": "vs_min",
+        "from": "VSYNC rise",
+        "to": "VSYNC fall",
+        "at": "VSYNC fall",
+        "kind": "min",
+        "limit": "PX*1056*4*1000/1005 - 10ns",
+        "doc": "four lines",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          105174.9,
+          null
+        ],
+        "violation_ns": [
+          121.7,
+          104954.8
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "VSYNC rise last",
+        "end": "VSYNC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            104954.8,
+            105174.9
+          ]
+        ]
+      },
+      {
+        "rule": "vs_max",
+        "from": "VSYNC rise",
+        "to": "VSYNC fall",
+        "at": "VSYNC fall",
+        "kind": "max",
+        "limit": "PX*1056*4*1000/995 + 10ns",
+        "doc": "four lines",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          121.7,
+          106030.7
+        ],
+        "violation_ns": [
+          106251.0,
+          null
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "VSYNC rise last",
+        "end": "VSYNC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            121.7
+          ],
+          [
+            106030.7,
+            106251.0
+          ]
+        ]
+      },
+      {
+        "rule": "vs_low",
+        "from": "VSYNC fall",
+        "to": "VSYNC rise",
+        "at": "VSYNC rise",
+        "kind": "min",
+        "limit": "130us",
+        "doc": "at least 130 us of the 624 lines",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          130112.7,
+          null
+        ],
+        "violation_ns": [
+          123.7,
+          129886.5
+        ],
+        "short_why": "a level of 5 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "VSYNC fall last",
+        "end": "VSYNC rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            123.7
+          ],
+          [
+            129886.5,
+            130112.7
+          ]
+        ]
+      }
+    ],
+    "words": 19,
+    "bounds_used": 3,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "VSYNC": 121.7
+    },
+    "event_cycles": 13,
+    "event_ns": 216.7,
+    "cycles_per_event": {
+      "VSYNC fall": 13,
+      "VSYNC rise": 12
+    },
+    "speed": [
+      {
+        "line": "VSYNC",
+        "limit_ns": 235064.6,
+        "needs_ns": 416.7,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "VSYNC": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "PX": "1s/40000000"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 493,
+      "112": 93
+    },
+    "three_event_cycles": 26
   },
   "ws2812": {
     "contract": "WS2812B at 800 kbit/s",

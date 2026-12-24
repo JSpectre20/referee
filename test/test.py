@@ -1561,13 +1561,14 @@ async def bus_cycles(dut, nets, devices):
     return waves, cocotb.start_soon(run())
 
 
-async def load_pair(h, program, pins, contract_name, mux, report="all"):
-    """The Player with firmware/protocols/<program>, the Referee with the compiled contracts/<name>.yaml:
-    loaded, not started (run_pair)."""
+async def load_pair(h, program, pins, contract_name, mux, report="all", equ=None):
+    """The Player with firmware/protocols/<program> (its .equ values replaced by `equ`), the Referee with the
+    compiled contracts/<name>.yaml: loaded, not started (run_pair)."""
     import contract
+    from bench import set_equ
     prog = contract.Program(contract.Contract((ROOT / "contracts" / f"{contract_name}.yaml").read_text()),
                             words=host.refasm.program_words(0), report=report)
-    img1 = assemble((ROOT / "firmware" / "protocols" / program).read_text(), 1)
+    img1 = assemble(set_equ((ROOT / "firmware" / "protocols" / program).read_text(), equ), 1)
     glob = host.refasm.global_image({p: (2, m) for p, m in pins.items()}, host.mux_config(mux))
     for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: img1}):
         await h.must(p)
@@ -2372,3 +2373,89 @@ async def hdlc_spoken_and_judged(dut):
         assert await h.must(host.pkt_lost()) == 0
     finally:
         task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def dynamixel_ping_exchange_spoken_and_judged(dut):
+    """The Player sends the published PING, hands the bus to a servo model through a direction buffer and reads
+    its status packet back; the Referee judges the bus and DIR."""
+    t = _tools_module("test_proto_dynamixel")
+    h = await start(dut)
+    p = await load_pair(h, "dynamixel.s", {0: 1, 1: 1}, "dynamixel", "0:uio4,1:uio1", report="none")
+    servo = t.Servo()
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "dir": (1, 0), "bus": (4, 1)}, [t.Buffer(), servo])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["bus"])
+        assert await run_engine(h, 0)
+        for x in t.host(t.PING_1):
+            await push_in(h, x, e=1)
+        got = []
+        for _ in range(2 * len(t.STATUS_1) + 1):
+            try:
+                got.append(await pop_out(h, e=1, timeout_us=4000))
+            except AssertionError:
+                raise AssertionError(f"OUT so far {got}; servo got {servo.packets}, errors {servo.errors}, sent {servo.sent}")
+        assert got == [v for x in t.STATUS_1 for v in (0, x)] + [1], got
+        assert servo.errors == [] and servo.sent == t.STATUS_1
+        bus, dr = waves["bus"][settled:], waves["dir"][settled:]
+        read = t.uart(bus, t.BIT)
+        assert [v for c, v in read if dr[c]] == t.PING_1 and [v for c, v in read if not dr[c]] == t.STATUS_1
+        counts = await rule_counts(h, p)
+        assert all(s["pass"] and not s["viol"] for s in counts.values()), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def flexray_spoken_and_judged(dut):
+    t = _tools_module("test_proto_flexray")
+    h = await start(dut)
+    p = await load_pair(h, "flexray_tx.s", {0: 1, 1: 1}, "flexray", "0:uio0,1:uio1", report="none")
+    waves, task = await bus_cycles(dut, {"txd": (0, 1), "txen": (1, 1)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["txd"])
+        assert await run_engine(h, 0)
+        for _ in range(3):
+            await push_in(h, 0x00, e=1)
+            assert await pop_out(h, e=1, timeout_us=200) == 0
+        await ClockCycles(dut.clk, 40 * 24)
+        assert t.decode(waves["txd"][settled:], waves["txen"][settled:]) == [((3, 0, 7, 0, 0), [])] * 3
+        counts = await rule_counts(h, p)
+        assert not any(s["viol"] for s in counts.values()), counts
+        assert all(counts[r]["pass"] for r in ("low_max", "high_max", "tss_min")), counts
+        assert await h.must(host.pkt_lost()) == 0
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def vga_sync_spoken_and_judged(dut):
+    """Shortened frames (36 lines, the same code with fewer lines before VSYNC): HSYNC judged in one pass, VSYNC in
+    its own (its edges come with HSYNC's)."""
+    t = _tools_module("test_proto_vga_sync")
+    h = await start(dut)
+    for contract_name, mux, checks in (("vga_hsync", "0:uio0", ("low_min", "low_max")),
+                                       ("vga_vsync", "0:uio1", ("vs_min", "vs_max", "vs_low"))):
+        p = await load_pair(h, "vga_sync.s", {0: 1, 1: 1}, contract_name, mux, report="none", equ=t.SHORT)
+        waves, task = await bus_cycles(dut, {"hs": (0, 0), "vs": (1, 0)}, [])
+        try:
+            assert await run_engine(h, 1)
+            await ClockCycles(dut.clk, 1000)
+            settled = len(waves["hs"])
+            assert await run_engine(h, 0)
+            await ClockCycles(dut.clk, 3 * 36 * 1584)
+            assert t.decode(waves["hs"][settled:], waves["vs"][settled:])[:1] == [(36, 4)]
+            counts = await rule_counts(h, p)
+            assert not any(s["viol"] for s in counts.values()), counts
+            assert all(counts[r]["pass"] for r in checks), counts
+            assert await h.must(host.pkt_lost()) == 0
+        finally:
+            task.cancel()
+        await h.must(host.pkt_run(False, 0))  # both halted: the next pass loads new images
+        await h.must(host.pkt_run(False, 1))
+

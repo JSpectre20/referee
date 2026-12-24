@@ -93,6 +93,8 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | dht22_turnaround | 4 | 4 | 4 | 4 | 24 | 4 | 24 | 48 |
 | dmx512 | 5 | 5 | 5 | 5 | 35 | 7 | 21 | 42 |
 | dshot | 7 | 7 | 7 | 7 | 35 | 11 | 21 | 42 |
+| dynamixel | 5 | 5 | 5 | 5 | 36 | 6 | 17 | 34 |
+| flexray | 6 | 6 | 6 | 6 | 41 | 7 | 21 | 42 |
 | hdlc | 3 | 3 | 0 | 1 | 34 | 3 | 17 | 34 |
 | i2c_fast | 7 | 7 | 4 | 6 | 69 | 12 | 36 | 72 |
 | i2c_standard | 7 | 7 | 6 | 7 | 69 | 12 | 36 | 72 |
@@ -112,6 +114,8 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | uart | 2 | 2 | 2 | 2 | 22 | 3 | 16 | 32 |
 | usb_ls | 4 | 4 | 4 | 4 | 24 | 5 | 17 | 34 |
 | usb_ls_eop | 8 | 8 | 8 | 8 | 53 | 12 | 42 | 84 |
+| vga_hsync | 4 | 4 | 4 | 4 | 20 | 4 | 13 | 26 |
+| vga_vsync | 3 | 3 | 3 | 3 | 19 | 3 | 13 | 26 |
 | ws2812 | 5 | 5 | 5 | 5 | 28 | 7 | 21 | 42 |
 
 ### Reading a row safely
