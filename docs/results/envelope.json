@@ -2130,7 +2130,7 @@
         "can_pass": true,
         "pass_ns": [
           82763.5,
-          null
+          136352.1
         ],
         "violation_ns": [
           89.6,
@@ -2138,11 +2138,17 @@
         ],
         "short_why": "the order of edges within 3 cycles on two lines is not known",
         "clear_ns": 116.3,
-        "needs": [],
+        "needs": [
+          "BUS rise -> DIR fall at least 101.6 ns",
+          "BUS rise -> DIR fall at most 25935.3 ns"
+        ],
         "start": "DIR fall last",
         "end": "BUS fall first",
         "while_levels": [],
-        "when": [],
+        "when": [
+          "BUS rise before DIR fall",
+          "BUS rise -> DIR fall at most BIT*3/2"
+        ],
         "unpromised_ns": [
           [
             null,
@@ -2151,23 +2157,27 @@
           [
             82514.8,
             82763.5
+          ],
+          [
+            136352.1,
+            null
           ]
         ]
       }
     ],
-    "words": 36,
-    "bounds_used": 6,
+    "words": 43,
+    "bounds_used": 8,
     "never_violation": [],
     "warnings": [],
     "short_ns": {
       "BUS": 138.3,
       "DIR": 121.7
     },
-    "event_cycles": 17,
-    "event_ns": 283.3,
+    "event_cycles": 24,
+    "event_ns": 400.0,
     "cycles_per_event": {
       "BUS rise": 16,
-      "BUS fall": 17,
+      "BUS fall": 24,
       "DIR fall": 17,
       "DIR rise": 13
     },
@@ -2175,7 +2185,7 @@
       {
         "line": "BUS",
         "limit_ns": 33710.9,
-        "needs_ns": 550.0,
+        "needs_ns": 666.7,
         "keeps_up": true
       }
     ],
@@ -2200,10 +2210,10 @@
     "bound_capacity": 16,
     "min_pad_ns": 75.0,
     "free_words": {
-      "512": 476,
-      "112": 76
+      "512": 469,
+      "112": 69
     },
-    "three_event_cycles": 34
+    "three_event_cycles": 48
   },
   "flexray": {
     "contract": "FlexRay static frame transmitter, 2.5 Mbit/s (TxD, TxEN)",

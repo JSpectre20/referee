@@ -485,7 +485,11 @@ direction handover, receive. Start the Player first.
 `contracts/dynamixel.yaml` judges the bus and DIR from the [ROBOTIS e-Manual](https://emanual.robotis.com/docs/en/dxl/x/xl430-w250/):
 every bit within the XL430-W250 page's 3 % baud error, the last stop bit driven to its end before DIR falls, and the
 servo's Return Delay Time after the release (register 9 = 50: 100 us, less one bit for where the servo counts from;
-the default 500 us is beyond the range). The test's servo model answers a PING; the published PING and status packets
+the default 500 us is beyond the range). The servo counts from the packet's end and no source bounds how late a
+controller may let go, so the reply is judged only after a prompt release (DIR within 1.5 bits of the rise into the
+last stop bit) and only at its first start bit: after a late release, or when the last byte's top bit is 1, it gets
+no answer rather than a wrong one. Set the Return Delay Time to 10 us or more: a servo 3 % fast could otherwise
+answer before the bus is released. The test's servo model answers a PING; the published PING and status packets
 of the [Protocol 2.0 page](https://emanual.robotis.com/docs/en/dxl/protocol2/) come out bit for bit, CRC-16 matches all
 four published packets, and sigrok's uart reads both directions.
 

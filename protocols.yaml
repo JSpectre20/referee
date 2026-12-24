@@ -324,6 +324,7 @@ protocols:
     not_judged:
       - {rule: packet content, why: header length stuffing and CRC are read by the test's decoder}
       - {rule: maximum of a high level, why: idle has no bound}
+      - {rule: the servo's reply after a late release or a last byte ending in 1, why: the servo counts from the packet's end; no answer rather than a wrong one}
     beyond_range:
       - {rule: byte-to-byte limit within a packet, us: 1500}
       - {rule: default Return Delay Time (register 9 = 250), us: 500}
