@@ -558,9 +558,10 @@ is where the AI's part is stated.
   the bus, and the Referee gave 10 PASS. No real device and no independent capture yet. That bitstream was
   built from the RTL of commit 7cabaec (the RTL on `main`), not from the freeze design (609cd9f, which adds the
   read-only `missed` register); the wired run will use a build from the freeze RTL. The held-out round has not run yet (the draw is on 5 January).
-- The chip on `main` is RTL v1 slices 1-10 (since 10 December, run 48285742617, below) with its programs
-  in two SRAM macros (since 11 and 12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run
-  48974092481); the fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
+- The chip on `main` is RTL v1 with all 11 slices (slice 11 since 17 December, run 49918900436: +2.34 ns, 56.8%;
+  slices 1-10 since 10 December, run 48285742617, below) with its programs in two SRAM macros (since 11 and
+  12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run 48974092481); the fallback
+  is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
   44425384876). Slices 1-10 were built in turn: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests

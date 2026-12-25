@@ -85,6 +85,11 @@ class Chip(host.Referee):
         if cmd == 0x5A:
             m.stats_clear(b)
             return ok(b)
+        if cmd == 0x4C:  # LOST (b = 1: clear it)
+            lost = m.ref.lost
+            if b:
+                m.lost_clear()
+            return ok(lost)
         if cmd == 0x44:
             slots = [m.verdict_pop() for _ in range(min(8, len(m.ref.fifo_v)))]
             return ok(len(slots), b"".join(bytes([s >> 8, s & 0xFF]) for s in slots))
@@ -373,10 +378,37 @@ def test_load2_fresh_saves_the_old_counts_then_clears_them(monkeypatch, capsys, 
     assert all(not any(c.values()) for c in counts.values()), counts
     assert all(not any(host.read_stats(chip, k).values()) for k in range(refasm.BOUNDS))
     out = capsys.readouterr().out
-    assert "fresh session: every stats slot cleared; the counts before: slot 0 {'pass': " in out
+    assert "fresh session: the counts before: slot 0 {'pass': " in out and "; LOST 0" in out
+    assert "fresh session: every stats slot and LOST cleared; 0 queued verdict slots drained" in out
     entries = [json.loads(x) for x in log.read_text().splitlines()]
     assert [e["event"] for e in entries] == ["previous_counts", "start"]
-    assert entries[0]["slots"]["0"]["pass"] > 0 and entries[1]["session"] == entries[0]["session"] + 1
+    assert entries[0]["slots"]["0"]["pass"] > 0 and entries[0]["lost"] == 0
+    assert entries[1]["session"] == entries[0]["session"] + 1
+
+
+def test_load2_fresh_prints_the_old_counts_before_a_refused_run(monkeypatch, capsys):
+    """Without --log, the counts before are printed before anything is cleared: a RUN refused afterwards (which
+    stops load2 before its notes) cannot lose them."""
+    chip, _ = monitor()
+    chip.frame(LEGAL)
+    chip.refuse_run = True
+    with pytest.raises(SystemExit, match="RUN of engine 1 refused"):
+        cli(monkeypatch, chip, "load2", *pair(DSHOT), "--run", "--fresh")
+    out = capsys.readouterr().out
+    assert "fresh session: the counts before: slot 0 {'pass': " in out
+
+
+def test_load2_fresh_clears_lost_and_drains_the_old_verdicts(monkeypatch, capsys):
+    """LOST and the verdicts the program before left queued belong to it too (O56 saw 8 verdicts and LOST 5 left)."""
+    chip, _ = monitor(report="all")
+    chip.frame(LEGAL)
+    chip.m.ref.lost = 5
+    queued = len(chip.m.ref.fifo_v)
+    assert queued
+    cli(monkeypatch, chip, "load2", *pair(DSHOT), "--fresh")
+    assert chip.m.ref.lost == 0 and not chip.m.ref.fifo_v
+    out = capsys.readouterr().out
+    assert "; LOST 5" in out and f"LOST cleared; {queued} queued verdict slots drained" in out
 
 
 SMBUS = ("contracts/smbus.yaml", "firmware/engine/i2c_controller.s", "--pin1", "2:od,3:od", "--mux", "0:uio3,1:uio2")
@@ -402,6 +434,32 @@ def test_load2_assembles_a_listed_pair_with_its_catalog_timings(monkeypatch, cap
     mine, _ = host.assemble(src, equ={**smbus.TIMING, "TSU": "6000ns"}, engine=host.PLAYER)
     assert chip.m.eng[1].img[:len(mine)] == list(mine) and mine != bench
     assert "TSU=6000ns (protocols.yaml, smbus and --equ)" in capsys.readouterr().out
+
+I2C_PLAYER = ROOT / "firmware" / "engine" / "i2c_controller.s"
+
+
+@pytest.mark.parametrize("referee", ["contracts/i2c_fast.yaml", "contracts/i2c_standard.yaml",
+                                     "firmware/engine/i2c_setup_referee.s"])
+def test_load2_lends_smbus_timings_to_no_other_i2c_pair(monkeypatch, capsys, referee):
+    """SMBus is the only entry that speaks i2c_controller.s; its slow TLOW, THIGH and TSU are for its own contract.
+    Any other Referee with this Player (the datasheet's example, the board demo) gets the source's 400 kHz values."""
+    plain, _ = host.assemble(I2C_PLAYER.read_text(), engine=host.PLAYER)
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", ROOT / referee, I2C_PLAYER, *SMBUS[2:])
+    assert chip.m.eng[1].img[:len(plain)] == list(plain)
+    assert "Player .equ" not in capsys.readouterr().out
+
+
+def test_load2_equ_on_a_pair_not_in_the_catalog(monkeypatch, capsys):
+    src = ROOT / "firmware" / "engine" / "uart_tx.s"
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", SPI, src, "--pin1", "0:pp", "--equ", "BIT=1s/9600")
+    mine, _ = host.assemble(src.read_text(), equ={"BIT": "1s/9600"}, engine=host.PLAYER)
+    assert chip.m.eng[1].img[:len(mine)] == list(mine)
+    assert "Player .equ BIT=1s/9600 (--equ)" in capsys.readouterr().out
+
 
 def test_an_unlisted_pair_starts_the_player_first_with_a_warning():
     order, why = host.start_order("contracts/spi.yaml", "mine.s")

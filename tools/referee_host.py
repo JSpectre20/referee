@@ -43,8 +43,10 @@ that pin would be blinded by it (tools/health.py). protocols.yaml has the order 
 --start-order overrides it, for a Player that sends its first edges by itself. A contract streams only
 verdicts that are not PASS (--report nonpass); the counters (`stats`) are complete either way.
 The counters keep counting across a load and a RUN, so a slot may still hold the counts of the program before:
-`load2 --fresh` prints them (and logs them with --log), then clears every slot. A pair listed in protocols.yaml
-is assembled with its `equ` (SMBus: TLOW, THIGH, TSU); --equ overrides a value. load2 names both programs it
+`load2 --fresh` prints them and LOST (and logs them with --log) before it clears anything, then clears every slot
+and LOST and drains the verdicts the program before left queued. A pair listed in protocols.yaml with this contract
+and this Player is assembled with that entry's `equ` (SMBus: TLOW, THIGH, TSU); any other pair, e.g. the I2C
+contracts with the same Player, gets the source's own values. --equ overrides a value. load2 names both programs it
 loaded and their image CRCs.
 If either RUN fails, load2 attempts to halt both engines and release their pins by rewriting the
 first global word unchanged. If communication fails, check the reported state before using the bus.
@@ -361,16 +363,17 @@ START_ORDERS = ("player-first", "referee-first")
 SETTLE_S = 0.001  # from the first RUN to the second: the first program sets its pins in well under this
 
 
-def catalog_entry(referee_source, player_source, index=None):
+def catalog_entry(referee_source, player_source, index=None, exact=False):
     """-> protocols.yaml's entry for this pair of programs (the Player's source, and the contract if more than one
-    entry speaks that source), or None."""
+    entry speaks that source), or None. exact: the contract's file name must match too (for the entry's `equ`: the
+    only entry that speaks a Player must not lend its timings to another contract)."""
     import yaml
 
     root = Path(__file__).resolve().parent.parent
     entries = yaml.safe_load((root / "protocols.yaml").read_text())["protocols"] if index is None else index
     names = Path(referee_source).name, Path(player_source).name
     found = [p for p in entries if Path(p["speaks"]).name == names[1]]
-    found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 else [])
+    found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 and not exact else [])
     return found[0] if found else None
 
 
@@ -391,18 +394,33 @@ def read_stats(ref, slot):
     return {n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)}
 
 
+FRESH_DRAIN_PACKETS = 8  # drains of up to 8 verdicts each; the engines are halted, so the FIFO cannot refill
+
+
 def fresh_session(ref, log_path=None):
-    """Read every stats slot of the Referee, keep the counts that are not all 0 (printed, and in the log if there is
-    one), then clear every slot: the counters outlive a load and a RUN, so a new program's rule would otherwise show
-    the counts of the slot's previous owner. -> {slot: counts} as read."""
+    """Read every stats slot of the Referee and LOST, print the counts that are not all 0 (and log them if there is a
+    log) BEFORE clearing anything, so a RUN refused later cannot lose them; then clear every slot and LOST and drain
+    the verdicts left queued (bounded). The counters outlive a load and a RUN, so a new program's rule would otherwise
+    show the counts of the slot's previous owner. -> ({slot: counts}, lost, verdicts drained, FIFO seen empty)."""
     before = {k: c for k in range(refasm.BOUNDS) if any((c := read_stats(ref, k)).values())}
+    lost = ref.must(pkt_lost())
+    print("fresh session: the counts before: " + ("; ".join(f"slot {k} {c}" for k, c in before.items()) or "all 0")
+          + f"; LOST {lost}", flush=True)
     if log_path:
         import health
 
-        health.Log(log_path).write("previous_counts", slots={str(k): c for k, c in before.items()})
+        health.Log(log_path).write("previous_counts", slots={str(k): c for k, c in before.items()}, lost=lost)
     for k in range(refasm.BOUNDS):
         ref.must(pkt_stats_clear(k))
-    return before
+    ref.must(pkt_lost(clear=True))
+    drained, empty = 0, False
+    for _ in range(FRESH_DRAIN_PACKETS):
+        n, _rest = ref.must(pkt_drain())
+        drained += n
+        if not n:
+            empty = True
+            break
+    return before, lost, drained, empty
 
 
 def _stop_pair(ref, glob):
@@ -676,7 +694,8 @@ def main(argv=None):
     l2.add_argument("--equ", action="append", default=[],
                     help="override a .equ of the Player, after protocols.yaml's for this pair, e.g. TLOW=5100ns")
     l2.add_argument("--fresh", action="store_true",
-                    help="a new measurement session: print (and --log) the Referee's counts, then clear every stats slot")
+                    help="a new measurement session: print (and --log) the Referee's counts and LOST, then clear them "
+                         "and drain the queued verdicts")
     for p in (ld, l2):
         p.add_argument("--report", choices=("all", "nonpass", "none"),
                        help="which verdicts a contract streams (default nonpass; the counters are complete in any case)")
@@ -780,12 +799,12 @@ def main(argv=None):
                 raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
             else:
                 img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
-            entry = catalog_entry(args.referee_source, args.player_source)
+            entry = catalog_entry(args.referee_source, args.player_source, exact=True)
             listed = dict((entry or {}).get("equ") or {})
             equ = {**listed, **dict(x.split("=", 1) for x in args.equ)}
             img1, n1 = assemble(Path(args.player_source).read_text(), equ=equ, engine=PLAYER)
             if equ:
-                whence = [f"protocols.yaml, {entry['id']}"] * bool(listed) + ["--equ"] * bool(args.equ)
+                whence = ([f"protocols.yaml, {entry['id']}"] if listed else []) + (["--equ"] if args.equ else [])
                 n1.append("Player .equ " + ", ".join(f"{k}={v}" for k, v in equ.items()) + f" ({' and '.join(whence)})")
             pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
             glob = refasm.global_image(pins, mux_config(args.mux))
@@ -794,9 +813,10 @@ def main(argv=None):
             n1.append(f"loaded: Referee {args.referee_source} (image crc16 {refasm.crc16(img0):04x}), "
                       f"Player {args.player_source} (image crc16 {refasm.crc16(img1):04x})")
             if args.fresh:
-                before = fresh_session(ref, args.log)
-                n1.append("fresh session: every stats slot cleared; the counts before: "
-                          + ("; ".join(f"slot {k} {c}" for k, c in before.items()) or "all 0"))
+                _, _, drained, empty = fresh_session(ref, args.log)
+                n1.append(f"fresh session: every stats slot and LOST cleared; {drained} queued verdict slots drained"
+                          + ("" if empty else f" (the FIFO was not seen empty after {FRESH_DRAIN_PACKETS} drains: "
+                                              "`drain` before RUN)"))
             else:
                 n1.append("the stats slots keep their counts across this load (--fresh starts them from 0)")
             if args.run:
