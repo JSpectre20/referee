@@ -4,13 +4,11 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (12 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
-(each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
-pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
-gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
-Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
-Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
-at the RTL freeze. Simulated, gate-level simulated and hardened; run once on an FPGA board (19 December), not yet as a chip.*
+*Status of this page (24 December 2026): this is the freeze design, the chip to be submitted (RTL
+freeze on 30 December). Hardened in run 50905303570: 60 MHz with +2.098 ns of setup slack at the
+slow corner, hold +0.1345 ns, 57.0% of the core, DRC / LVS / antenna clean, precheck, and gate-level
+tests from all five power-up starts (all X, all 0, all 1, two random seeds). Simulated, gate-level
+simulated and hardened; an earlier RTL ran once on an FPGA board (19 December); not yet run as a chip.*
 
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
@@ -29,9 +27,10 @@ is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (
 page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
 and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
-bus the Player drives.
+bus the Player drives. 24 protocols are written as Player firmware, each with a timing contract
+that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
 
-- **A 24-instruction timing engine** (each engine) with a 512-word program (chip parameters;
+- **A 30-instruction timing engine** (each engine, ISA v1.0) with a 512-word program (chip parameters;
   smaller test variants exist; image format 6), held in an IHP 512 x 16 SRAM per engine
   (`src/pmem.v`; the SRAM is addressed one cycle ahead, so fetch timing is unchanged). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
@@ -43,7 +42,7 @@ bus the Player drives.
   at one instant. The trigger edge sets that instant, and edges too close to it to order are
   flagged (ORD).
 - **A three-valued verdict block**: `judge` compares a measured interval with a bound written
-  in ns and answers PASS, VIOLATION or INDETERMINATE. For any two edges of one snapshot (rise, fall
+  in ns and answers PASS, VIOLATION or INDETERMINATE (CAN'T TELL). For any two edges of one snapshot (rise, fall
   or last, the same pin or two pins) the answer is proved sound by formal proofs
   (`formal/interval.sby`), under the assumptions in `docs/verdict.md`. A PASS means the true interval between the pads' switching
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
@@ -53,6 +52,16 @@ bus the Player drives.
   poisoned), and a FIFO streams them (all, or only the non-PASS ones) to the host.
   The **G pin** (global word 7) pulses a chosen unowned pin for every non-PASS verdict (or
   every VIOLATION), so a scope or logic analyser can trigger on it.
+- **More reasons to say CAN'T TELL, never a wrong verdict** (ISA v1): each bound is a band
+  (a stored end and a width, in 1/16 cycle), so a guard band declared for slow edges is part of the
+  bound. PASS and VIOLATION must each clear the whole band by the 2-cycle measurement uncertainty;
+  anything else is CAN'T TELL. A timestamp next to a level of SHORT cycles or less is flagged; a
+  trigger edge within TWIN cycles of another channel's edge sets flag W, so a program can skip that
+  event (SHORT and TWIN are configuration words of the image). Snapshots wait in a queue of depth 2;
+  a capture that finds no free slot is counted in LOST. The engine is poisoned at RUN, by `desync`,
+  and when the snapshot after a lost capture becomes the current one, and stays poisoned until
+  `resync`: meanwhile every reporting `judge` answers CAN'T TELL and counts only in its own counter.
+  The counters keep counting across RUN until the host clears them (`5A`).
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.

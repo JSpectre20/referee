@@ -12,7 +12,6 @@
 .clock_hz 60e6
 .equ TX 0
 .equ CELL 521
-.equ OFF 228                    ; 7/16 of a cell
 .equ PULSE 98                   ; 3/16 of a cell
 
         set  TX, 0
