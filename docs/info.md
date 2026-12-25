@@ -60,8 +60,8 @@ that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
   event (SHORT and TWIN are configuration words of the image). Snapshots wait in a queue of depth 2;
   a capture that finds no free slot is counted in LOST. The engine is poisoned at RUN, by `desync`,
   and when the snapshot after a lost capture becomes the current one, and stays poisoned until
-  `resync`: meanwhile every `judge` answers CAN'T TELL and counts only in its own counter. The
-  counters keep counting across RUN until the host clears them (`5A`).
+  `resync`: meanwhile every reporting `judge` answers CAN'T TELL and counts only in its own counter.
+  The counters keep counting across RUN until the host clears them (`5A`).
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.

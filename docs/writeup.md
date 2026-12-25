@@ -55,7 +55,7 @@ until 26 November, now the Referee half of the two-engine chip below):
  4 judge channels (ui_in[4..7]) ──> edge timestamps ──> snapshot ──> verdict block ──> FIFO + stats
 ```
 
-- **A timing engine.** 30 instructions; every one takes exactly one clock cycle except the three
+- **A timing engine.** 24 instructions; every one takes exactly one clock cycle except the three
   waits, and a `set` changes its pin exactly one cycle later. Two deadline registers keep schedules
   free of drift: one for the schedule, one for timeouts. UART, SPI and I2C controllers are 16 to 63
   words of firmware in a 64-word memory.
