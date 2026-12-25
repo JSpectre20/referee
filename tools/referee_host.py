@@ -283,20 +283,28 @@ SPI_DATA, SPI_END = 0x00, 0xFF  # a data byte follows / end of frame: CS high
 
 def pin_config(spec, e=REFEREE):
     """'0:pp,1:od' -> {pin: (owner e + 1, mode 1 push-pull / 2 open-drain)}."""
+    import re
+
     modes = {"pp": 1, "od": 2}
     pins = {}
     for item in filter(None, (spec or "").split(",")):
-        p, m = item.split(":")
-        pins[int(p)] = (e + 1, modes[m])
+        m = re.fullmatch(r"(\d+):(pp|od)", item.strip())
+        if not m or int(m[1]) > 15:
+            raise HostError(f"pin {item!r}: expected PIN:MODE with PIN 0-15 and MODE pp or od, e.g. 2:od")
+        pins[int(m[1])] = (e + 1, modes[m[2]])
     return pins
 
 
 def mux_config(spec):
     """'0:uio3,1:uio2' -> the 4 judge-channel sources (0 = ui_in[4 + ch], 1 + k = uio_in[k])."""
+    import re
+
     mux = [0, 0, 0, 0]
     for item in filter(None, (spec or "").split(",")):
-        ch, src = item.split(":")
-        mux[int(ch)] = 0 if src == "ui" else 1 + int(src.removeprefix("uio"))
+        m = re.fullmatch(r"([0-3]):(ui|uio[0-7])", item.strip())
+        if not m:
+            raise HostError(f"--mux {item!r}: expected CHANNEL:SOURCE with CHANNEL 0-3 and SOURCE ui or uio0-uio7, e.g. 0:uio3")
+        mux[int(m[1])] = 0 if m[2] == "ui" else 1 + int(m[2][3:])
     return mux
 
 
@@ -339,9 +347,11 @@ def load_engine_packets(img, e):
 def parse_equ(items):
     """['NAME=value', ...] (--equ) -> {NAME: value}; a malformed item is a HostError (a clean message), before any
     packet is sent."""
-    bad = [x for x in items if "=" not in x or not x.split("=", 1)[0].strip()]
+    import re
+
+    bad = [x for x in items if not re.fullmatch(r"[A-Za-z_]\w*=\S+", x)]
     if bad:
-        raise HostError(f"--equ {bad[0]!r}: expected NAME=value, e.g. TLOW=5100ns")
+        raise HostError(f"--equ {bad[0]!r}: expected NAME=value (one word, no spaces), e.g. TLOW=5100ns")
     return dict(x.split("=", 1) for x in items)
 
 
@@ -394,6 +404,19 @@ def catalog_entry(referee_source, player_source, index=None, exact=False):
     return found[0] if found else None
 
 
+def catalog_twins(referee_source, player_source, index=None):
+    """-> the protocols.yaml entries with `equ` whose two file names are these programs' names, when the programs are
+    not that entry's own files (a copy kept elsewhere): load2 says their catalog timings were not applied."""
+    import yaml
+
+    if catalog_entry(referee_source, player_source, index, exact=True):
+        return []
+    root = Path(__file__).resolve().parent.parent
+    entries = yaml.safe_load((root / "protocols.yaml").read_text())["protocols"] if index is None else index
+    names = Path(referee_source).name, Path(player_source).name
+    return [p for p in entries if p.get("equ") and (Path(p["contract"]).name, Path(p["speaks"]).name) == names]
+
+
 def start_order(referee_source, player_source, index=None):
     """-> (order, why) for a pair of programs: protocols.yaml's `start` if the pair is listed there, else the
     Player first."""
@@ -418,10 +441,11 @@ FIFO_BYTES = 4  # each engine's IN and OUT FIFO (src/engine.v); they survive HAL
 PARK_SOURCE = "        pull\n        pull\n        pull\n        pull\npark:   jmp  park\n"
 
 
-def park_engines(ref):
+def park_engines(ref, out=None):
     """Discard both engines' queued IN bytes (old commands a new program would take as its own) and save their OUT
     bytes (old replies it would hand back as its first): load the parking program into both engines with no pins
     assigned, RUN and HALT each, then pop OUT until NAK. The caller has halted both and loads the real programs after.
+    `out` ({}) is filled byte by byte as they are popped, so a caller still has the bytes popped before a link failure.
     -> ({engine: [OUT bytes]}, the parking global config)."""
     glob = refasm.global_image()  # no pin has an owner: nothing is driven while parked
     imgs = {e: assemble(PARK_SOURCE, engine=e)[0] for e in (REFEREE, PLAYER)}
@@ -431,7 +455,7 @@ def park_engines(ref):
         if not ref.transact(pkt_run(True, e))[0]:
             raise HostError(f"RUN of the parking program on engine {e} refused: {decode_status(ref.must(pkt_status(e=e)))}")
         ref.must(pkt_run(False, e))
-    out = {}
+    out = {} if out is None else out
     for e in (REFEREE, PLAYER):
         out[e] = []
         for _ in range(FIFO_BYTES + 1):
@@ -449,14 +473,15 @@ def fresh_session(ref, log_path=None):
     Referee, LOST and the missed flags (a Referee RUN clears them) and print them (and log them if there is a log)
     BEFORE clearing anything; park both engines (park_engines: queued IN bytes discarded, OUT bytes popped, printed and
     logged); then clear every slot and LOST and drain the verdicts left queued (bounded). If a step fails: both engines
-    halted, pins released, HostError (the caller loads and starts nothing). -> (drained verdict slots, FIFO seen empty)."""
+    halted, pins released, HostError (the caller loads and starts nothing); OUT bytes popped before a failure are in
+    the error and the log (event previous_out, partial). -> (drained verdict slots, FIFO seen empty)."""
     glob = refasm.global_image()
     log = None
     if log_path:
         import health
 
         log = health.Log(log_path)
-    step = "halt"
+    step, out = "halt", {}
     try:
         for e in (PLAYER, REFEREE):
             ref.must(pkt_run(False, e))
@@ -469,7 +494,7 @@ def fresh_session(ref, log_path=None):
         if log:
             log.write("previous_counts", slots={str(k): c for k, c in before.items()}, lost=lost, missed=missed)
         step = "park both engines"
-        out, glob = park_engines(ref)
+        glob = park_engines(ref, out)[1]
         print("fresh session: queued IN bytes discarded (pending commands); OUT bytes left by the program before: "
               + ("; ".join(f"engine {e} {bytes(b).hex(' ') or 'none'}" for e, b in out.items())), flush=True)
         if log:
@@ -486,8 +511,16 @@ def fresh_session(ref, log_path=None):
                 empty = True
                 break
     except (HostError, OSError, KeyboardInterrupt) as exc:
+        saved = ""
+        if step == "park both engines" and any(out.values()):
+            # popped before the failure: these bytes are no longer in the chip, so print and log them now
+            saved = "; OUT bytes popped before the failure (no longer in the chip): " + "; ".join(
+                f"engine {e} " + (bytes(out[e]).hex(" ") or "none" if e in out else "not reached (still in the chip)")
+                for e in (REFEREE, PLAYER))
+            if log:
+                log.write("previous_out", out={str(e): out.get(e) for e in (REFEREE, PLAYER)}, partial=True)  # None: not reached
         result = _stop_pair(ref, glob)
-        raise HostError(f"fresh session failed ({step}): {str(exc) or 'interrupted'}. {result}; "
+        raise HostError(f"fresh session failed ({step}): {str(exc) or 'interrupted'}{saved}. {result}; "
                         "the new programs were not loaded or started") from exc
     return drained, empty
 
@@ -728,6 +761,53 @@ def log_start(path, contract_path, **fields):
         log.write("start", contract=health.Watched(contract_path).name, **fields)
 
 
+def prepare_load2(args):
+    """load2's arguments -> the images, notes, global config and start order, or a HostError: nothing is sent first."""
+    if not math.isfinite(args.settle_ms) or args.settle_ms < 0:
+        raise HostError(f"--settle-ms {args.settle_ms:g}: must be finite and nonnegative")
+    is_contract = args.referee_source.endswith((".yaml", ".yml"))
+    if is_contract:
+        img0, n0 = contract_image(args.referee_source, report=args.report or "nonpass")
+        n0.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
+    elif args.report:
+        raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
+    else:
+        img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
+    entry = catalog_entry(args.referee_source, args.player_source, exact=True)
+    listed = dict((entry or {}).get("equ") or {})
+    equ = {**listed, **parse_equ(args.equ)}
+    img1, n1 = assemble(Path(args.player_source).read_text(), equ=equ, engine=PLAYER)
+    if equ:
+        whence = ([f"protocols.yaml, {entry['id']}"] if listed else []) + (["--equ"] if args.equ else [])
+        n1.append("Player .equ " + ", ".join(f"{k}={v}" for k, v in equ.items()) + f" ({' and '.join(whence)})")
+    for twin in catalog_twins(args.referee_source, args.player_source):
+        n1.append(f"not the repository's {twin['id']} files: its catalog timings were not applied")
+    pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
+    glob = refasm.global_image(pins, mux_config(args.mux))
+    order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
+    return dict(is_contract=is_contract, img0=img0, img1=img1, n0=n0, n1=n1, glob=glob, order=order, why=why)
+
+
+def prepare_load(args):
+    """load's arguments -> {img, notes, pkts}, or a HostError: nothing is sent first."""
+    e = args.engine
+    equ = parse_equ(args.equ)
+    if args.source.endswith((".yaml", ".yml")):
+        if e != REFEREE or equ:
+            raise HostError("a contract is a program for the Referee (engine 0), without --equ")
+        img, notes = contract_image(args.source, report=args.report or "nonpass")
+        notes.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
+    elif args.report:
+        raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
+    else:
+        img, notes = assemble(Path(args.source).read_text(), equ=equ, engine=e)
+    if args.keep_global:
+        pkts = load_engine_packets(img, e)
+    else:
+        pkts = load_packets(refasm.global_image(pin_config(args.pin, e), mux_config(args.mux)), img, e)
+    return dict(img=img, notes=notes, pkts=pkts)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--port", required=True)
@@ -794,6 +874,12 @@ def main(argv=None):
     sp.add_argument("data", type=hexb, nargs="+")
     args = ap.parse_args(argv)
 
+    try:  # every argument checked and every image built BEFORE the port is opened and anything is sent
+        prep = prepare_load2(args) if args.cmd == "load2" else prepare_load(args) if args.cmd == "load" else None
+    except (HostError, refasm.AsmError) as exc:
+        sys.exit(str(exc))
+    except OSError as exc:  # a missing or unreadable firmware or contract file
+        sys.exit(f"{exc.filename or 'file'}: {exc.strerror or exc}")
     ref = Referee(args.port, engine=args.engine)
     e = args.engine
     try:
@@ -861,23 +947,7 @@ def main(argv=None):
             ref.must(pkt_stats_clear(args.slot))  # the Referee's stats, as `stats`
             print(f"stats slot {args.slot} cleared")
         elif args.cmd == "load2":
-            is_contract = args.referee_source.endswith((".yaml", ".yml"))
-            if is_contract:
-                img0, n0 = contract_image(args.referee_source, report=args.report or "nonpass")
-                n0.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
-            elif args.report:
-                raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
-            else:
-                img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
-            entry = catalog_entry(args.referee_source, args.player_source, exact=True)
-            listed = dict((entry or {}).get("equ") or {})
-            equ = {**listed, **parse_equ(args.equ)}
-            img1, n1 = assemble(Path(args.player_source).read_text(), equ=equ, engine=PLAYER)
-            if equ:
-                whence = ([f"protocols.yaml, {entry['id']}"] if listed else []) + (["--equ"] if args.equ else [])
-                n1.append("Player .equ " + ", ".join(f"{k}={v}" for k, v in equ.items()) + f" ({' and '.join(whence)})")
-            pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
-            glob = refasm.global_image(pins, mux_config(args.mux))
+            is_contract, img0, img1, n0, n1, glob = (prep[k] for k in ("is_contract", "img0", "img1", "n0", "n1", "glob"))
             if args.fresh:
                 drained, empty = fresh_session(ref, args.log)
                 n1.append(f"fresh session: both engines parked, every stats slot and LOST cleared; {drained} queued "
@@ -888,29 +958,16 @@ def main(argv=None):
                           "load: the new program takes old bytes as its own (--fresh starts from 0 and empty)")
             for p in load_system_packets(glob, {REFEREE: img0, PLAYER: img1}):
                 ref.must(p)
-            n1.append(f"loaded: Referee {args.referee_source} (image crc16 {refasm.crc16(img0):04x}), "
-                      f"Player {args.player_source} (image crc16 {refasm.crc16(img1):04x})")
+            n1.append(f"loaded: Referee {args.referee_source}, Player {args.player_source}; "
+                      f"image crc16 referee {refasm.crc16(img0):04x} player {refasm.crc16(img1):04x}")
             if args.run:
-                order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
+                order, why = prep["order"], prep["why"]
                 start_both(ref, order, args.settle_ms / 1000, glob=glob)
                 n1.append(f"started {order} ({why})")
                 log_start(args.log, args.referee_source if is_contract else None, order=order, crc=refasm.crc16(img0))
             print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))
         else:
-            equ = parse_equ(args.equ)
-            if args.source.endswith((".yaml", ".yml")):
-                if e != REFEREE or equ:
-                    raise HostError("a contract is a program for the Referee (engine 0), without --equ")
-                img, notes = contract_image(args.source, report=args.report or "nonpass")
-                notes.append(f"verdicts streamed: {args.report or 'nonpass'} (every verdict is counted: `stats`)")
-            elif args.report:
-                raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
-            else:
-                img, notes = assemble(Path(args.source).read_text(), equ=equ, engine=e)
-            if args.keep_global:
-                pkts = load_engine_packets(img, e)
-            else:
-                pkts = load_packets(refasm.global_image(pin_config(args.pin, e), mux_config(args.mux)), img, e)
+            img, notes, pkts = prep["img"], prep["notes"], prep["pkts"]
             for p in pkts:
                 ref.must(p)
             if args.run:

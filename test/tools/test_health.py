@@ -3,6 +3,7 @@
 the host port's packets: a chip with the `missed` flags ('Q' 0 3, post-tag diff 7) and one without."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -374,7 +375,10 @@ def test_load2_keeps_the_counts_of_the_program_before_by_default(monkeypatch, ca
     assert any(c["pass"] for c in counts.values()), counts
     out = capsys.readouterr().out
     assert "the stats slots keep their counts and the IN / OUT FIFOs their queued bytes across this load" in out
-    assert "loaded: Referee " in out and "dshot.yaml (image crc16 " in out and "dshot_tx.s (image crc16 " in out
+    assert "loaded: Referee " in out and "dshot.yaml, Player " in out
+    # board_run.py reads the Referee's image CRC from this line
+    img0, _ = host.contract_image(str(ROOT / DSHOT[0]), report="nonpass")
+    assert re.search(r"image crc16 referee ([0-9a-f]{4})", out).group(1) == f"{refasm.crc16(img0):04x}"
 
 
 def test_load2_fresh_saves_the_old_counts_then_clears_them(monkeypatch, capsys, tmp_path):
@@ -472,6 +476,70 @@ def test_load2_fresh_that_cannot_park_loads_nothing(monkeypatch, capsys):
     assert "fresh session: the counts before: slot 0 {'pass': " in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("fail_at,out0,out1,shown", [
+    (4, (0xA5, 0xA6, 0xA7), (0xB1,), "engine 0 a5 a6 a7; engine 1 not reached \\(still in the chip\\)"),  # engine 0's NAK pop
+    (4, (0xA5, 0xA6), (0xB1,), "engine 0 a5 a6; engine 1 none"),  # engine 1's first pop
+    (4, (0xA5,), (0xB1, 0xB2), "engine 0 a5; engine 1 b1"),  # partway through engine 1
+])
+def test_load2_fresh_keeps_the_replies_popped_before_a_link_failure(monkeypatch, capsys, tmp_path, fail_at, out0, out1, shown):
+    """The OUT bytes popped before the link fails are no longer in the chip: the error and the log still have them."""
+    chip, _ = monitor()
+    chip.m.eng[0].fifo_out.extend(out0)
+    chip.m.eng[1].fifo_out.extend(out1)
+    original, pops = chip.transact, []
+
+    def link_fails(pkt, extra=0):
+        if pkt[0] == 0x70:
+            pops.append(pkt)
+            if len(pops) == fail_at:
+                raise host.HostError(f"bad reply nothing to {bytes(pkt).hex()}")
+        return original(pkt, extra)
+
+    chip.transact = link_fails
+    log = tmp_path / "log.jsonl"
+    with pytest.raises(SystemExit, match=rf"fresh session failed \(park both engines\): bad reply nothing.*"
+                                         rf"OUT bytes popped before the failure \(no longer in the chip\): {shown}\..*"
+                                         r"engine pins released.*not loaded"):
+        cli(monkeypatch, chip, "load2", *pair(DSHOT), "--fresh", "--run", "--log", log)
+    rec = [json.loads(x) for x in log.read_text().splitlines()]
+    partial = [r for r in rec if r["event"] == "previous_out"]
+    assert len(partial) == 1 and partial[0]["partial"] is True
+    popped0 = min(len(out0), fail_at - 1)
+    popped1 = list(out1[:fail_at - 2 - popped0]) if fail_at - 1 > popped0 else None  # None: engine 1 not reached
+    assert partial[0]["out"] == {"0": list(out0[:popped0]), "1": popped1}
+    assert chip.m.eng[1].fifo_out == list(out1[len(popped1 or []):]), "engine 1's bytes not popped are still in the chip"
+    assert chip.m.eng[0].state == "halted" and chip.m.eng[1].state == "halted"
+
+
+def opened_never(monkeypatch):
+    """host.Referee that fails the test if the port is opened: every argument must be checked before."""
+    def refuse(port, engine=0):
+        raise AssertionError("the port was opened before the arguments were checked")
+    monkeypatch.setattr(host, "Referee", refuse)
+
+
+@pytest.mark.parametrize("bad", [["--pin1", "2:xx"], ["--pin1", "16:od"], ["--pin0", "a:pp"], ["--mux", "7:uio1"],
+                                 ["--mux", "0:uio9"], ["--mux", "0uio3"]])
+def test_load2_bad_pin_or_mux_is_a_clean_error_before_the_port_is_opened(monkeypatch, bad):
+    opened_never(monkeypatch)
+    with pytest.raises(SystemExit, match=r"(pin|--mux) '.*': expected "):
+        host.main(["--port", "x", "--fast", "load2", *map(str, pair(DSHOT)), *bad])
+
+
+def test_load2_missing_file_is_a_clean_error_before_the_port_is_opened(monkeypatch, tmp_path):
+    opened_never(monkeypatch)
+    with pytest.raises(SystemExit, match=r"nope\.s: No such file"):
+        host.main(["--port", "x", "load2", str(ROOT / DSHOT[0]), str(tmp_path / "nope.s")])
+
+
+@pytest.mark.parametrize("settle", ["-1", "nan", "inf"])
+def test_load2_bad_settle_ms_is_an_error_before_the_port_is_opened(monkeypatch, settle):
+    """--settle-ms -1 once cleared the counts, parked the engines and loaded the pair before it was refused."""
+    opened_never(monkeypatch)
+    with pytest.raises(SystemExit, match=r"--settle-ms .*: must be finite and nonnegative"):
+        host.main(["--port", "x", "--fast", "load2", *map(str, pair(DSHOT)), "--fresh", "--run", "--settle-ms", settle])
+
+
 SMBUS = ("contracts/smbus.yaml", "firmware/engine/i2c_controller.s", "--pin1", "2:od,3:od", "--mux", "0:uio3,1:uio2")
 
 
@@ -509,7 +577,8 @@ def test_load2_lends_smbus_timings_to_no_other_i2c_pair(monkeypatch, capsys, ref
     chip.bank = 0
     cli(monkeypatch, chip, "load2", ROOT / referee, I2C_PLAYER, *SMBUS[2:])
     assert chip.m.eng[1].img[:len(plain)] == list(plain)
-    assert "Player .equ" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Player .equ" not in out and "not the repository's" not in out
 
 
 def test_load2_keeps_a_copys_own_timings(monkeypatch, capsys, tmp_path):
@@ -522,15 +591,18 @@ def test_load2_keeps_a_copys_own_timings(monkeypatch, capsys, tmp_path):
     chip.bank = 0
     cli(monkeypatch, chip, "load2", contract, player, *SMBUS[2:])
     assert chip.m.eng[1].img[:len(mine)] == list(mine)
-    assert "Player .equ" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Player .equ" not in out
+    assert "not the repository's smbus files: its catalog timings were not applied" in out
 
 
 @pytest.mark.parametrize("cmd", [["load2", SPI, I2C_PLAYER, "--pin1", "2:od,3:od"], ["--engine", "1", "load", I2C_PLAYER]])
-def test_a_malformed_equ_is_a_clean_error_before_any_packet(monkeypatch, cmd):
-    chip = Chip()
-    with pytest.raises(SystemExit, match="--equ 'TLOW': expected NAME=value"):
-        cli(monkeypatch, chip, *cmd, "--equ", "TLOW")
-    assert not [p for p in chip.sent if isinstance(p, bytes)]
+@pytest.mark.parametrize("bad", ["TLOW", "TLOW=", "TLOW=5 us", "=5us", "TL OW=5us"])
+def test_a_malformed_equ_is_a_clean_error_before_the_port_is_opened(monkeypatch, cmd, bad):
+    """Even with --fast (a packet sent first, before): nothing is sent, the port is not even opened."""
+    opened_never(monkeypatch)
+    with pytest.raises(SystemExit, match=r"--equ .*: expected NAME=value \(one word, no spaces\)"):
+        host.main(["--port", "x", "--fast", *map(str, cmd), "--equ", bad])
 
 
 def test_load2_equ_on_a_pair_not_in_the_catalog(monkeypatch, capsys):
