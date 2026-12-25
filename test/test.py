@@ -1561,14 +1561,14 @@ async def bus_cycles(dut, nets, devices):
     return waves, cocotb.start_soon(run())
 
 
-async def load_pair(h, program, pins, contract_name, mux, report="all", equ=None):
-    """The Player with firmware/protocols/<program> (its .equ values replaced by `equ`), the Referee with the
-    compiled contracts/<name>.yaml: loaded, not started (run_pair)."""
+async def load_pair(h, program, pins, contract_name, mux, report="all", equ=None, text=None):
+    """The Player with firmware/protocols/<program> (or the source `text`; its .equ values replaced by `equ`), the
+    Referee with the compiled contracts/<name>.yaml: loaded, not started (run_pair)."""
     import contract
     from bench import set_equ
     prog = contract.Program(contract.Contract((ROOT / "contracts" / f"{contract_name}.yaml").read_text()),
                             words=host.refasm.program_words(0), report=report)
-    img1 = assemble(set_equ((ROOT / "firmware" / "protocols" / program).read_text(), equ), 1)
+    img1 = assemble(set_equ(text if text is not None else (ROOT / "firmware" / "protocols" / program).read_text(), equ), 1)
     glob = host.refasm.global_image({p: (2, m) for p, m in pins.items()}, host.mux_config(mux))
     for p in host.load_system_packets(glob, {0: prog.asmb.image(prog.words), 1: img1}):
         await h.must(p)
@@ -2417,6 +2417,40 @@ async def dynamixel_ping_exchange_spoken_and_judged(dut):
     finally:
         task.cancel()
 
+
+@cocotb.test(skip=GL)
+async def dynamixel_reply_rule_cases(dut):
+    """The reply rule's regression cases on the chip (test_proto_dynamixel.py gives the reasons): (a) the Player
+    releasing 420 cycles late and a servo 2.5 % fast counting from its stop sample, (b) the Player 1 % slow, releasing
+    late, and a servo 3 % fast in its bit and its delay timer: one PASS, no VIOLATION; (e) a servo waiting 66.7 us
+    instead of 100: one VIOLATION."""
+    t = _tools_module("test_proto_dynamixel")
+    src = (ROOT / "firmware" / "protocols" / "dynamixel.s").read_text()
+    assert "last:   waitd BIT " in src
+    late = src.replace("last:   waitd BIT ", "last:   waitd BIT+420 ")
+    for case, text, equ, servo, want in [("a", late, None, t.MidServo(bit=1016, rdt=6000), (1, 0)),
+                                         ("b", late, {"BIT": 1052}, t.MidServo(bit=1011, rdt=5820), (1, 0)),
+                                         ("e", src, None, t.Servo(rdt=4000), (0, 1))]:
+        h = await start(dut)
+        p = await load_pair(h, "dynamixel.s", {0: 1, 1: 1}, "dynamixel", "0:uio4,1:uio1", report="none", equ=equ, text=text)
+        waves, task = await bus_cycles(dut, {"tx": (0, 1), "dir": (1, 0), "bus": (4, 1)}, [t.Buffer(), servo])
+        try:
+            assert await run_engine(h, 1)
+            await ClockCycles(dut.clk, 1000)
+            settled = len(waves["bus"])
+            assert await run_engine(h, 0)
+            for x in t.host(t.PING_1):
+                await push_in(h, x, e=1)
+            got = [await pop_out(h, e=1, timeout_us=4000) for _ in range(2 * len(t.STATUS_1) + 1)]
+            assert got == [v for x in t.STATUS_1 for v in (0, x)] + [1], (case, got)
+            assert servo.errors == [] and servo.sent == t.STATUS_1, case
+            gap = t.stop_rise_to_reply(waves["bus"][settled:], waves["dir"][settled:])
+            reply = (await rule_counts(h, p))["reply"]
+            dut._log.info(f"case {case}: stop rise to reply {gap} cycles, reply {reply}")
+            assert (reply["pass"], reply["viol"]) == want, (case, reply)
+            assert await h.must(host.pkt_lost()) == 0
+        finally:
+            task.cancel()
 
 @cocotb.test(skip=GL)
 async def flexray_spoken_and_judged(dut):

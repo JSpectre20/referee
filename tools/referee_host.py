@@ -42,6 +42,10 @@ push-pull pin is high for one clock before the program's first `set`, and a Refe
 that pin would be blinded by it (tools/health.py). protocols.yaml has the order for each shipped pair;
 --start-order overrides it, for a Player that sends its first edges by itself. A contract streams only
 verdicts that are not PASS (--report nonpass); the counters (`stats`) are complete either way.
+The counters keep counting across a load and a RUN, so a slot may still hold the counts of the program before:
+`load2 --fresh` prints them (and logs them with --log), then clears every slot. A pair listed in protocols.yaml
+is assembled with its `equ` (SMBus: TLOW, THIGH, TSU); --equ overrides a value. load2 names both programs it
+loaded and their image CRCs.
 If either RUN fails, load2 attempts to halt both engines and release their pins by rewriting the
 first global word unchanged. If communication fails, check the reported state before using the bus.
 
@@ -357,9 +361,9 @@ START_ORDERS = ("player-first", "referee-first")
 SETTLE_S = 0.001  # from the first RUN to the second: the first program sets its pins in well under this
 
 
-def start_order(referee_source, player_source, index=None):
-    """-> (order, why) for a pair of programs: protocols.yaml's `start` if the pair is listed there, else the
-    Player first."""
+def catalog_entry(referee_source, player_source, index=None):
+    """-> protocols.yaml's entry for this pair of programs (the Player's source, and the contract if more than one
+    entry speaks that source), or None."""
     import yaml
 
     root = Path(__file__).resolve().parent.parent
@@ -367,10 +371,38 @@ def start_order(referee_source, player_source, index=None):
     names = Path(referee_source).name, Path(player_source).name
     found = [p for p in entries if Path(p["speaks"]).name == names[1]]
     found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 else [])
-    if found and "start" in found[0]:
-        return found[0]["start"]["order"], f"protocols.yaml, {found[0]['id']}: {found[0]['start']['why']}"
+    return found[0] if found else None
+
+
+def start_order(referee_source, player_source, index=None):
+    """-> (order, why) for a pair of programs: protocols.yaml's `start` if the pair is listed there, else the
+    Player first."""
+    found = catalog_entry(referee_source, player_source, index)
+    if found and "start" in found:
+        return found["start"]["order"], f"protocols.yaml, {found['id']}: {found['start']['why']}"
     return "player-first", ("not a pair in protocols.yaml: the Player first, so that its start cannot blind the Referee. "
                             "If this Player sends by itself, its first edges are not judged (--start-order referee-first)")
+
+
+def read_stats(ref, slot):
+    """-> {pass, viol, indet, min, max, poisoned} of one of the Referee's stats slots (min / max read 0 for slots 4..15)."""
+    ref.must(pkt_stats_latch(slot))
+    names = ["pass", "viol", "indet", "min", "max", "poisoned"]
+    return {n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)}
+
+
+def fresh_session(ref, log_path=None):
+    """Read every stats slot of the Referee, keep the counts that are not all 0 (printed, and in the log if there is
+    one), then clear every slot: the counters outlive a load and a RUN, so a new program's rule would otherwise show
+    the counts of the slot's previous owner. -> {slot: counts} as read."""
+    before = {k: c for k in range(refasm.BOUNDS) if any((c := read_stats(ref, k)).values())}
+    if log_path:
+        import health
+
+        health.Log(log_path).write("previous_counts", slots={str(k): c for k, c in before.items()})
+    for k in range(refasm.BOUNDS):
+        ref.must(pkt_stats_clear(k))
+    return before
 
 
 def _stop_pair(ref, glob):
@@ -641,6 +673,10 @@ def main(argv=None):
     l2.add_argument("--run", action="store_true", help="start both engines, in the pair's order (see --start-order)")
     l2.add_argument("--start-order", choices=START_ORDERS, help="default: protocols.yaml's order for this pair, else player-first")
     l2.add_argument("--settle-ms", type=float, default=1000 * SETTLE_S, help="time between the two starts (default %(default)s ms)")
+    l2.add_argument("--equ", action="append", default=[],
+                    help="override a .equ of the Player, after protocols.yaml's for this pair, e.g. TLOW=5100ns")
+    l2.add_argument("--fresh", action="store_true",
+                    help="a new measurement session: print (and --log) the Referee's counts, then clear every stats slot")
     for p in (ld, l2):
         p.add_argument("--report", choices=("all", "nonpass", "none"),
                        help="which verdicts a contract streams (default nonpass; the counters are complete in any case)")
@@ -731,10 +767,7 @@ def main(argv=None):
                 bad = [a for a, (x, y) in enumerate(zip(words, img)) if x != y]
                 print("matches the source" if not bad else f"{len(bad)} words differ, first at {bad[0]}")
         elif args.cmd == "stats":
-            ref.must(pkt_stats_latch(args.slot))
-            names = ["pass", "viol", "indet", "min", "max", "poisoned"]  # min / max 0 for slots 4..15
-            print({"slot": args.slot,
-                   **{n: ref.must(pkt_stats_read(i, 1)) << 8 | ref.must(pkt_stats_read(i, 0)) for i, n in enumerate(names)}})
+            print({"slot": args.slot, **read_stats(ref, args.slot)})
         elif args.cmd == "stats-clear":
             ref.must(pkt_stats_clear(args.slot))  # the Referee's stats, as `stats`
             print(f"stats slot {args.slot} cleared")
@@ -747,11 +780,25 @@ def main(argv=None):
                 raise HostError("--report is for a contract; a .s program says in each `judge` what it streams")
             else:
                 img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
-            img1, n1 = assemble(Path(args.player_source).read_text(), engine=PLAYER)
+            entry = catalog_entry(args.referee_source, args.player_source)
+            listed = dict((entry or {}).get("equ") or {})
+            equ = {**listed, **dict(x.split("=", 1) for x in args.equ)}
+            img1, n1 = assemble(Path(args.player_source).read_text(), equ=equ, engine=PLAYER)
+            if equ:
+                whence = [f"protocols.yaml, {entry['id']}"] * bool(listed) + ["--equ"] * bool(args.equ)
+                n1.append("Player .equ " + ", ".join(f"{k}={v}" for k, v in equ.items()) + f" ({' and '.join(whence)})")
             pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
             glob = refasm.global_image(pins, mux_config(args.mux))
             for p in load_system_packets(glob, {REFEREE: img0, PLAYER: img1}):
                 ref.must(p)
+            n1.append(f"loaded: Referee {args.referee_source} (image crc16 {refasm.crc16(img0):04x}), "
+                      f"Player {args.player_source} (image crc16 {refasm.crc16(img1):04x})")
+            if args.fresh:
+                before = fresh_session(ref, args.log)
+                n1.append("fresh session: every stats slot cleared; the counts before: "
+                          + ("; ".join(f"slot {k} {c}" for k, c in before.items()) or "all 0"))
+            else:
+                n1.append("the stats slots keep their counts across this load (--fresh starts them from 0)")
             if args.run:
                 order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
                 start_both(ref, order, args.settle_ms / 1000, glob=glob)

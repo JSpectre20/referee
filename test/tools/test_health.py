@@ -342,6 +342,67 @@ def test_load2_starts_the_player_first_and_says_so(monkeypatch, capsys):
     assert "started referee-first (--start-order)" in capsys.readouterr().out
 
 
+
+DSHOT = ("contracts/dshot.yaml", "firmware/protocols/dshot_tx.s", "--pin1", "0:pp", "--mux", "0:uio0")
+
+
+def spi_then_dshot(monkeypatch, *args):
+    """40 legal SPI clocks judged, then DShot loaded with load2 and no DShot traffic. -> (chip, DShot's rules' counts)"""
+    chip, _ = monitor()
+    chip.frame(LEGAL)
+    assert any(any(host.read_stats(chip, k).values()) for k in range(refasm.BOUNDS))
+    cli(monkeypatch, chip, "load2", *pair(DSHOT), "--run", *args)
+    chip.step(20_000)
+    prog = C.Program(C.Contract((ROOT / DSHOT[0]).read_text()), words=WORDS)
+    return chip, {r.name: host.read_stats(chip, prog.idx[r.name]) for r in prog.rules}
+
+
+def test_load2_keeps_the_counts_of_the_program_before_by_default(monkeypatch, capsys):
+    """Today's default, kept: the counters outlive the load and the RUN, so DShot's first rules show SPI's PASSes
+    (the host tool says so, and names what it loaded)."""
+    chip, counts = spi_then_dshot(monkeypatch)
+    assert any(c["pass"] for c in counts.values()), counts
+    out = capsys.readouterr().out
+    assert "keep their counts across this load (--fresh" in out
+    assert "loaded: Referee " in out and "dshot.yaml (image crc16 " in out and "dshot_tx.s (image crc16 " in out
+
+
+def test_load2_fresh_saves_the_old_counts_then_clears_them(monkeypatch, capsys, tmp_path):
+    log = tmp_path / "session.jsonl"
+    chip, counts = spi_then_dshot(monkeypatch, "--fresh", "--log", log)
+    assert all(not any(c.values()) for c in counts.values()), counts
+    assert all(not any(host.read_stats(chip, k).values()) for k in range(refasm.BOUNDS))
+    out = capsys.readouterr().out
+    assert "fresh session: every stats slot cleared; the counts before: slot 0 {'pass': " in out
+    entries = [json.loads(x) for x in log.read_text().splitlines()]
+    assert [e["event"] for e in entries] == ["previous_counts", "start"]
+    assert entries[0]["slots"]["0"]["pass"] > 0 and entries[1]["session"] == entries[0]["session"] + 1
+
+
+SMBUS = ("contracts/smbus.yaml", "firmware/engine/i2c_controller.s", "--pin1", "2:od,3:od", "--mux", "0:uio3,1:uio2")
+
+
+def test_load2_assembles_a_listed_pair_with_its_catalog_timings(monkeypatch, capsys):
+    """protocols.yaml gives SMBus TLOW, THIGH and TSU; the Player image load2 loads is the one its bench runs."""
+    sys.path[:0] = [str(ROOT / "test" / "tools"), str(ROOT / "test")]
+    import test_proto_smbus as smbus
+
+    src = (ROOT / SMBUS[1]).read_text()
+    bench, _ = host.assemble(src, equ=smbus.TIMING, engine=host.PLAYER)
+    plain, _ = host.assemble(src, engine=host.PLAYER)
+    assert sum(a != b for a, b in zip(bench, plain)) == 8  # what load2 loaded before
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", *pair(SMBUS))
+    assert chip.m.eng[1].img[:len(bench)] == list(bench)
+    assert "Player .equ TLOW=5100ns, THIGH=4850ns, TSU=5100ns (protocols.yaml, smbus)" in capsys.readouterr().out
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", *pair(SMBUS), "--equ", "TSU=6000ns")
+    mine, _ = host.assemble(src, equ={**smbus.TIMING, "TSU": "6000ns"}, engine=host.PLAYER)
+    assert chip.m.eng[1].img[:len(mine)] == list(mine) and mine != bench
+    assert "TSU=6000ns (protocols.yaml, smbus and --equ)" in capsys.readouterr().out
+
 def test_an_unlisted_pair_starts_the_player_first_with_a_warning():
     order, why = host.start_order("contracts/spi.yaml", "mine.s")
     assert order == "player-first" and "first edges are not judged" in why

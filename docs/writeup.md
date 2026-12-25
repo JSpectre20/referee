@@ -555,7 +555,9 @@ is where the AI's part is stated.
 ## 11. Limits (plainly)
 
 - No silicon. One FPGA run so far (19 December, a PolarFire board): the Player drove I2C with no device on
-  the bus, and the Referee gave 10 PASS. No real device and no independent capture yet. The held-out round has not run yet (the draw is on 5 January).
+  the bus, and the Referee gave 10 PASS. No real device and no independent capture yet. That bitstream was
+  built from the RTL of commit 7cabaec (the RTL on `main`), not from the freeze design (609cd9f, which adds the
+  read-only `missed` register); the wired run will use a build from the freeze RTL. The held-out round has not run yet (the draw is on 5 January).
 - The chip on `main` is RTL v1 slices 1-10 (since 10 December, run 48285742617, below) with its programs
   in two SRAM macros (since 11 and 12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run
   48974092481); the fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
@@ -642,8 +644,9 @@ is where the AI's part is stated.
 | 12 December | 512-word programs in 128-word pages (SRAM step 2; image format 6, host bank command `H`): the assembler inserts a jump for a branch to another page, lists its cycle cost and refuses it inside `.exact`; 60 MHz with +2.25 ns, 53.8% of the core, gate level from all five starts, each now in six parts (run 48974092481) |
 | 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts |
 
-A dated plan item that slipped: the first FPGA board run, planned for late November, has not
-happened; it moved to the held-out window (section 14).
+A dated plan item that slipped: the first FPGA board run, planned for late November on a ZedBoard, happened
+on 19 December on a PolarFire board instead, with no device on the bus (section 11); the run with a real
+device waits for parts (section 14).
 
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours; in run 47125009922 the power-up-0 job did not finish. Later slices may need these tests split
@@ -716,7 +719,8 @@ and no soundness proof for one. The nearest are two-valued windows (Escapement's
 `WIN` window above). That is the result of a search,
 not a proof; we may have missed something.
 
-**Where we are behind.** We have no board run yet. Escapement has FPGA-board runs and a
+**Where we are behind.** Our one board run (19 December, PolarFire) had no device on the bus and no
+independent capture. Escapement has FPGA-board runs and a
 hash-sealed held-out round; Wirelingo has FPGA-board runs; MarcosAsh's entry runs its RTL on an FPGA
 board; soundgod10-droid's entry has hold-out trials. Our held-out round has not run. We cover fewer protocols than
 the broadest entries, and we have no project site or film.
@@ -795,8 +799,10 @@ less than a sample, if the analyser's clock is exact; the Referee does not see a
 **More real-device traces** (software, planned): SPI. The public SPI recordings that are fast enough are of
 parts with limits far below one 60 MHz clock cycle, so a slower part is needed.
 
-**The FPGA board run** (planned). The ZedBoard build judging a real I2C bus driven by the Zynq's own
-controllers, with the ILA capture, the verdicts and the checker's result kept in `fpga/runs/`.
+**The wired board run** (waiting for parts). The PolarFire board, with a build from the freeze RTL, judging a
+real I2C EEPROM: a whole transaction ACKed at 0x50, then the same traffic to 0x40, with the capture checked
+independently and the raw captures, images and counters kept. The ZedBoard build (17 November) has not run on a
+board.
 
 **Also planned:** one command that reproduces every claim in the README and this write-up and ends
 PASSED or FAILED, and a mutation campaign on the verdict, snapshot, timestamp and poison logic.
