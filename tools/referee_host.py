@@ -43,8 +43,11 @@ that pin would be blinded by it (tools/health.py). protocols.yaml has the order 
 --start-order overrides it, for a Player that sends its first edges by itself. A contract streams only
 verdicts that are not PASS (--report nonpass); the counters (`stats`) are complete either way.
 The counters keep counting across a load and a RUN, so a slot may still hold the counts of the program before:
-`load2 --fresh` prints them and LOST (and logs them with --log) before it clears anything, then clears every slot
-and LOST and drains the verdicts the program before left queued. A pair listed in protocols.yaml with this contract
+`load2 --fresh` prints them, LOST and the missed flags (and logs them with --log) before it clears anything. It
+then parks both engines (a tiny program with no pins: it discards the queued IN bytes, which a new program would
+take as its own commands, and pops the OUT bytes, printed and logged), clears every slot and LOST and drains the
+verdicts the program before left queued, and only then loads the pair. The IN / OUT FIFOs survive HALT, a load and
+RUN (only a reset clears them), so without --fresh, old bytes reach the new program. A pair listed in protocols.yaml with this contract
 and this Player is assembled with that entry's `equ` (SMBus: TLOW, THIGH, TSU); any other pair, e.g. the I2C
 contracts with the same Player, gets the source's own values. --equ overrides a value. load2 names both programs it
 loaded and their image CRCs.
@@ -333,6 +336,15 @@ def load_engine_packets(img, e):
     return pkts
 
 
+def parse_equ(items):
+    """['NAME=value', ...] (--equ) -> {NAME: value}; a malformed item is a HostError (a clean message), before any
+    packet is sent."""
+    bad = [x for x in items if "=" not in x or not x.split("=", 1)[0].strip()]
+    if bad:
+        raise HostError(f"--equ {bad[0]!r}: expected NAME=value, e.g. TLOW=5100ns")
+    return dict(x.split("=", 1) for x in items)
+
+
 def set_equ(source_text, equ):
     """Override `.equ NAME value` lines, e.g. {"CPOL": 1} (each name must be defined)."""
     import re
@@ -365,15 +377,20 @@ SETTLE_S = 0.001  # from the first RUN to the second: the first program sets its
 
 def catalog_entry(referee_source, player_source, index=None, exact=False):
     """-> protocols.yaml's entry for this pair of programs (the Player's source, and the contract if more than one
-    entry speaks that source), or None. exact: the contract's file name must match too (for the entry's `equ`: the
-    only entry that speaks a Player must not lend its timings to another contract)."""
+    entry speaks that source), or None. exact: both files must BE the repository's files of one entry (resolved paths,
+    for the entry's `equ`): the only entry that speaks a Player must not lend its timings to another contract, nor to
+    a copy of its files kept elsewhere, which keeps its own values."""
     import yaml
 
     root = Path(__file__).resolve().parent.parent
     entries = yaml.safe_load((root / "protocols.yaml").read_text())["protocols"] if index is None else index
+    if exact:
+        mine = Path(referee_source).resolve(), Path(player_source).resolve()
+        found = [p for p in entries if ((root / p["contract"]).resolve(), (root / p["speaks"]).resolve()) == mine]
+        return found[0] if found else None
     names = Path(referee_source).name, Path(player_source).name
     found = [p for p in entries if Path(p["speaks"]).name == names[1]]
-    found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 and not exact else [])
+    found = [p for p in found if Path(p["contract"]).name == names[0]] or (found if len(found) == 1 else [])
     return found[0] if found else None
 
 
@@ -395,32 +412,84 @@ def read_stats(ref, slot):
 
 
 FRESH_DRAIN_PACKETS = 8  # drains of up to 8 verdicts each; the engines are halted, so the FIFO cannot refill
+FIFO_BYTES = 4  # each engine's IN and OUT FIFO (src/engine.v); they survive HALT, a load and RUN: only a reset clears them
+# Parks an engine: 4 pulls empty its IN FIFO (`pull` never stalls: on an empty FIFO it sets E and IN_UNDERRUN), then
+# it waits. Loaded with no pin assigned to either engine, so it can drive nothing.
+PARK_SOURCE = "        pull\n        pull\n        pull\n        pull\npark:   jmp  park\n"
+
+
+def park_engines(ref):
+    """Discard both engines' queued IN bytes (old commands a new program would take as its own) and save their OUT
+    bytes (old replies it would hand back as its first): load the parking program into both engines with no pins
+    assigned, RUN and HALT each, then pop OUT until NAK. The caller has halted both and loads the real programs after.
+    -> ({engine: [OUT bytes]}, the parking global config)."""
+    glob = refasm.global_image()  # no pin has an owner: nothing is driven while parked
+    imgs = {e: assemble(PARK_SOURCE, engine=e)[0] for e in (REFEREE, PLAYER)}
+    for p in load_system_packets(glob, imgs):
+        ref.must(p)
+    for e in (PLAYER, REFEREE):
+        if not ref.transact(pkt_run(True, e))[0]:
+            raise HostError(f"RUN of the parking program on engine {e} refused: {decode_status(ref.must(pkt_status(e=e)))}")
+        ref.must(pkt_run(False, e))
+    out = {}
+    for e in (REFEREE, PLAYER):
+        out[e] = []
+        for _ in range(FIFO_BYTES + 1):
+            ok, byte, _ = ref.transact(pkt_pop(e))
+            if not ok:
+                break
+            out[e].append(byte)
+        else:
+            raise HostError(f"engine {e}'s OUT FIFO gave more than {FIFO_BYTES} bytes while halted")
+    return out, glob
 
 
 def fresh_session(ref, log_path=None):
-    """Read every stats slot of the Referee and LOST, print the counts that are not all 0 (and log them if there is a
-    log) BEFORE clearing anything, so a RUN refused later cannot lose them; then clear every slot and LOST and drain
-    the verdicts left queued (bounded). The counters outlive a load and a RUN, so a new program's rule would otherwise
-    show the counts of the slot's previous owner. -> ({slot: counts}, lost, verdicts drained, FIFO seen empty)."""
-    before = {k: c for k in range(refasm.BOUNDS) if any((c := read_stats(ref, k)).values())}
-    lost = ref.must(pkt_lost())
-    print("fresh session: the counts before: " + ("; ".join(f"slot {k} {c}" for k, c in before.items()) or "all 0")
-          + f"; LOST {lost}", flush=True)
+    """A new measurement session, before the new programs are loaded. Halt both engines; read every stats slot of the
+    Referee, LOST and the missed flags (a Referee RUN clears them) and print them (and log them if there is a log)
+    BEFORE clearing anything; park both engines (park_engines: queued IN bytes discarded, OUT bytes popped, printed and
+    logged); then clear every slot and LOST and drain the verdicts left queued (bounded). If a step fails: both engines
+    halted, pins released, HostError (the caller loads and starts nothing). -> (drained verdict slots, FIFO seen empty)."""
+    glob = refasm.global_image()
+    log = None
     if log_path:
         import health
 
-        health.Log(log_path).write("previous_counts", slots={str(k): c for k, c in before.items()}, lost=lost)
-    for k in range(refasm.BOUNDS):
-        ref.must(pkt_stats_clear(k))
-    ref.must(pkt_lost(clear=True))
-    drained, empty = 0, False
-    for _ in range(FRESH_DRAIN_PACKETS):
-        n, _rest = ref.must(pkt_drain())
-        drained += n
-        if not n:
-            empty = True
-            break
-    return before, lost, drained, empty
+        log = health.Log(log_path)
+    step = "halt"
+    try:
+        for e in (PLAYER, REFEREE):
+            ref.must(pkt_run(False, e))
+        step = "read the counts"
+        before = {k: c for k in range(refasm.BOUNDS) if any((c := read_stats(ref, k)).values())}
+        lost, missed = ref.must(pkt_lost()), ref.missed()
+        print("fresh session: the counts before: " + ("; ".join(f"slot {k} {c}" for k, c in before.items()) or "all 0")
+              + f"; LOST {lost}; missed flags " + ("unknown (this chip cannot report them)" if missed is None
+                                                    else f"{missed:04b}"), flush=True)
+        if log:
+            log.write("previous_counts", slots={str(k): c for k, c in before.items()}, lost=lost, missed=missed)
+        step = "park both engines"
+        out, glob = park_engines(ref)
+        print("fresh session: queued IN bytes discarded (pending commands); OUT bytes left by the program before: "
+              + ("; ".join(f"engine {e} {bytes(b).hex(' ') or 'none'}" for e, b in out.items())), flush=True)
+        if log:
+            log.write("previous_out", out={str(e): b for e, b in out.items()})
+        step = "clear the counts"
+        for k in range(refasm.BOUNDS):
+            ref.must(pkt_stats_clear(k))
+        ref.must(pkt_lost(clear=True))
+        drained, empty = 0, False
+        for _ in range(FRESH_DRAIN_PACKETS):
+            n, _rest = ref.must(pkt_drain())
+            drained += n
+            if not n:
+                empty = True
+                break
+    except (HostError, OSError, KeyboardInterrupt) as exc:
+        result = _stop_pair(ref, glob)
+        raise HostError(f"fresh session failed ({step}): {str(exc) or 'interrupted'}. {result}; "
+                        "the new programs were not loaded or started") from exc
+    return drained, empty
 
 
 def _stop_pair(ref, glob):
@@ -694,8 +763,9 @@ def main(argv=None):
     l2.add_argument("--equ", action="append", default=[],
                     help="override a .equ of the Player, after protocols.yaml's for this pair, e.g. TLOW=5100ns")
     l2.add_argument("--fresh", action="store_true",
-                    help="a new measurement session: print (and --log) the Referee's counts and LOST, then clear them "
-                         "and drain the queued verdicts")
+                    help="a new measurement session, before loading: print (and --log) the Referee's counts, LOST and missed "
+                         "flags; park both engines (DISCARDS pending IN commands; prints and logs the OUT bytes); "
+                         "clear the counts and drain the queued verdicts")
     for p in (ld, l2):
         p.add_argument("--report", choices=("all", "nonpass", "none"),
                        help="which verdicts a contract streams (default nonpass; the counters are complete in any case)")
@@ -801,24 +871,25 @@ def main(argv=None):
                 img0, n0 = assemble(Path(args.referee_source).read_text(), engine=REFEREE)
             entry = catalog_entry(args.referee_source, args.player_source, exact=True)
             listed = dict((entry or {}).get("equ") or {})
-            equ = {**listed, **dict(x.split("=", 1) for x in args.equ)}
+            equ = {**listed, **parse_equ(args.equ)}
             img1, n1 = assemble(Path(args.player_source).read_text(), equ=equ, engine=PLAYER)
             if equ:
                 whence = ([f"protocols.yaml, {entry['id']}"] if listed else []) + (["--equ"] if args.equ else [])
                 n1.append("Player .equ " + ", ".join(f"{k}={v}" for k, v in equ.items()) + f" ({' and '.join(whence)})")
             pins = {**pin_config(args.pin0, REFEREE), **pin_config(args.pin1, PLAYER)}
             glob = refasm.global_image(pins, mux_config(args.mux))
+            if args.fresh:
+                drained, empty = fresh_session(ref, args.log)
+                n1.append(f"fresh session: both engines parked, every stats slot and LOST cleared; {drained} queued "
+                          "verdict slots drained" + ("" if empty else f" (the FIFO was not seen empty after "
+                                                                       f"{FRESH_DRAIN_PACKETS} drains: `drain` before RUN)"))
+            else:
+                n1.append("the stats slots keep their counts and the IN / OUT FIFOs their queued bytes across this "
+                          "load: the new program takes old bytes as its own (--fresh starts from 0 and empty)")
             for p in load_system_packets(glob, {REFEREE: img0, PLAYER: img1}):
                 ref.must(p)
             n1.append(f"loaded: Referee {args.referee_source} (image crc16 {refasm.crc16(img0):04x}), "
                       f"Player {args.player_source} (image crc16 {refasm.crc16(img1):04x})")
-            if args.fresh:
-                _, _, drained, empty = fresh_session(ref, args.log)
-                n1.append(f"fresh session: every stats slot and LOST cleared; {drained} queued verdict slots drained"
-                          + ("" if empty else f" (the FIFO was not seen empty after {FRESH_DRAIN_PACKETS} drains: "
-                                              "`drain` before RUN)"))
-            else:
-                n1.append("the stats slots keep their counts across this load (--fresh starts them from 0)")
             if args.run:
                 order, why = (args.start_order, "--start-order") if args.start_order else start_order(args.referee_source, args.player_source)
                 start_both(ref, order, args.settle_ms / 1000, glob=glob)
@@ -826,7 +897,7 @@ def main(argv=None):
                 log_start(args.log, args.referee_source if is_contract else None, order=order, crc=refasm.crc16(img0))
             print("\n".join(n0 + n1) + ("\nloaded, running" if args.run else "\nloaded"))
         else:
-            equ = dict(x.split("=", 1) for x in args.equ)
+            equ = parse_equ(args.equ)
             if args.source.endswith((".yaml", ".yml")):
                 if e != REFEREE or equ:
                     raise HostError("a contract is a program for the Referee (engine 0), without --equ")

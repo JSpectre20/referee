@@ -85,6 +85,11 @@ class Chip(host.Referee):
         if cmd == 0x5A:
             m.stats_clear(b)
             return ok(b)
+        if cmd == 0x50:  # IN push: NAK when full
+            return ok(b) if m.in_push(b, a) else nak
+        if cmd == 0x70:  # OUT pop: NAK when empty
+            byte = m.out_pop(a)
+            return nak if byte is None else ok(byte)
         if cmd == 0x4C:  # LOST (b = 1: clear it)
             lost = m.ref.lost
             if b:
@@ -368,7 +373,7 @@ def test_load2_keeps_the_counts_of_the_program_before_by_default(monkeypatch, ca
     chip, counts = spi_then_dshot(monkeypatch)
     assert any(c["pass"] for c in counts.values()), counts
     out = capsys.readouterr().out
-    assert "keep their counts across this load (--fresh" in out
+    assert "the stats slots keep their counts and the IN / OUT FIFOs their queued bytes across this load" in out
     assert "loaded: Referee " in out and "dshot.yaml (image crc16 " in out and "dshot_tx.s (image crc16 " in out
 
 
@@ -378,12 +383,12 @@ def test_load2_fresh_saves_the_old_counts_then_clears_them(monkeypatch, capsys, 
     assert all(not any(c.values()) for c in counts.values()), counts
     assert all(not any(host.read_stats(chip, k).values()) for k in range(refasm.BOUNDS))
     out = capsys.readouterr().out
-    assert "fresh session: the counts before: slot 0 {'pass': " in out and "; LOST 0" in out
-    assert "fresh session: every stats slot and LOST cleared; 0 queued verdict slots drained" in out
+    assert "fresh session: the counts before: slot 0 {'pass': " in out and "; LOST 0; missed flags 0000" in out
+    assert "fresh session: both engines parked, every stats slot and LOST cleared; 0 queued verdict slots drained" in out
     entries = [json.loads(x) for x in log.read_text().splitlines()]
-    assert [e["event"] for e in entries] == ["previous_counts", "start"]
-    assert entries[0]["slots"]["0"]["pass"] > 0 and entries[0]["lost"] == 0
-    assert entries[1]["session"] == entries[0]["session"] + 1
+    assert [e["event"] for e in entries] == ["previous_counts", "previous_out", "start"]
+    assert entries[0]["slots"]["0"]["pass"] > 0 and entries[0]["lost"] == 0 and entries[0]["missed"] == 0
+    assert entries[1]["out"] == {"0": [], "1": []} and entries[2]["session"] == entries[0]["session"] + 1
 
 
 def test_load2_fresh_prints_the_old_counts_before_a_refused_run(monkeypatch, capsys):
@@ -391,9 +396,18 @@ def test_load2_fresh_prints_the_old_counts_before_a_refused_run(monkeypatch, cap
     stops load2 before its notes) cannot lose them."""
     chip, _ = monitor()
     chip.frame(LEGAL)
-    chip.refuse_run = True
+    transact, runs = chip.transact, []
+
+    def refuse_after_parking(pkt, extra=0):  # the two parking RUNs pass; the pair's first RUN is refused
+        if pkt[0] == 0x52 and pkt[2]:
+            runs.append(pkt[1])
+            chip.refuse_run = len(runs) > 2
+        return transact(pkt, extra)
+
+    chip.transact = refuse_after_parking
     with pytest.raises(SystemExit, match="RUN of engine 1 refused"):
         cli(monkeypatch, chip, "load2", *pair(DSHOT), "--run", "--fresh")
+    assert runs == [1, 0, 1]
     out = capsys.readouterr().out
     assert "fresh session: the counts before: slot 0 {'pass': " in out
 
@@ -409,6 +423,53 @@ def test_load2_fresh_clears_lost_and_drains_the_old_verdicts(monkeypatch, capsys
     assert chip.m.ref.lost == 0 and not chip.m.ref.fifo_v
     out = capsys.readouterr().out
     assert "; LOST 5" in out and f"LOST cleared; {queued} queued verdict slots drained" in out
+
+
+def leftovers(chip, n_in, out=(0xA5,)):
+    """n_in old command bytes queued in both engines' IN FIFOs and old reply bytes in their OUT FIFOs."""
+    for e in (host.REFEREE, host.PLAYER):
+        for k in range(n_in):
+            assert chip.m.in_push(0x80 | k, e)
+        chip.m.eng[e].fifo_out.extend(out)
+
+
+@pytest.mark.parametrize("n_in", range(host.FIFO_BYTES + 1))
+def test_load2_fresh_parks_both_engines(monkeypatch, capsys, n_in):
+    """The IN / OUT FIFOs survive HALT, a load and RUN. --fresh discards the queued IN bytes (old commands the new
+    program would take as its own) and pops the OUT bytes (an old reply would be its first), in both engines, with
+    no pin assigned while parked, before the pair is loaded; the pair then starts normally."""
+    chip, _ = monitor()
+    leftovers(chip, n_in)
+    cli(monkeypatch, chip, "load2", *pair(DSHOT), "--fresh", "--run")
+    for e in (host.REFEREE, host.PLAYER):
+        assert chip.m.eng[e].fifo_in == [] and chip.m.eng[e].fifo_out == [], e
+    assert chip.m.eng[1].state == "running" and chip.m.eng[0].state == "running"
+    out = capsys.readouterr().out
+    assert "queued IN bytes discarded (pending commands); OUT bytes left by the program before: engine 0 a5; engine 1 a5" in out
+    first_glob = [p for p in chip.sent if isinstance(p, bytes) and p[0] == 0x47][:host.GLOBAL_WORDS]
+    assert [p[2] << 8 | p[3] for p in first_glob] == list(refasm.global_image()), "parked with no pin assigned"
+
+
+def test_load2_without_fresh_keeps_the_queued_bytes_and_says_so(monkeypatch, capsys):
+    chip, _ = monitor()
+    leftovers(chip, 2)
+    cli(monkeypatch, chip, "load2", *pair(DSHOT))
+    assert chip.m.eng[1].fifo_in == [0x80, 0x81] and chip.m.eng[1].fifo_out == [0xA5]
+    assert "the IN / OUT FIFOs their queued bytes across this load" in capsys.readouterr().out
+
+
+def test_load2_fresh_that_cannot_park_loads_nothing(monkeypatch, capsys):
+    """A failed step stops --fresh: both engines halted, the pins released, the new pair neither loaded nor started."""
+    chip, _ = monitor()
+    chip.frame(LEGAL)
+    leftovers(chip, 2)
+    chip.refuse_run = True
+    with pytest.raises(SystemExit, match=r"fresh session failed \(park both engines\).*engine pins released.*not loaded"):
+        cli(monkeypatch, chip, "load2", *pair(DSHOT), "--fresh", "--run")
+    assert chip.m.eng[0].state == "halted" and chip.m.eng[1].state == "halted"
+    dshot, _ = host.assemble((ROOT / DSHOT[1]).read_text(), engine=host.PLAYER)
+    assert chip.m.eng[1].img[:len(dshot)] != list(dshot)
+    assert "fresh session: the counts before: slot 0 {'pass': " in capsys.readouterr().out
 
 
 SMBUS = ("contracts/smbus.yaml", "firmware/engine/i2c_controller.s", "--pin1", "2:od,3:od", "--mux", "0:uio3,1:uio2")
@@ -449,6 +510,27 @@ def test_load2_lends_smbus_timings_to_no_other_i2c_pair(monkeypatch, capsys, ref
     cli(monkeypatch, chip, "load2", ROOT / referee, I2C_PLAYER, *SMBUS[2:])
     assert chip.m.eng[1].img[:len(plain)] == list(plain)
     assert "Player .equ" not in capsys.readouterr().out
+
+
+def test_load2_keeps_a_copys_own_timings(monkeypatch, capsys, tmp_path):
+    """Files named smbus.yaml and i2c_controller.s elsewhere are not the catalog's pair: the copy keeps its values."""
+    contract, player = tmp_path / "smbus.yaml", tmp_path / "i2c_controller.s"
+    contract.write_text((ROOT / SMBUS[0]).read_text())
+    player.write_text(I2C_PLAYER.read_text().replace(".equ TSU 700ns", ".equ TSU 800ns"))
+    mine, _ = host.assemble(player.read_text(), engine=host.PLAYER)
+    chip = Chip()
+    chip.bank = 0
+    cli(monkeypatch, chip, "load2", contract, player, *SMBUS[2:])
+    assert chip.m.eng[1].img[:len(mine)] == list(mine)
+    assert "Player .equ" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cmd", [["load2", SPI, I2C_PLAYER, "--pin1", "2:od,3:od"], ["--engine", "1", "load", I2C_PLAYER]])
+def test_a_malformed_equ_is_a_clean_error_before_any_packet(monkeypatch, cmd):
+    chip = Chip()
+    with pytest.raises(SystemExit, match="--equ 'TLOW': expected NAME=value"):
+        cli(monkeypatch, chip, *cmd, "--equ", "TLOW")
+    assert not [p for p in chip.sent if isinstance(p, bytes)]
 
 
 def test_load2_equ_on_a_pair_not_in_the_catalog(monkeypatch, capsys):

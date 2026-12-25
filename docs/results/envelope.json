@@ -2123,7 +2123,7 @@
         "at": "BUS fall",
         "kind": "min",
         "limit": "RDT*97/100",
-        "doc": "the servo waits its return delay",
+        "doc": "minimum time from the stop bit's rise to the reply",
         "judged": true,
         "bound": 4,
         "can_violate": true,

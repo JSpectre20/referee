@@ -2247,6 +2247,131 @@ async def dshot_spoken_and_judged(dut):
         task.cancel()
 
 
+async def command_line(h, *args):
+    """`referee_host.py ARGS` itself against this chip, with its replies: the tool runs in a thread (cocotb's bridge)
+    and each packet it sends waits for the simulated chip's answer (resume); its waits are simulation time.
+    -> (what it printed, the error it exited with or None)."""
+    import contextlib
+    import io
+    import time
+    from cocotb.task import bridge, resume
+
+    @resume
+    async def xact(pkt):
+        return await h.transact(pkt)
+
+    @resume
+    async def wait(seconds):
+        await Timer(max(1, round(seconds * 1e9)), unit="ns")
+
+    class Port(host.Referee):
+        def __init__(self, _port, engine=0):
+            self.e = engine
+
+        def transact(self, pkt, extra=0):
+            status, data, rest = xact(bytes(pkt))
+            return status == host.ACK, data, rest
+
+    printed = io.StringIO()
+
+    def run():
+        port, sleep = host.Referee, time.sleep
+        host.Referee, time.sleep = Port, wait
+        try:
+            with contextlib.redirect_stdout(printed):
+                host.main(["--port", "none", *args])
+            return None
+        except SystemExit as exc:
+            return str(exc)
+        finally:
+            host.Referee, time.sleep = port, sleep
+    error = await bridge(run)()
+    return printed.getvalue(), error
+
+
+async def reset_chip(dut, h):
+    """A reset (the only thing that empties the IN / OUT FIFOs), keeping the host's UART: back to the reset baud, then fast."""
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 5)
+    for u in (h.src, h.sink):
+        set_baud(u, BAUD)
+    h.baud = BAUD
+    await h.fast()
+
+
+def high_runs(wave):
+    """The length in cycles of every high on a per-cycle wave."""
+    runs, n = [], 0
+    for level in [*wave, 0]:
+        if level:
+            n += 1
+        elif n:
+            runs, n = runs + [n], 0
+    return runs
+
+
+@cocotb.test(skip=GL)
+async def load2_fresh_discards_old_commands_and_saves_old_replies(dut):
+    """The IN / OUT FIFOs survive HALT, a load and RUN (only a reset empties them). A DShot Player halted with old
+    command bytes in its IN and an old reply in its OUT, then `load2 ... --run` by the host tool itself:
+    - without --fresh (the control): 2 old bytes go out as a whole frame nobody asked for, before the Referee runs;
+      1 old byte shifts the next request (throttle 1365 goes out as another value); the old reply comes back first;
+    - with --fresh: nothing goes out but the Player's known one-clock high at RUN, the requested frame is exact, the
+      only reply is the new program's, and the tool printed the old reply byte (an outside review, 25 December)."""
+    t = _tools_module("test_proto_dshot")
+    h = await start(dut)
+    waves, task = await bus_cycles(dut, {"tx": (0, 0)}, [])
+    cli = [str(ROOT / "contracts/dshot.yaml"), str(ROOT / "firmware/protocols/dshot_tx.s"), "--pin1", "0:pp",
+           "--mux", "0:uio0", "--report", "none", "--settle-ms", "0.1", "--run"]
+
+    async def frame(throttle):
+        value = throttle << 1
+        await push_in(h, value >> 4, e=1)
+        await push_in(h, (value & 15) << 4, e=1)
+        await ClockCycles(dut.clk, 12_000)
+
+    async def replies():
+        out = []
+        while (r := await h.transact(host.pkt_pop(1)))[0] == host.ACK:
+            out.append(r[1])
+        return out
+
+    try:
+        for old, fresh in (((0x82,), False), ((0x82,), True), ((0x80, 0x81), False), ((0x80, 0x81), True)):
+            await reset_chip(dut, h)
+            await load_pair(h, "dshot_tx.s", {0: 1}, "dshot", "0:uio0", report="none")
+            assert await run_engine(h, 1)
+            await frame(1046)  # its reply (0) stays in OUT
+            await h.must(host.pkt_run(False, 1))
+            for b in old:
+                await h.must(host.pkt_push(b, e=1))
+            mark = len(waves["tx"])
+            printed, error = await command_line(h, "load2", *cli, *(["--fresh"] if fresh else []))
+            assert error is None, error
+            await ClockCycles(dut.clk, 12_000)
+            extra = [n for n in high_runs(waves["tx"][mark:]) if n > 1]
+            mark = len(waves["tx"])
+            await frame(1365)
+            sent = t.decode(waves["tx"][mark:])
+            got = await replies()
+            dut._log.info("old IN %s, --fresh %s: pulses before the request %s, request sent as %s, replies %s",
+                          [hex(b) for b in old], fresh, extra, sent, got)
+            if fresh:
+                assert extra == [], "nothing but the one-clock high at RUN"
+                assert sent == [(1365, 0)] and got == [0], (sent, got)
+                assert "OUT bytes left by the program before: engine 0 none; engine 1 00" in printed, printed
+            elif len(old) == 2:
+                assert len(extra) == 16, "the control: a whole frame nobody asked for"
+                assert got == [0, 0, 0], got
+            else:
+                assert extra == [] and sent != [(1365, 0)] and got[0] == 0 and len(got) == 2, (sent, got)
+                assert "IN / OUT FIFOs their queued bytes across this load" in printed
+    finally:
+        task.cancel()
+
+
 @cocotb.test(skip=GL)
 async def arinc429_spoken_and_judged(dut):
     t = _tools_module("test_proto_arinc429")

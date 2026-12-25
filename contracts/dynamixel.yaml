@@ -29,4 +29,4 @@ rules:
   high_min:  {from: BUS rise, to: BUS fall, min: BIT*100/103, doc: a high lasts at least a bit}
   low_max:   {from: BUS fall, to: BUS rise, max: BIT*103/100, when: [BUS fall -> BUS rise at most BIT*3/2], doc: a one-bit low}
   stop_kept: {from: BUS rise, to: DIR fall, min: BIT*100/103, doc: the last stop bit is driven to its end}
-  reply:     {from: BUS rise, to: BUS fall, min: RDT*97/100, when: [BUS rise before DIR fall, BUS rise -> DIR fall at most BIT*3/2], doc: the servo waits its return delay}
+  reply:     {from: BUS rise, to: BUS fall, min: RDT*97/100, when: [BUS rise before DIR fall, BUS rise -> DIR fall at most BIT*3/2], doc: minimum time from the stop bit's rise to the reply}
