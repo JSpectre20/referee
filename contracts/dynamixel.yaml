@@ -1,18 +1,22 @@
 # DYNAMIXEL Protocol 2.0 at 57,600 bit/s, the controller side of a half-duplex TTL bus: BUS is the bus wire (both
 # directions), DIR the controller's direction output (1: its buffer drives the bus). ROBOTIS e-Manual, XL430-W250:
-# 57,600 bit/s is the default, "Less than 3% of the baud rate error margin will not affect to UART communication",
-# so every bit, the controller's and the servo's, lasts 1/57,600 s within 3 %. Return Delay Time (register 9) in 2 us
-# units: this fixture sets 50, 100 us ("a Status Packet will be returned [that long] after an Instruction Packet
-# is received"); the servo may count from the middle of the last stop bit, so the reply may start up to one bit
-# sooner after the controller releases the bus at that bit's end: 100 us - 1 bit. The reply is judged only when the
-# release came promptly (DIR fell within 1.5 bits of the last rise of the bus, the rise into the stop bit): the servo
-# counts from the packet's end and nothing in the sources bounds how late a controller may let go, so after a late
-# release the rule gives no answer rather than blame the servo. It also gives no answer when the last byte's top bit
-# is 1 (the last rise is then earlier), and only the reply's first start bit is judged. The default 500 us is beyond
-# the 273 us range. The controller keeps driving through the whole last stop bit: the last rise before DIR falls (the
-# stop bit's, or earlier) is at least a bit before it. Not judged: the 1.5 ms byte-to-byte limit (beyond the 273 us
-# range: the test's servo model checks it), a high level's maximum (idle has no bound), the packet's content (the
-# test's decoder checks header, length, stuffing and CRC-16; sigrok's uart reads the bytes).
+# 57,600 bit/s is the default, "Less than 3% of the baud rate error margin will not affect to UART communication", so
+# every bit, the controller's and the servo's, lasts 1/57,600 s within 3 %. Return Delay Time (register 9) in 2 us
+# units: this fixture sets 50, 100 us ("a Status Packet will be returned [that long] after an Instruction Packet is
+# received"). The chip cannot see when the servo starts counting (the middle of the last stop bit or its end), so
+# `reply` is measured from the stop bit's rise, which no valid stop sample can precede, to the reply's first fall,
+# with a minimum of 97 us: the 3 % allowed for the servo's delay timer is this contract's assumption, not a ROBOTIS
+# figure (the e-Manual gives no tolerance for the delay). VIOLATION is the strong answer: no servo within these
+# assumptions gets one. PASS proves less than the full 100 us: at nominal bit rates it is certain from about 80 us of
+# actual delay if the servo counts from the stop bit's end and from about 88.5 us if it counts from the middle, so a
+# reply up to about 20 us (or 11.5 us) early can pass. The reply is judged only when the release came promptly (DIR
+# fell within 1.5 bits of the last rise of the bus, the rise into the stop bit): nothing in the sources bounds how
+# late a controller may let go, so after a late release the rule gives no answer. It also gives no answer when the
+# last byte's top bit is 1 (the last rise is then earlier), and only the reply's first start bit is judged. The
+# default 500 us is beyond the 273 us range. The controller keeps driving through the whole last stop bit: the last
+# rise before DIR falls (the stop bit's, or earlier) is at least a bit before it. Not judged: the 1.5 ms byte-to-byte
+# limit (beyond the 273 us range: the test's servo model checks it), a high level's maximum (idle has no bound), the
+# packet's content (the test's decoder checks header, length, stuffing and CRC-16; sigrok's uart reads the bytes).
 name: DYNAMIXEL Protocol 2.0 controller, 57,600 bit/s (half duplex)
 source: ROBOTIS e-Manual, Protocol 2.0 and XL430-W250 (Baud Rate 8, Return Delay Time 9)
 const: {BIT: 1s/57600, RDT: 100us}
@@ -25,4 +29,4 @@ rules:
   high_min:  {from: BUS rise, to: BUS fall, min: BIT*100/103, doc: a high lasts at least a bit}
   low_max:   {from: BUS fall, to: BUS rise, max: BIT*103/100, when: [BUS fall -> BUS rise at most BIT*3/2], doc: a one-bit low}
   stop_kept: {from: BUS rise, to: DIR fall, min: BIT*100/103, doc: the last stop bit is driven to its end}
-  reply:     {from: DIR fall, to: BUS fall, min: RDT - BIT, when: [BUS rise before DIR fall, BUS rise -> DIR fall at most BIT*3/2], doc: the servo waits its return delay}
+  reply:     {from: BUS rise, to: BUS fall, min: RDT*97/100, when: [BUS rise before DIR fall, BUS rise -> DIR fall at most BIT*3/2], doc: minimum time from the stop bit's rise to the reply}

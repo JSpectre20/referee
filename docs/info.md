@@ -80,7 +80,7 @@ that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
 | Read word | `72 sel addr part` | sel 0 global / 1 + e engine e (address = its bank x 256 + addr); engine image address 1023 (bank 3, addr `FF`) = that engine's computed CRC (global: addr `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
 | Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 = 559 cycles, ~9.3 us at 60 MHz): ACK only if it passed |
-| IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
+| IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware, 4 bytes each way per engine (push NAK when full, pop NAK when empty). They survive HALT, a load and RUN; only a reset clears them, so a new program takes bytes still queued as its own (`referee_host.py load2 --fresh` empties them first) |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |

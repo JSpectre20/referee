@@ -129,9 +129,15 @@ def directed(rng, prog, have=None, k=K, tries=20_000):
 # several edges in one order and is about one clock wide.
 SCRIPTS = {("qspi", "tSLCH"): ({"CS": 1, "CLK": 1}, ("CLK", "CS", "CLK"))}
 
+# (contract, rule) -> (levels before, edges in order, seconds between them). For a rule whose interval runs from the
+# first edge to the last across the ones between, so that no single random gap lands it at its limit: DYNAMIXEL's
+# `reply` runs from the rise into the stop bit, across DIR's fall, to the reply's first fall.
+ACROSS = {("dynamixel", "reply"): ({"BUS": 0, "DIR": 1}, ("BUS", "DIR", "BUS"), 8e-6)}
+
 
 def scripted(name, prog, bus):
-    """Append, for each SCRIPTS entry, 12 bursts whose measured interval steps through the 4 clocks around 3 clocks."""
+    """Append, for each SCRIPTS entry, 12 bursts whose measured interval steps through the 4 clocks around 3 clocks;
+    for each ACROSS entry, 16 bursts whose interval steps through the 4 clocks around the middle of its band."""
     gap = 2.2 * (prog.cert["event_cycles"] + 8) / tc.F
     for (c, _), (before, order) in SCRIPTS.items():
         if c != name:
@@ -146,6 +152,21 @@ def scripted(name, prog, bus):
                 e = bus.edge(t, ln)
                 t = e["last"] + gap
             t = bus.edge(e["first"] + (1 + 4 * k / 11) / tc.F, order[-1])["last"] + gap
+    for (c, rule), (before, order, sep) in ACROSS.items():
+        if c != name:
+            continue
+        mid = middle(prog, rule)
+        t = max(bus.busy.values()) + QUIET / tc.F
+        for k in range(16):  # the last edge steps through the 4 clocks around the middle of the rule's band
+            for ln, lv in before.items():
+                if bus.level[ln] != lv:
+                    t = bus.edge(t, ln)["last"] + gap
+            t += QUIET / tc.F
+            first = bus.edge(t, order[0])
+            t = first["last"] + sep
+            for ln in order[1:-1]:
+                t = bus.edge(t, ln)["last"] + sep
+            t = bus.edge(first["first"] + mid + (-2 + 4 * k / 15) / tc.F, order[-1])["last"] + gap
 
 
 def waves(name, seeds, edges, words=512):

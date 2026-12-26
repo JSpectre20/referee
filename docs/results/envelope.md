@@ -93,7 +93,7 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | dht22_turnaround | 4 | 4 | 4 | 4 | 24 | 4 | 24 | 48 |
 | dmx512 | 5 | 5 | 5 | 5 | 35 | 7 | 21 | 42 |
 | dshot | 7 | 7 | 7 | 7 | 35 | 11 | 21 | 42 |
-| dynamixel | 5 | 5 | 5 | 5 | 43 | 8 | 24 | 48 |
+| dynamixel | 5 | 5 | 5 | 5 | 42 | 8 | 23 | 46 |
 | flexray | 6 | 6 | 6 | 6 | 41 | 7 | 21 | 42 |
 | hdlc | 3 | 3 | 0 | 1 | 34 | 3 | 17 | 34 |
 | i2c_fast | 7 | 7 | 4 | 6 | 69 | 12 | 36 | 72 |

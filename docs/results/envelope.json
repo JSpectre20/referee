@@ -2118,31 +2118,31 @@
       },
       {
         "rule": "reply",
-        "from": "DIR fall",
+        "from": "BUS rise",
         "to": "BUS fall",
         "at": "BUS fall",
         "kind": "min",
-        "limit": "RDT - BIT",
-        "doc": "the servo waits its return delay",
+        "limit": "RDT*97/100",
+        "doc": "minimum time from the stop bit's rise to the reply",
         "judged": true,
         "bound": 4,
         "can_violate": true,
         "can_pass": true,
         "pass_ns": [
-          82763.5,
-          136352.1
+          97144.9,
+          136333.4
         ],
         "violation_ns": [
-          89.6,
-          82514.8
+          138.3,
+          96855.0
         ],
-        "short_why": "the order of edges within 3 cycles on two lines is not known",
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
         "clear_ns": 116.3,
         "needs": [
           "BUS rise -> DIR fall at least 101.6 ns",
           "BUS rise -> DIR fall at most 25935.3 ns"
         ],
-        "start": "DIR fall last",
+        "start": "BUS rise last",
         "end": "BUS fall first",
         "while_levels": [],
         "when": [
@@ -2152,20 +2152,20 @@
         "unpromised_ns": [
           [
             null,
-            89.6
+            138.3
           ],
           [
-            82514.8,
-            82763.5
+            96855.0,
+            97144.9
           ],
           [
-            136352.1,
+            136333.4,
             null
           ]
         ]
       }
     ],
-    "words": 43,
+    "words": 42,
     "bounds_used": 8,
     "never_violation": [],
     "warnings": [],
@@ -2173,11 +2173,11 @@
       "BUS": 138.3,
       "DIR": 121.7
     },
-    "event_cycles": 24,
-    "event_ns": 400.0,
+    "event_cycles": 23,
+    "event_ns": 383.3,
     "cycles_per_event": {
       "BUS rise": 16,
-      "BUS fall": 24,
+      "BUS fall": 23,
       "DIR fall": 17,
       "DIR rise": 13
     },
@@ -2185,7 +2185,7 @@
       {
         "line": "BUS",
         "limit_ns": 33710.9,
-        "needs_ns": 666.7,
+        "needs_ns": 650.0,
         "keeps_up": true
       }
     ],
@@ -2210,10 +2210,10 @@
     "bound_capacity": 16,
     "min_pad_ns": 75.0,
     "free_words": {
-      "512": 469,
-      "112": 69
+      "512": 470,
+      "112": 70
     },
-    "three_event_cycles": 48
+    "three_event_cycles": 46
   },
   "flexray": {
     "contract": "FlexRay static frame transmitter, 2.5 Mbit/s (TxD, TxEN)",

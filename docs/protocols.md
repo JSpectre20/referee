@@ -484,13 +484,21 @@ direction handover, receive. Start the Player first.
 
 `contracts/dynamixel.yaml` judges the bus and DIR from the [ROBOTIS e-Manual](https://emanual.robotis.com/docs/en/dxl/x/xl430-w250/):
 every bit within the XL430-W250 page's 3 % baud error, the last stop bit driven to its end before DIR falls, and the
-servo's Return Delay Time after the release (register 9 = 50: 100 us, less one bit for where the servo counts from;
-the default 500 us is beyond the range). The servo counts from the packet's end and no source bounds how late a
-controller may let go, so the reply is judged only after a prompt release (DIR within 1.5 bits of the rise into the
-last stop bit) and only at its first start bit: after a late release, or when the last byte's top bit is 1, it gets
-no answer rather than a wrong one. Set the Return Delay Time to 10 us or more: a servo 3 % fast could otherwise
-answer before the bus is released. The test's servo model answers a PING; the published PING and status packets
-of the [Protocol 2.0 page](https://emanual.robotis.com/docs/en/dxl/protocol2/) come out bit for bit, CRC-16 matches all
+servo's Return Delay Time (register 9 = 50: 100 us; the default 500 us is beyond the range). The chip cannot see when
+the servo starts counting (the middle of the last stop bit or its end), so `reply` runs from the stop bit's rise, which
+no valid stop sample can precede, to the reply's first fall, with a minimum of 97 us. The 3 % allowed for the servo's
+delay timer is our assumption, not a ROBOTIS figure: the e-Manual gives no tolerance for the delay. VIOLATION is the
+strong answer: no servo within these assumptions gets one. PASS proves less than the full 100 us: at nominal bit
+rates it is certain from about 80 us of actual delay if the servo counts from the stop bit's end and from about
+88.5 us if it counts from the middle, so a reply up to about 20 us (or 11.5 us) early can pass. Until 25 December the
+rule ran from DIR's fall with a minimum of 100 us less one bit; a controller releasing 7 us late (inside the window
+below) and a servo 2.5 % fast that counts from its stop sample then got a false VIOLATION (found by an outside
+review; the tests keep that case and a servo 3 % fast in its delay timer, which `min: RDT` would also accuse).
+No source bounds how late a controller may let go, so the reply is judged only after a prompt release (DIR within
+1.5 bits of the rise into the last stop bit) and only at its first start bit: after a late release, or when the last
+byte's top bit is 1, it gets no answer rather than a wrong one. Set the Return Delay Time to 10 us or more: a servo
+3 % fast could otherwise answer before the bus is released. The test's servo model answers a PING; the published PING
+and status packets of the [Protocol 2.0 page](https://emanual.robotis.com/docs/en/dxl/protocol2/) come out bit for bit, CRC-16 matches all
 four published packets, and sigrok's uart reads both directions.
 
 ## FlexRay static frame transmitter

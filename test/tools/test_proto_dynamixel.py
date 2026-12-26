@@ -407,6 +407,107 @@ def test_a_late_release_never_blames_the_servo(late_us):
         Path(name).unlink()
 
 
+
+class MidServo(Servo):
+    """A servo that counts its Return Delay Time from the middle of the last stop bit, where it samples it: the
+    earliest origin a servo can have (no valid stop sample comes before the stop bit's rise)."""
+
+    def parse(self, end):
+        super().parse(end - self.bit // 2)
+
+
+RULE_BEFORE = "reply:     {from: DIR fall, to: BUS fall, min: RDT - BIT, when:"  # until 25 December: a false VIOLATION
+RULE_RDT = "reply:     {from: BUS rise, to: BUS fall, min: RDT, when:"  # no room for a delay timer 3 % fast
+RULE_NOW = "reply:     {from: BUS rise, to: BUS fall, min: RDT*97/100, when:"
+
+
+def reply_judged(bus, dr, rule=RULE_NOW):
+    """`reply` on these waves, under the contract's rule or under `rule` in its place (a negative control)."""
+    import protocol_bench as pb
+    text = (Path(__file__).resolve().parents[2] / "contracts/dynamixel.yaml").read_text()
+    assert RULE_NOW in text
+    prog = pb.contract.Program(pb.contract.Contract(text.replace(RULE_NOW, rule)))
+    verdicts, lost = pb.capture.judge(prog, [[w[0]] * 40 + [v or 0 for v in w] + [w[-1]] * 400 for w in (bus, dr)])
+    assert lost == 0
+    return pb.capture.table(prog, verdicts)["reply"]
+
+
+def reply_exchange(servo, release=0, player_bit=None):
+    """The published PING with the Player releasing DIR `release` cycles after its last stop bit ends and its bit set
+    to `player_bit` cycles; the exchange must come out right (status received, no servo error). -> (bus, DIR)"""
+    name = late_release(release) if release else "dynamixel.s"
+    try:
+        b = Bench()
+        for n, pl in (("tx", 1), ("dir", 0), ("bus", 1)):
+            b.net(n, pull=pl)
+        e = player(b, name, {"uio0": "tx", "uio1": "dir", "uio4": "bus"}, {"uio0": "pp", "uio1": "pp"},
+                   {"BIT": player_bit} if player_bit else None)
+        e.host_every = 1200
+        b.add(Buffer())
+        b.add(servo)
+        b.run(SETTLED)
+        e.send(host(PING_1))
+        b.run_until(lambda: 1 in e.out()[::2], 25 * 10 * BIT + QUIET + 60_000)
+        assert servo.errors == [] and servo.sent == STATUS_1, (servo.errors, servo.sent)
+        assert e.out() == [v for x in STATUS_1 for v in (0, x)] + [1]
+        return b.wave("bus"), b.wave("dir")
+    finally:
+        if release:
+            Path(name).unlink()
+
+
+def stop_rise_to_reply(bus, dr):
+    """Cycles from the rise into the last stop bit (the last rise before DIR falls) to the reply's first fall."""
+    fall = next(i for i in range(SETTLED, len(dr)) if dr[i - 1] == 1 and dr[i] == 0)
+    rise = max(i for i in range(1, fall) if bus[i - 1] == 0 and bus[i] == 1)
+    return next(i for i in range(fall, len(bus)) if bus[i - 1] and not bus[i]) - rise
+
+
+def test_a_legal_servo_after_a_slightly_late_release_is_not_accused():
+    """(a) The Player lets go 420 cycles (7 us) after its stop bit, inside the 1.5-bit window; a servo 2.5 % fast
+    (1016-cycle bit) counts its full 100 us from where it samples the stop bit. The rule before 25 December judged
+    from DIR's fall and gave a false VIOLATION; measured from the stop bit's rise the reply passes."""
+    bus, dr = reply_exchange(MidServo(bit=1016, rdt=6000), release=420)
+    assert stop_rise_to_reply(bus, dr) >= 6000
+    now = reply_judged(bus, dr)
+    assert now["VIOL"] == 0 and now["PASS"] == 1, now
+    assert reply_judged(bus, dr, RULE_BEFORE)["VIOL"] == 1
+
+
+def test_a_delay_timer_3_percent_fast_is_not_accused():
+    """(b) Player 1 % slow (1052-cycle bit) releasing 420 cycles late; servo 3 % fast in both its bit (1011) and
+    its delay timer (97 us, 5820 cycles), counting from its stop sample. Measured from the stop bit's rise the
+    reply comes about 99.3 us later: under 100 us, so `min: RDT` accuses it; RDT * 97 / 100 does not."""
+    bus, dr = reply_exchange(MidServo(bit=1011, rdt=5820), release=420, player_bit=1052)
+    assert stop_rise_to_reply(bus, dr) < 6000
+    now = reply_judged(bus, dr)
+    assert now["VIOL"] == 0 and now["PASS"] == 1, now
+    assert reply_judged(bus, dr, RULE_BEFORE)["VIOL"] == 1
+    assert reply_judged(bus, dr, RULE_RDT)["VIOL"] == 1
+
+
+def test_nominal_timing_passes():
+    """(c) The Player's own release (at its stop bit's end) and a servo on time."""
+    bus, dr = reply_exchange(Servo())
+    now = reply_judged(bus, dr)
+    assert now["VIOL"] == 0 and now["PASS"] == 1, now
+
+
+def test_the_known_limit_a_reply_10_us_early_can_pass():
+    """(d) The cost of measuring from the stop bit's rise: a servo that waits only 90 us, counted from its stop
+    sample, still gets PASS. A PASS says the servo waited at least about 88.5 us (from the middle) or 80 us (from
+    the end), not the full 100 us (said in the contract and the docs)."""
+    bus, dr = reply_exchange(MidServo(rdt=90 * 60))
+    now = reply_judged(bus, dr)
+    assert now["VIOL"] == 0 and now["PASS"] == 1, now
+
+
+def test_a_servo_waiting_two_thirds_of_its_delay_is_accused():
+    """(e) 66.7 us (4000 cycles) instead of 100, counted from the stop bit's end (the latest origin)."""
+    bus, dr = reply_exchange(Servo(rdt=4000))
+    now = reply_judged(bus, dr)
+    assert now["VIOL"] == 1 and now["PASS"] == 0, now
+
 def test_a_last_byte_ending_in_a_one_leaves_the_reply_unjudged():
     """The rule's cost: when the last byte's top bit is 1 the last rise is earlier than the stop bit, so even an
     early reply gets no answer (said in the contract and the docs)."""
