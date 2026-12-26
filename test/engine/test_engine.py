@@ -11,6 +11,7 @@ parameters and the model (tools/refasm.py) reads the same variables.
 import os
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 from cocotb_tools.check_results import get_results
 from cocotb_tools.runner import get_runner
@@ -44,4 +45,7 @@ def test_engine():
         results_xml=str(build_dir / "results.xml"), waves=waves,
     )
     _, failed = get_results(results)
+    # get_results counts the tests COCOTB_TEST_FILTER left out too (as <skipped/>): count the ones that ran
+    ran = [t for t in ElementTree.parse(results).iter("testcase") if t.find("skipped") is None]
+    assert ran, f"no cocotb test ran (COCOTB_TEST_FILTER={os.getenv('COCOTB_TEST_FILTER')!r}?), see {results}"
     assert failed == 0, f"{failed} cocotb test(s) failed, see {results}"

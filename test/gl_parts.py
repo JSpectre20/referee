@@ -34,7 +34,7 @@ PARTS = {
           "i2c_controller_clock_stretching"],                                               # 32 = 127
     "d": ["spi_controller_modes", "referee_judges_player_i2c"],                             # 59, 73 = 132
     "e": ["bank_command_and_pages", "referee_i2c_fast_mode_through_the_pins",               # 70, 31
-          "pc_fault_halts_and_the_host_reads_it",                                           # 1
+          "pc_fault_halts_and_the_host_reads_it", "missed_flags_through_the_pins",          # 1, a few (no image load)
           "player_full_duplex_with_crc"],  # new in slice 11, about 33 (one Player image load) = 135
     # f: every other test (pin_ownership_two_engines 161, and any new one)
 }

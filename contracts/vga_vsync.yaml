@@ -1,0 +1,17 @@
+# VGA 800 x 600 at 60 Hz, VSYNC (positive), sync timing only, no video: VESA DMT 1.0 Rev. 13, DMT ID 09h (adopted,
+# VESA #900602): pixel clock 40.000 MHz +-0.5 %, a line 1056 pixels (26.400 us), VSYNC 4 lines (105.6 us) of 628.
+# The limits are that time at +-0.5 %, widened by 10 ns for edge jitter the standard does not state (derived, and
+# said so). VSYNC changes with HSYNC's leading edge, so it is judged alone: HSYNC has its own contract. VSYNC's low
+# time is 624 lines (16.47 ms), beyond the longest bound the chip holds (about 136 us): judged is only that it lasts
+# at least 130 us, a weaker bound that the table implies (a VSYNC that comes back too soon is accused; a legal one
+# always passes). Not judged: the frame period, where in the line VSYNC changes.
+name: VGA 800x600 at 60 Hz, VSYNC (sync timing only)
+source: VESA Display Monitor Timing Standard 1.0 Rev. 13, 800 x 600 at 60 Hz (DMT ID 09h)
+const: {PX: 1s/40000000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  VSYNC: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  vs_min: {from: VSYNC rise, to: VSYNC fall, min: PX*1056*4*1000/1005 - 10ns, doc: four lines}
+  vs_max: {from: VSYNC rise, to: VSYNC fall, max: PX*1056*4*1000/995 + 10ns, doc: four lines}
+  vs_low: {from: VSYNC fall, to: VSYNC rise, min: 130us, doc: at least 130 us of the 624 lines}

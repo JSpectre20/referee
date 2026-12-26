@@ -438,6 +438,10 @@ class Model:
     def fault_clear(self, e=0):
         self.eng[e].fault_clear()
 
+    def missed(self):
+        """edge_ts's four sticky `missed` flags, bit i = judge channel i (host 'Q' 0 3, a pure read)."""
+        return sum(int(m) << i for i, m in enumerate(self.edge.missed))
+
     # -- observable outputs -----------------------------------------------------------------
 
     def pins(self):

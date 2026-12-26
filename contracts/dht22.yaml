@@ -1,0 +1,19 @@
+# Aosong AM2302 Technical Manual V1.0, p. 6, Table 7 and Figure 8.
+# https://aosong.com/uploadfiles/2025/04/20250417105409216.pdf
+# Start during response high. Stop after the falling edge ending bit 40,
+# before the last low ends. The upper guard excludes pre-RUN history.
+# Overlap the classifiers in the forbidden gap, so uncertainty at one
+# guard cannot hide an illegal width. No assumption about payload bits.
+name: AM2302 data cells
+source: Aosong AM2302 Technical Manual V1.0, Table 7
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+# Short local test bus: 4.7 kOhm pull-up, 50 pF total. Check the actual load.
+lines:
+  DQ: {rise: rc 4700 50e-12, fall: scope 50ns}
+rules:
+  low_min: {from: DQ fall, to: DQ rise, min: 48us}
+  low_max: {from: DQ fall, to: DQ rise, max: 55us}
+  high_min: {from: DQ rise, to: DQ fall, min: 22us, when: [DQ rise -> DQ fall at most 110us]}
+  zero_max: {from: DQ rise, to: DQ fall, max: 30us, when: [DQ rise -> DQ fall at most 55us]}
+  one_min: {from: DQ rise, to: DQ fall, min: 68us, when: [DQ rise -> DQ fall at least 45us, DQ rise -> DQ fall at most 110us]}
+  high_max: {from: DQ rise, to: DQ fall, max: 75us, when: [DQ rise -> DQ fall at most 110us]}

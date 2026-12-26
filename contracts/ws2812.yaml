@@ -1,0 +1,18 @@
+# Worldsemi, WS2812B Intelligent control LED integrated light source, p. 3,
+# "Data transfer time". Unnumbered revision with RES > 50 us, not the later
+# 280 us parts. https://www.mouser.com/datasheet/2/813/WS2812B-3401633.pdf
+# T0H 400, T1H 800, T0L 850, T1L 450 ns, each +/-150 ns. One wire reveals
+# the outer limits, not which bit was intended. Split lows in the unused gap
+# between data (<=1 us) and reset (>50 us). Near 2 us classification can be
+# uncertain. A final reset with no following rise has no closing edge to judge.
+name: WS2812B at 800 kbit/s
+source: Worldsemi WS2812B, 50 us reset edition, Data transfer time (p. 3)
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  DIN: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  high_min: {from: DIN rise, to: DIN fall, min: 250ns, doc: shortest zero high}
+  high_max: {from: DIN rise, to: DIN fall, max: 950ns, doc: longest one high}
+  low_min:  {from: DIN fall, to: DIN rise, min: 300ns, when: [DIN fall -> DIN rise at most 2us], doc: shortest one low}
+  low_max:  {from: DIN fall, to: DIN rise, max: 1us, when: [DIN fall -> DIN rise at most 2us], doc: longest zero low}
+  reset:    {from: DIN fall, to: DIN rise, min: 50us, when: [DIN fall -> DIN rise at least 2us], doc: reset low between frames}

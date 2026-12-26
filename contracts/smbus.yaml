@@ -1,0 +1,24 @@
+# System Management Bus (SMBus) Specification 3.3.1, section 4.2,
+# Table 2 and Figure 6 (pp. 18-20), 100 kHz class.
+# https://www.smbus.org/specs/SMBus_3_3_1_20241020.pdf
+# Digital fixture at the compiler's 30/70% crossings. Check physical
+# thresholds and edge rates separately. The 50 us ceiling is for clock
+# pulses, excluding START/STOP and idle. Note 2 gives zero hold. The
+# 300 ns limit is maximum fall time. Low-qualified changes can confirm
+# order. An early change while SCL is high looks like START or STOP.
+name: SMBus 100 kHz class
+source: SMBus 3.3.1, Table 2 and Figure 6
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.637}
+lines:
+  SDA: {rise: rc 2200 20e-12, fall: scope 20ns}
+  SCL: {rise: rc 2200 20e-12, fall: scope 20ns}
+rules:
+  tLOW: {from: SCL fall, to: SCL rise, min: 4700ns}
+  tHIGH: {from: SCL rise, to: SCL fall, min: 4000ns, when: [SDA any before SCL rise]}
+  tHIGHmax: {from: SCL rise, to: SCL fall, max: 50us, when: [SDA any before SCL rise]}
+  tSUDAT: {from: SDA any, to: SCL rise, min: 250ns}
+  tHDDAT: {from: SCL fall, to: SDA any, min: 0ns, while: SCL low}
+  tSUSTA: {from: SCL rise, to: SDA fall, min: 4700ns, while: SCL high, when: [SDA rise before SCL rise]}
+  tHDSTA: {from: SDA fall, to: SCL fall, min: 4000ns, when: [SCL rise before SDA fall, SDA rise before SDA fall]}
+  tSUSTO: {from: SCL rise, to: SDA rise, min: 4000ns, while: SCL high}
+  tBUF: {from: SDA rise, to: SDA fall, min: 4700ns, while: SCL high, when: [SCL rise before SDA rise]}

@@ -1,0 +1,17 @@
+# Synchronous HDLC (PPP, RFC 1662) into a Zilog Z85C30 at the 10 MHz grade with an external TRxC receive clock,
+# NRZ: Z85C30 Product Specification PS011708-0115, Table 7: TRxC high width (row 18) and low width (row 19) at least
+# 120 ns, RxD hold after the rising RxC edge (row 5) at least 125 ns; the setup before it (row 4) is 0 ns. The
+# falling-edge rows (6, 7) apply only to FM and are not used. At 60 MHz the two widths are a few clock cycles:
+# they can only confirm (PASS, CAN'T TELL or no answer, never a violation); the hold can accuse. Electrical timing only: the TRxC cycle (row 20,
+# 400 ns) is rise to rise, which one timestamp per line and direction cannot give, so the test's decoder checks
+# it; flags, zero-bit insertion, abort and the FCS-16 are RFC 1662's and are checked by the decoder too.
+name: Synchronous HDLC into a Z85C30 (10 MHz grade, external TRxC)
+source: Zilog Z85C30 Product Specification PS011708-0115, Table 7 rows 4, 5, 18-20
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CLK:  {rise: scope 10ns, fall: scope 10ns}
+  DATA: {rise: scope 10ns, fall: scope 10ns}
+rules:
+  tTRXh: {from: CLK rise, to: CLK fall, min: 120ns, doc: TRxC high width (row 18)}
+  tTRXl: {from: CLK fall, to: CLK rise, min: 120ns, doc: TRxC low width (row 19)}
+  thRXD: {from: CLK rise, to: DATA any, min: 125ns, doc: RxD hold after the rising edge (row 5)}

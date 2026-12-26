@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""protocols.yaml: the files exist, nothing in it is in the sealed held-out pool, and the limits it calls
-out of range are."""
+"""protocols.yaml: the files exist, nothing in it is in the sealed held-out pool, the limits it calls
+out of range are, and each entry of what is not judged reads as written (a ", " in a flow mapping splits it)."""
 
 import json
 import sys
@@ -11,6 +11,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import refasm  # noqa: E402
+import referee_host  # noqa: E402
 
 INDEX = yaml.safe_load((ROOT / "protocols.yaml").read_text())["protocols"]
 RANGE_US = 2**14 / 60
@@ -25,11 +26,14 @@ def test_files_exist():
 def test_every_program_is_listed_and_fits_the_player():
     """Assembled for the chip's Player: the assembler refuses instructions the chip does not have."""
     found = {str(f.relative_to(ROOT)) for f in (ROOT / "firmware" / "protocols").glob("*.s")}
-    assert found == {p["speaks"] for p in INDEX}
-    for f in found:  # (at the chip's 512-word Player: a smaller test variant need not hold them)
+    listed = {p["speaks"] for p in INDEX}
+    shared = {p["speaks"] for p in INDEX if not p["speaks"].startswith("firmware/protocols/")}
+    assert shared <= {"firmware/engine/i2c_controller.s"}  # reused programs are named here, one by one
+    assert found | shared == listed
+    for p in INDEX:  # every indexed configuration, with its .equ overrides, at the chip's 512-word Player
         a = refasm.Assembler(60e6, engine=refasm.PLAYER)
         a.words_max = 512
-        a.assemble((ROOT / f).read_text())
+        a.assemble(referee_host.set_equ((ROOT / p["speaks"]).read_text(), p.get("equ")))
 
 
 def test_nothing_is_from_the_held_out_pool():
@@ -42,3 +46,9 @@ def test_what_is_called_out_of_range_is():
     for p in INDEX:
         for r in p["beyond_range"]:
             assert r["us"] > RANGE_US, (p["id"], r)
+
+
+def test_what_is_not_judged_reads_as_written():
+    for p in INDEX:
+        for r in p.get("not_judged", []):
+            assert set(r) == {"rule", "why"} and all(isinstance(v, str) for v in r.values()), (p["id"], r)

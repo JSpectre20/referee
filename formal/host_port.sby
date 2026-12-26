@@ -1,0 +1,33 @@
+# The host port's status read 'Q' (src/host_port.v, `ifdef FORMAL), every input free.
+#
+#   sby -f host_port.sby prove      selector 3 answers edge_ts's four `missed` flags and changes nothing:
+#                                   no clear, no action strobe, the port's overrun and the banks kept;
+#                                   refused for the Player; selectors 0-2 keep their one clear each
+#                                   (k-induction, unbounded)
+#   sby -f host_port.sby cover      an answer with flags set while overrun is set; a refusal
+#   sby -f host_port.sby q3_clears  negative control: reading selector 3 also clears overrun (the test
+#                                   used before selector 3 existed). EXPECTED TO FAIL.
+[tasks]
+prove
+cover
+q3_clears
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 24
+q3_clears: mode bmc
+q3_clears: depth 24
+q3_clears: expect fail
+
+[engines]
+smtbmc yices
+
+[script]
+~q3_clears: read_verilog -formal -DFORMAL host_port.v
+q3_clears: read_verilog -formal -DFORMAL -DHOST_PORT_MUTANT_Q3 host_port.v
+prep -top host_port
+
+[files]
+../src/host_port.v

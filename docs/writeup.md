@@ -1,6 +1,7 @@
 # Referee: write-up
 
-*A living document, updated at every checkpoint. Status as of 5 December 2026. Where something is
+*A living document, updated at every checkpoint. Status as of 21 December 2026; some sections still describe earlier steps
+and say so by date. Where something is
 in progress, planned or only in the model, the text says so. The README has a one-page claim
 ledger: each claim, its evidence tier, and the command that checks it again.*
 
@@ -553,11 +554,14 @@ is where the AI's part is stated.
 
 ## 11. Limits (plainly)
 
-- No silicon and, so far, no FPGA or real-bus run. The FPGA build exists but has not been through
-  Vivado or onto a board. The held-out round has not run yet (the draw is on 5 January).
-- The chip on `main` is RTL v1 slices 1-10 (since 10 December, run 48285742617, below) with its programs
-  in two SRAM macros (since 11 and 12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run
-  48974092481); the fallback is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
+- No silicon. One FPGA run so far (19 December, a PolarFire board): the Player drove I2C with no device on
+  the bus, and the Referee gave 10 PASS. No real device and no independent capture yet. That bitstream was
+  built from the RTL of commit 7cabaec (the RTL on `main`), not from the freeze design (609cd9f, which adds the
+  read-only `missed` register); the wired run will use a build from the freeze RTL. The held-out round has not run yet (the draw is on 5 January).
+- The chip on `main` is RTL v1 with all 11 slices (slice 11 since 17 December, run 49918900436: +2.34 ns, 56.8%;
+  slices 1-10 since 10 December, run 48285742617, below) with its programs in two SRAM macros (since 11 and
+  12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run 48974092481); the fallback
+  is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
   44425384876). Slices 1-10 were built in turn: the sizes, image format 5, the v1 decode
   (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
   gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
@@ -586,6 +590,12 @@ is where the AI's part is stated.
 - The proofs cover every interval between two snapshot edges at sub-cycle resolution, but in three
   steps joined on paper, and not the choice of edges a referee program makes: that rests on
   simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced, not proved.
+- **One short pulse can blind a judge channel until the Referee runs again.** A pulse that a single clock
+  sample sees (up to 33 ns; I2C Fast-mode allows spikes up to 50 ns) sets a sticky flag, and from then on
+  nothing that needs that channel is judged. No verdict is wrong, but some rules answer CAN'T TELL and others
+  nothing, while rules on other lines still PASS. The host tool's `health` command names the line on a chip that can report
+  the flag, and says UNKNOWN on one that cannot. Until 21 December `load2` could cause it by itself, by
+  starting the Referee before a push-pull Player.
 - The proofs assume every level on a judged pin lasts at least 4 clock cycles plus the capture
   window. In v1 the short-level taint flags levels of 5 cycles or less, so those give CAN'T TELL.
 - **On a slow bus some rules cannot be judged, and that is physics, not a defect.** On the example
@@ -635,8 +645,9 @@ is where the AI's part is stated.
 | 12 December | 512-word programs in 128-word pages (SRAM step 2; image format 6, host bank command `H`): the assembler inserts a jump for a branch to another page, lists its cycle cost and refuses it inside `.exact`; 60 MHz with +2.25 ns, 53.8% of the core, gate level from all five starts, each now in six parts (run 48974092481) |
 | 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts |
 
-A dated plan item that slipped: the first FPGA board run, planned for late November, has not
-happened; it moved to the held-out window (section 14).
+A dated plan item that slipped: the first FPGA board run, planned for late November on a ZedBoard, happened
+on 19 December on a PolarFire board instead, with no device on the bus (section 11); the run with a real
+device waits for parts (section 14).
 
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours; in run 47125009922 the power-up-0 job did not finish. Later slices may need these tests split
@@ -709,7 +720,8 @@ and no soundness proof for one. The nearest are two-valued windows (Escapement's
 `WIN` window above). That is the result of a search,
 not a proof; we may have missed something.
 
-**Where we are behind.** We have no board run yet. Escapement has FPGA-board runs and a
+**Where we are behind.** Our one board run (19 December, PolarFire) had no device on the bus and no
+independent capture. Escapement has FPGA-board runs and a
 hash-sealed held-out round; Wirelingo has FPGA-board runs; MarcosAsh's entry runs its RTL on an FPGA
 board; soundgod10-droid's entry has hold-out trials. Our held-out round has not run. We cover fewer protocols than
 the broadest entries, and we have no project site or film.
@@ -788,8 +800,10 @@ less than a sample, if the analyser's clock is exact; the Referee does not see a
 **More real-device traces** (software, planned): SPI. The public SPI recordings that are fast enough are of
 parts with limits far below one 60 MHz clock cycle, so a slower part is needed.
 
-**The FPGA board run** (planned). The ZedBoard build judging a real I2C bus driven by the Zynq's own
-controllers, with the ILA capture, the verdicts and the checker's result kept in `fpga/runs/`.
+**The wired board run** (waiting for parts). The PolarFire board, with a build from the freeze RTL, judging a
+real I2C EEPROM: a whole transaction ACKed at 0x50, then the same traffic to 0x40, with the capture checked
+independently and the raw captures, images and counters kept. The ZedBoard build (17 November) has not run on a
+board.
 
 **Also planned:** one command that reproduces every claim in the README and this write-up and ends
 PASSED or FAILED, and a mutation campaign on the verdict, snapshot, timestamp and poison logic.

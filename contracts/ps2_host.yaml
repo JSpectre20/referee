@@ -1,0 +1,15 @@
+# Adam Chapweske, The PS/2 Mouse/Keyboard Protocol (1999), Host-to-Device
+# Communication, figures 3 and 4. Arm before inhibit. Classify clock lows
+# by width with overlapping guards inside the forbidden 50-100 us gap.
+# The gap from request release to the first device clock is not a bit.
+name: PS/2 host to device
+source: https://www.burtonsys.com/ps2_chapweske.htm
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CLK: {rise: scope 500ns, fall: scope 50ns}
+rules:
+  low_min: {from: CLK fall, to: CLK rise, min: 30us}
+  low_max: {from: CLK fall, to: CLK rise, max: 50us, when: [CLK fall -> CLK rise at most 80us]}
+  inhibit: {from: CLK fall, to: CLK rise, min: 100us, when: [CLK fall -> CLK rise at least 70us]}
+  high_min: {from: CLK rise, to: CLK fall, min: 30us, when: [CLK rise -> CLK fall at most 60us]}
+  high_max: {from: CLK rise, to: CLK fall, max: 50us, when: [CLK rise -> CLK fall at most 60us]}

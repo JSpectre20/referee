@@ -1,0 +1,16 @@
+# MODBUS over Serial Line V1.02 sections 2.5.1 and 3. 19200, 8E1.
+# This example chooses a +/-1% baud window at logic TX. The 11-bit
+# character, t1.5 (859.375 us) and t3.5 (2005.208... us) are outside
+# the 273 us range. 750/1750 us apply ABOVE 19200. Verify gaps offline.
+# Stop can merge with silence. No inferred maximum for high levels.
+# The one-bit low classifier assumes no missing edges or gross distortion.
+name: Modbus RTU at 19200
+source: MODBUS over Serial Line V1.02, section 2.5.1, local transmitter tolerance
+const: {BIT: 1s/19200}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  low_min: {from: TX fall, to: TX rise, min: BIT*100/101}
+  high_min: {from: TX rise, to: TX fall, min: BIT*100/101, when: [TX rise -> TX fall at most BIT*3/2]}
+  low_max: {from: TX fall, to: TX rise, max: BIT*100/99, when: [TX fall -> TX rise at most BIT*3/2]}

@@ -1204,6 +1204,15 @@ tools and `spike/` follow them; the tag's text above is unchanged except where n
    config, would hold its line low from the RUN on, even if the new program never touches it. With the
    config unchanged nothing changes (HALT already released those pins); push-pull pins keep their
    levels. `model_v1.py` follows; docs/isa-timing.md 0b, diff 37.
+7. **The host reads the `missed` flags (owner, 21 Dec 2026, after an outside review).** Host interface
+   only: no instruction, verdict or flag changes. A pulse that one clock sample sees sets edge_ts's
+   sticky `missed` flag of that judge channel, and the Referee trusts nothing on that channel until
+   its next RUN. Until now the host could not see it: the counters can look healthy (rules on other
+   lines still PASS) while the rules on that line answer CAN'T TELL or nothing. 'Q' 0 3 answers
+   {0000, missed[3:0]}, bit i = judge channel i. It is a pure read: it clears nothing. The flags
+   still fall only at reset and when the Referee's RUN check passes. The Player ('Q' 1 3) is
+   refused. A chip without this diff refuses 'Q' 0 3: a host must take that as "not supported",
+   never as "no flag set". `tools/refmodel.py` (`missed()`) follows; docs/isa-timing.md 0b, diff 38.
 
 Text-only corrections (no semantics): `isa_v1.yaml` global word 1 "format version (4)" -> (5), the
 `per_engine` comment "image format 4" -> 5, `edge_ts_snapshot.seen` "8 + P + 33" -> "8 + P + 39";

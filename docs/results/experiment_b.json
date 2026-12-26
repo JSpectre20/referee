@@ -1,0 +1,236 @@
+{
+  "contract": "contracts/spi.yaml",
+  "rule": "tCH",
+  "minimum_ns": 250,
+  "clock_hz": 60000000,
+  "period_cycles": 42,
+  "pulses": 128,
+  "mosi": 0,
+  "report": "none",
+  "certificate": {
+    "pass_ns": [
+      339.4,
+      null
+    ],
+    "violation_ns": [
+      121.7,
+      161.1
+    ],
+    "clear_ns": 78.7,
+    "short_ns": {
+      "CS": 121.7,
+      "SCK": 121.7,
+      "MOSI": 121.7
+    },
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "cycles_per_event": {
+      "SCK rise": 25,
+      "SCK fall": 15,
+      "CS rise": 21,
+      "CS fall": 16
+    },
+    "words": 52
+  },
+  "rows": [
+    {
+      "high_cycles": 8,
+      "low_cycles": 34,
+      "high_ns": 133.333,
+      "low_ns": 566.667,
+      "oracle": "VIOLATION",
+      "guaranteed": "VIOLATION",
+      "pass": 0,
+      "cant_tell": 0,
+      "violation": 128,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 9,
+      "low_cycles": 33,
+      "high_ns": 150.0,
+      "low_ns": 550.0,
+      "oracle": "VIOLATION",
+      "guaranteed": "VIOLATION",
+      "pass": 0,
+      "cant_tell": 0,
+      "violation": 128,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 10,
+      "low_cycles": 32,
+      "high_ns": 166.667,
+      "low_ns": 533.333,
+      "oracle": "VIOLATION",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 0,
+      "violation": 128,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 11,
+      "low_cycles": 31,
+      "high_ns": 183.333,
+      "low_ns": 516.667,
+      "oracle": "VIOLATION",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 0,
+      "violation": 128,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 12,
+      "low_cycles": 30,
+      "high_ns": 200.0,
+      "low_ns": 500.0,
+      "oracle": "VIOLATION",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 0,
+      "violation": 128,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 13,
+      "low_cycles": 29,
+      "high_ns": 216.667,
+      "low_ns": 483.333,
+      "oracle": "VIOLATION",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 14,
+      "low_cycles": 28,
+      "high_ns": 233.333,
+      "low_ns": 466.667,
+      "oracle": "VIOLATION",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 15,
+      "low_cycles": 27,
+      "high_ns": 250.0,
+      "low_ns": 450.0,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 16,
+      "low_cycles": 26,
+      "high_ns": 266.667,
+      "low_ns": 433.333,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 17,
+      "low_cycles": 25,
+      "high_ns": 283.333,
+      "low_ns": 416.667,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 18,
+      "low_cycles": 24,
+      "high_ns": 300.0,
+      "low_ns": 400.0,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 0,
+      "cant_tell": 128,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 19,
+      "low_cycles": 23,
+      "high_ns": 316.667,
+      "low_ns": 383.333,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 128,
+      "cant_tell": 0,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 20,
+      "low_cycles": 22,
+      "high_ns": 333.333,
+      "low_ns": 366.667,
+      "oracle": "PASS",
+      "guaranteed": null,
+      "pass": 128,
+      "cant_tell": 0,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 21,
+      "low_cycles": 21,
+      "high_ns": 350.0,
+      "low_ns": 350.0,
+      "oracle": "PASS",
+      "guaranteed": "PASS",
+      "pass": 128,
+      "cant_tell": 0,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    },
+    {
+      "high_cycles": 22,
+      "low_cycles": 20,
+      "high_ns": 366.667,
+      "low_ns": 333.333,
+      "oracle": "PASS",
+      "guaranteed": "PASS",
+      "pass": 128,
+      "cant_tell": 0,
+      "violation": 0,
+      "poisoned": 0,
+      "lost": 0
+    }
+  ]
+}

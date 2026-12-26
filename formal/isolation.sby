@@ -1,0 +1,44 @@
+[tasks]
+prove
+memory
+reset
+cover
+boundary
+
+[options]
+prove: mode prove
+prove: depth 3
+memory: mode prove
+memory: depth 3
+reset: mode bmc
+reset: depth 3
+cover: mode cover
+cover: depth 38
+boundary: mode cover
+boundary: depth 5
+
+[engines]
+cover: btor btormc
+~cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove: read_slang --top isolation_formal isolation_formal.sv
+memory: read_slang --top isolation_memory isolation_formal.sv
+reset: read_slang --top isolation_formal -DRESET_ENTRY isolation_formal.sv
+cover: read_slang --top isolation_formal -DWITNESS isolation_formal.sv
+boundary: read_slang --top isolation_formal -DBOUNDARY isolation_formal.sv
+# Drop unused pmem observation ports before the first driver check.
+opt_clean -purge
+memory: prep -top isolation_memory
+~memory: prep -top isolation_formal
+check -assert
+
+[files]
+../src/engine.v
+../src/engine_sys.v
+../src/pmem.v
+../src/verdict.v
+../src/edge_ts.v
+../src/snapshot.v
+isolation_formal.sv

@@ -88,6 +88,7 @@ module engine_sys #(
     input  wire        h_fault_clear,
     output wire [15:0] crc_got_g,
     output wire [15:0] crc_got_e,
+    output wire [ 3:0] missed,  // edge_ts's sticky `missed` flags, for the host (read only)
     output wire [ 8:0] status,
     // per engine, bit e = engine e
     output wire [ 1:0] halted,
@@ -230,6 +231,7 @@ module engine_sys #(
   wire [3:0] et_rise, et_fall, et_level, et_level3, et_toggled, et_rise_stale, et_fall_stale, et_missed, et_last_fall;
   wire [3:0] et_rise_seen, et_fall_seen;  // ISA v1 M: cleared by the Referee's RUN start only (et_clear_missed)
   wire [63:0] et_rise_ts, et_fall_ts;
+  assign missed = et_missed;
   wire et_clear_missed;
   edge_ts #(
       .N(4), .TS_W(16)

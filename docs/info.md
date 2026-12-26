@@ -4,21 +4,19 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (12 December 2026): RTL v1 slices 1-10 are built and hardened. SRAM step 1
-(each engine's program in an IHP 512x16 SRAM) and SRAM step 2 (512-word programs in 128-word
-pages, image format 6) are hardened: run 48974092481, +2.25 ns at 60 MHz, 53.8% of the core,
-gate level from all five starts. RTL v1 slice 11 (separate output and input shift registers, the
-Player's CRC / parity unit; 15 December) is built, tested and hardened (+2.34 ns at 60 MHz, 56.8% of the core).
-Some sentences below still describe ISA v0.3; the page is rewritten for the chip that is submitted,
-at the RTL freeze. Simulated, gate-level simulated and hardened; not yet run on hardware.*
+*Status of this page (24 December 2026): this is the freeze design, the chip to be submitted (RTL
+freeze on 30 December). Hardened in run 50905303570: 60 MHz with +2.098 ns of setup slack at the
+slow corner, hold +0.1345 ns, 57.0% of the core, DRC / LVS / antenna clean, precheck, and gate-level
+tests from all five power-up starts (all X, all 0, all 1, two random seeds). Simulated, gate-level
+simulated and hardened; an earlier RTL ran once on an FPGA board (19 December); not yet run as a chip.*
 
 Referee is a programmable protocol emulator and bus referee, built for the Jane Street
 protocol emulator ASIC competition. Protocols are programs, not fixed logic, and the chip
 can also *judge* timing on a bus it is not part of, with verdicts that are proved sound under
 stated assumptions for every interval between two edges of a snapshot (`docs/verdict.md`), for traffic within a bus envelope the user must assume
-(ISA v1 will declare it in `.bus`).
+(a contract or a program declares it in `bus`).
 
-This build contains two engines of ISA v0.3 (`docs/isa-timing.md`): engine 0, the **Referee**,
+This build contains two engines of ISA v1.0 (`docs/isa-timing.md`): engine 0, the **Referee**,
 which emulates and judges, and engine 1, the **Player**, which only emulates. The Player has
 no snapshot, verdict block, bounds or stats; its referee instructions are inert (`trig`, `rel`,
 `judge` do nothing, `tsget` gives 0, `waits` only times out). It has a CRC / parity unit instead:
@@ -29,9 +27,10 @@ is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (
 page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
 and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
-bus the Player drives.
+bus the Player drives. 24 protocols are written as Player firmware, each with a timing contract
+that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
 
-- **A 24-instruction timing engine** (each engine) with a 512-word program (chip parameters;
+- **A 30-instruction timing engine** (each engine, ISA v1.0) with a 512-word program (chip parameters;
   smaller test variants exist; image format 6), held in an IHP 512 x 16 SRAM per engine
   (`src/pmem.v`; the SRAM is addressed one cycle ahead, so fetch timing is unchanged). Every instruction takes
   exactly one cycle, except the three waits. A `set` or `sho` changes its pin exactly one
@@ -43,7 +42,7 @@ bus the Player drives.
   at one instant. The trigger edge sets that instant, and edges too close to it to order are
   flagged (ORD).
 - **A three-valued verdict block**: `judge` compares a measured interval with a bound written
-  in ns and answers PASS, VIOLATION or INDETERMINATE. For any two edges of one snapshot (rise, fall
+  in ns and answers PASS, VIOLATION or INDETERMINATE (CAN'T TELL). For any two edges of one snapshot (rise, fall
   or last, the same pin or two pins) the answer is proved sound by formal proofs
   (`formal/interval.sby`), under the assumptions in `docs/verdict.md`. A PASS means the true interval between the pads' switching
   moments met the bound, and a VIOLATION means it broke it. It is the specification's interval
@@ -53,6 +52,16 @@ bus the Player drives.
   poisoned), and a FIFO streams them (all, or only the non-PASS ones) to the host.
   The **G pin** (global word 7) pulses a chosen unowned pin for every non-PASS verdict (or
   every VIOLATION), so a scope or logic analyser can trigger on it.
+- **More reasons to say CAN'T TELL, never a wrong verdict** (ISA v1): each bound is a band
+  (a stored end and a width, in 1/16 cycle), so a guard band declared for slow edges is part of the
+  bound. PASS and VIOLATION must each clear the whole band by the 2-cycle measurement uncertainty;
+  anything else is CAN'T TELL. A timestamp next to a level of SHORT cycles or less is flagged; a
+  trigger edge within TWIN cycles of another channel's edge sets flag W, so a program can skip that
+  event (SHORT and TWIN are configuration words of the image). Snapshots wait in a queue of depth 2;
+  a capture that finds no free slot is counted in LOST. The engine is poisoned at RUN, by `desync`,
+  and when the snapshot after a lost capture becomes the current one, and stays poisoned until
+  `resync`: meanwhile every reporting `judge` answers CAN'T TELL and counts only in its own counter.
+  The counters keep counting across RUN until the host clears them (`5A`).
 - **Pin ownership**: a global config gives each output pin an owner and a mode (push-pull or
   open-drain). Each image carries a CRC, and RUN refuses an image that fails its CRC or
   claims a pin it doesn't own.
@@ -71,12 +80,12 @@ bus the Player drives.
 | Read word | `72 sel addr part` | sel 0 global / 1 + e engine e (address = its bank x 256 + addr); engine image address 1023 (bank 3, addr `FF`) = that engine's computed CRC (global: addr `80` + e = the global CRC engine e computed); part 0 low / 1 high byte |
 | Expected CRC | `43 sel hi lo` | sel 0 global / 1 + e engine e |
 | Run / halt | `52 e 01 00` / `52 e 00 00` | RUN answers after the image check (8 + P + 39 = 559 cycles, ~9.3 us at 60 MHz): ACK only if it passed |
-| IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware |
+| IN push / OUT pop | `50 e byte 00` / `70 e 00 00` | byte FIFOs between host and firmware, 4 bytes each way per engine (push NAK when full, pop NAK when empty). They survive HALT, a load and RUN; only a reset clears them, so a new program takes bytes still queued as its own (`referee_host.py load2 --fresh` empties them first) |
 | Verdict drain | `44 00 max 00` | Referee only; reply `06 n`, then n 16-bit slots, high byte first |
 | Stats latch / read / clear | `53 00 slot 00` / `73 00 idx part` / `5A 00 slot 00` | Referee only; any bound slot 0..15; idx 0..5 = PASS, VIOLATION, INDETERMINATE (CAN'T TELL) and poisoned counts (idx 5), min and max m (bounds 0..3 only; 0 for 4..15) |
 | Lost triggers | `4C 00 op 00` | Referee only; op 1 also clears |
 | Baud | `42 hi lo 00` | UART bit period in clock cycles (20 = 3 Mbaud at 60 MHz), after the reply |
-| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants) |
+| Status | `51 e sel 00` | sel 0: engine e's {running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF, NI}, read-and-clear; sel 2: {PC_FAULT, 0000000}, read-and-clear (a taken jump past the program; it can't happen with 512-word engines, only in the smaller test variants); sel 3 (engine 0 only): {0000, missed[3:0]}, bit i = judge channel i saw a pulse only one clock sample long, and nothing on that channel is judged until the Referee's next RUN. Reading sel 3 clears nothing |
 
 Pins: `uio[0..7]` are engine pins 0..7 (input, push-pull or open-drain). `uo_out[0..3]` and
 `uo_out[5..7]` are engine pins 8..14 (push-pull). `uo_out[4]` is the host UART TX, which no
@@ -89,6 +98,12 @@ release its open-drain pins.
 Global word 7 = {enable[15], viol_only[14], length - 1 [7:4], pin[3:0]} configures the G pin: the
 pin must be configured owner 3 (no engine) and push-pull, else both RUN checks refuse; it is
 driven only once the Referee has run (since reset, and since the last global-config write).
+
+**A blinded channel.** A pulse on a judge channel that only one clock sample sees (up to 33 ns) stops all judging
+that needs this channel until the next RUN of the Referee: such rules answer CAN'T TELL or nothing, never a
+wrong verdict. `python3 tools/referee_host.py --port ... health CONTRACT` asks the chip (UNKNOWN if it cannot say);
+`recover` halts and re-runs the Referee and keeps the counters. When both engines share a line, start the Player first
+(`load2 --run` does): a push-pull pin is high for one clock when its engine starts.
 
 ## How to test
 

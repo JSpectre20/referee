@@ -1,0 +1,14 @@
+# Maxim Integrated DS18B20 Programmable Resolution 1-Wire Digital Thermometer,
+# 19-7487 Rev 6 (7/19), AC Electrical Characteristics: 1-Wire Interface, p. 3.
+# Start during reset low, stop before the first data slot. An absent
+# device generates no falling edge and therefore no presence verdict.
+name: 1-Wire standard-speed presence
+source: DS18B20 Rev 6, 1-Wire timing table (tPDHIGH, tPDLOW)
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  DQ: {rise: scope 200ns, fall: scope 20ns}
+rules:
+  delay_min: {from: DQ rise, to: DQ fall, min: 15us}
+  delay_max: {from: DQ rise, to: DQ fall, max: 60us}
+  pulse_min: {from: DQ fall, to: DQ rise, min: 60us}
+  pulse_max: {from: DQ fall, to: DQ rise, max: 240us}

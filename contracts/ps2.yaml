@@ -1,0 +1,21 @@
+# Adam Chapweske, The PS/2 Mouse/Keyboard Protocol (1999), Communication
+# and Device-to-Host Communication, figures 2 and 3. Device-originated
+# frames only. The first high and long inter-frame idle are not bit cells.
+# A changed bit has a setup maximum too; repeated bits have no new edge.
+name: PS/2 device to host
+source: https://www.burtonsys.com/ps2_chapweske.htm
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CLK: {rise: scope 500ns, fall: scope 50ns}
+  DATA: {rise: scope 500ns, fall: scope 50ns}
+rules:
+  low_min: {from: CLK fall, to: CLK rise, min: 30us}
+  low_max: {from: CLK fall, to: CLK rise, max: 50us}
+  high_min: {from: CLK rise, to: CLK fall, min: 30us, when: [CLK rise -> CLK fall at most 60us]}
+  high_max: {from: CLK rise, to: CLK fall, max: 50us, when: [CLK rise -> CLK fall at most 60us]}
+  setup_min: {from: DATA any, to: CLK fall, min: 5us}
+  setup_max: {from: DATA any, to: CLK fall, max: 25us, when: [CLK rise before DATA any]}
+  hold_min: {from: CLK rise, to: DATA any, min: 5us, while: CLK high, when: [CLK rise -> DATA any at most 60us]}
+  # During a valid bit, a change is at most 50 - 5 = 45 us after a rise.
+  # Check distinguishable starts after a previous frame; omit long idle.
+  idle_min: {from: CLK rise, to: DATA fall, min: 50us, while: CLK high, when: [CLK rise -> DATA fall at least 45us, CLK rise -> DATA fall at most 120us]}
