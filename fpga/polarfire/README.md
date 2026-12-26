@@ -4,9 +4,14 @@
 over the USB-UART, loads both engines' programs (CRC checked), runs them, and judged real I2C
 traffic driven by its own Player on the header pins ("First board run" below). Not yet done on
 the board: the run with external pull-ups and an I2C device, and the capture cross-check of
-step 6.*
+step 6. **The bitstream of that run is older than the freeze RTL: build and program again (steps 2
+and 3) before an evidence run.** `src/` here is the freeze RTL; it has been simulated in this board
+design (`sim/run.sh`), not yet built with Libero.*
 
 ## First board run (19 December 2026)
+
+The chip in this run was the RTL of commit `7cabaec`, before the last change to the chip (the
+read-only missed-edge flags of the freeze RTL). The timing and resource numbers are that build's.
 
 | Check | Result |
 | --- | --- |
@@ -195,13 +200,13 @@ non-PASS verdict with its exact interval) and the Player (an I2C controller on t
 and run both:
 
 ```bat
-python tools\referee_host.py --port COM7 load2 firmware\engine\i2c_setup_referee_raw.s firmware\engine\i2c_controller.s --pin1 2:od,3:od --run
-python tools\referee_host.py --port COM7 drain
+python tools\referee_host.py --port COM7 load2 firmware\engine\i2c_setup_referee_raw.s firmware\engine\i2c_controller.s --pin1 2:od,3:od --fresh --run
 python tools\referee_host.py --port COM7 status
-python tools\referee_host.py --port COM7 stats-clear 0
 ```
 
-(`drain`, `status` and `stats-clear` start the run from zero: loading does not clear them.)
+(`--fresh` starts from zero: it prints the counts and replies the program before left in the chip and
+clears them, and discards its queued commands and verdicts. Without it, all of those survive a load
+and a RUN, and an old queued command would go out on the bus.)
 Then make traffic with the Player, and look at the result:
 
 ```bat
@@ -242,8 +247,10 @@ It ends with `RESULT: ila_check PASSED; expected outcome ... seen`.
 
 It asks for each DIP1 flip (Enter to go on; nothing is sent while it waits) and then:
 
-1. (DIP1 off) identifies the chip, loads and runs both engines with `load2`, and keeps the
-   **image CRC** load2 prints (`image crc16 referee ...`): the chip's RUN check compared it, and
+1. (DIP1 off) identifies the chip, loads and runs both engines with `load2 --fresh` (so nothing a
+   stopped run left in the chip reaches this one, and no reset is needed in between), refuses a
+   chip older than the freeze RTL, and keeps the **image CRC** load2 prints
+   (`image crc16 referee ...`): the chip's RUN check compared it, and
    `run.json` records it so `ila_check.py` can check the firmware file against it;
 2. (DIP1 on) arms the capture **on the first SCL fall**, so nothing is stored while you flip the
    switch;

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """fpga/polarfire/board_run.py without a board: the order of its steps, the image identity it
-records, and the runs it refuses (the board answers are canned)."""
+records, and the runs it refuses (the board answers are canned; test_board_run_model.py runs the real host tool)."""
 
 import importlib.util
 import json
@@ -36,7 +36,7 @@ def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False, bus=None, viol=
             return "Referee\n"
         if a[0] == "load2":
             return load2_out if load2_out is not None else \
-                "image crc16 referee b082\nimage crc16 player 7ccc\nglobal crc16 1234\nloaded, running\n"
+                "loaded: Referee r.s, Player p.s; image crc16 referee b082 player 7ccc\nloaded, running\n"
         if a[0] == "status" or a[-1] == "status":
             return STATUS % ovf
         if a[0] == "stats":

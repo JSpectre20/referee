@@ -7,8 +7,10 @@
 It does fpga/polarfire/README.md steps 5 and 6 in one go, in the order that protects the
 capture's short recording window (8192 entries; an idle bus alone fills them in about 9 s):
 
-  1. (DIP1 off) identify the chip, load the Referee and the Player (load2, --run), record the
-     image CRCs load2 prints, empty the verdict queue, clear the stats.
+  1. (DIP1 off) identify the chip, load the Referee and the Player (load2 --fresh --run: the counts
+     and replies the program before left in the chip are printed into session.txt and cleared, its
+     queued commands discarded, so no reset is needed between runs), record the Referee's image
+     CRC load2 prints, empty the verdict queue, clear the stats.
   2. (DIP1 on) arm the capture on the first SCL fall: nothing is stored until the traffic starts,
      however long DIP1 takes to flip.
   3. (DIP1 off) the traffic at once, then drain, stats and status into verdicts.txt.
@@ -17,8 +19,8 @@ capture's short recording window (8192 entries; an idle bus alone fills them in 
      tools/ila_check.py --strict. It must say PASSED.
 
 The script stops at the first thing that makes the run unusable as evidence: no chip answer, a
-refused RUN, a sticky verdict overflow (records were lost), a capture that never triggered or
-dumped badly. Everything it sent and received is kept in the run folder's session.txt; a
+chip older than the freeze RTL (the 19 December bitstream), a refused RUN, a sticky verdict
+overflow (records were lost), a capture that never triggered or dumped badly. Everything it sent and received is kept in the run folder's session.txt; a
 refused run's folder is kept too, with the capture of the attempt if it was armed (failed
 attempts are part of the record). --referee takes another Referee program (the CAN'T TELL /
 VIOLATION demo in fpga/polarfire/demo/); its `.bound 0` limit goes into run.json. DIP1 is flipped by
@@ -44,6 +46,7 @@ INFO = ROOT / "fpga" / "polarfire" / "build" / "ila_info.txt"
 
 REFEREE_FW = "firmware/engine/i2c_setup_referee_raw.s"
 PLAYER_FW = "firmware/engine/i2c_controller.s"
+OLD_CHIP = "missed flags unknown"  # load2 --fresh's words for a chip without the missed-edge flags (before the freeze RTL)
 
 # The four board experiments (fpga/polarfire/README.md step 6). "eeprom" is an interoperability
 # run against a real 24C02 at the I2C Fast-mode limit tSU;DAT >= 100 ns: the address must be
@@ -163,11 +166,17 @@ def main(argv=None):
         s.ask("DIP1 OFF (the PC talks to the chip)")
         if "Referee" not in s.host("id"):
             raise RunError("the chip did not answer 'Referee' (DIP1 off? the right port? the Referee bitstream?)")
-        out = s.host("load2", a.referee, PLAYER_FW, "--pin1", "2:od,3:od", "--run")
+        # --fresh: the IN / OUT queues and the counts survive HALT, a load and RUN; without it a
+        # command left by a stopped run would go out as this run's first bus traffic
+        out = s.host("load2", a.referee, PLAYER_FW, "--pin1", "2:od,3:od", "--fresh", "--run")
+        if OLD_CHIP in out:
+            raise RunError("this bitstream's chip is older than the freeze RTL (it has no missed-edge flags, e.g. the "
+                           "19 December build): build and program this checkout first (fpga/polarfire/README.md, steps 2-3)")
         m = re.search(r"image crc16 referee ([0-9a-f]{4})", out)
         if not m or "running" not in out:
             raise RunError("load2 did not report the Referee's image CRC and a running chip")
         crc = m.group(1)
+        # --fresh cleared the chip before RUN; the record must also start with nothing judged since
         s.host("drain")
         st = status_dict(s.host("status"))
         if not st.get("running"):
