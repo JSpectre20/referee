@@ -218,23 +218,24 @@ def wrong(prog, facts, verdicts):
     return bad
 
 
-def promised(prog, bus, facts):
-    """The facts the certificate promises an answer for, with the answer: only what its text says."""
+def answerable(prog, bus, facts):
+    """The facts for which the certificate's conditions hold: no event near them can be lost, every `needs` is met, no
+    edge involved has a level beside it that is too short to trust, no other line's edge is too close. Whether an
+    answer is then certain depends on the length of the interval alone (`promised`)."""
     cert = {r["rule"]: r for r in prog.cert["rules"]}
     ev = sorted(e["cyc"] for e in bus.edges if (e["line"], e["dir"]) in prog.armed)
     space = prog.cert["event_cycles"] + 3  # (3: what edge shapes and sampling can take off a gap)
+    # an event may be lost when three come closer than this. That costs the events near it before and after: a loss
+    # poisons, and the verdict on an event may still be on its way when a later one is lost (at most two handlers)
     crowded = [z for x, z in zip(ev, ev[2:]) if z - x < 2 * space]
     per = {ln: [e for e in bus.edges if e["line"] == ln] for ln in bus.lines}
     long_ns = max(prog.cert["short_ns"].values())
     out = []
 
-    def span(x, s):
-        return x is not None and x[0] <= s * 1e9 and (x[1] is None or s * 1e9 <= x[1])
     for f in facts:
         r, e = f["r"], f["e"]
         row, c = cert[r.name], e["cyc"]
-        want = "PASS" if span(row["pass_ns"], f["S"]) else "VIOL" if span(row["violation_ns"], f["S"]) else None
-        if want is None or any(c - 400 < z < c + 3 for z in crowded):
+        if any(c - 400 < z < c + 2 * space for z in crowded):
             continue
         needs = [re.search(r"(least|most) ([\d.e+-]+) ns", n).groups() for n in row["needs"]]
         if any((g * 1e9 < float(n)) if w == "least" else (g * 1e9 > float(n)) for (w, n), g in zip(needs, f["gaps"])):
@@ -252,19 +253,58 @@ def promised(prog, bus, facts):
             short |= any(abs(q["first"] - e["first"]) < row["clear_ns"] * 1e-9 and not (r.at is r.to and q is f["x"])
                          for ln, es in per.items() if ln != e["line"] for q in es)
         if not short:
+            out.append(f)
+    return out
+
+
+def promised(prog, bus, facts):
+    """The facts the certificate promises an answer for, with the answer: only what its text says."""
+    cert, out = {r["rule"]: r for r in prog.cert["rules"]}, []
+
+    def span(x, s):
+        return x is not None and x[0] <= s * 1e9 and (x[1] is None or s * 1e9 <= x[1])
+    for f in answerable(prog, bus, facts):
+        row = cert[f["r"].name]
+        want = "PASS" if span(row["pass_ns"], f["S"]) else "VIOL" if span(row["violation_ns"], f["S"]) else None
+        if want is not None:
             out.append((f, want))
     return out
 
 
 def missing(prog, bus, facts, verdicts):
+    """Match each promise to a distinct result, in trigger order within its bound.
+
+    Snapshots are served in order. Taking the first compatible result leaves the
+    longest possible suffix for later promises. The model also gives us the
+    trigger and both endpoints, so require their identities when available.
+    """
     late = 4 * max(prog.cert["cycles_per_event"].values()) + 130
-    bad, n = [], {}
-    for f, want in promised(prog, bus, facts):
+    by_bound, cursor, bad, n = {}, {}, [], {}
+    for b, *result in verdicts:
+        by_bound.setdefault(b, []).append(result)
+    for f, want in sorted(promised(prog, bus, facts), key=lambda pair: pair[0]["e"]["cyc"]):
         b = prog.idx[f["r"].name]
-        n[(f["r"].name, want)] = n.get((f["r"].name, want), 0) + 1
-        if not any(vb == b and v == want and -3 <= c - f["e"]["cyc"] <= late and
-                   (abs(f["count"] - m) < 2 or m == C.M_SPAN) for vb, m, v, c, *_ in verdicts):
-            bad.append((f["r"].name, f["S"] * 1e9, want, f["e"]["cyc"]))
+        results = by_bound.get(b, [])
+        failure = (f["r"].name, f["S"] * 1e9, want, f["e"]["cyc"])
+        for i in range(cursor.get(b, 0), len(results)):
+            m, v, c, *used = results[i]
+            if c > f["e"]["cyc"] + late:
+                bad.append(failure)
+                break
+            if v != want or c < f["e"]["cyc"] - 3:
+                continue
+            if abs(f["count"] - m) >= 2 and not (m == C.M_SPAN and f["count"] > m - 2):
+                continue
+            if used:
+                events, x, y = used[0]
+                if x is not f["x"] or y is not f["y"] or not any(e is f["e"] for e in events):
+                    continue
+            cursor[b] = i + 1
+            key = f["r"].name, want
+            n[key] = n.get(key, 0) + 1
+            break
+        else:
+            bad.append(failure)
     return bad, n
 
 
@@ -314,6 +354,75 @@ def test_no_verdict_is_wrong_and_every_promise_is_kept(name):
     for row in prog.cert["rules"]:
         for key, v in (("pass_ns", "PASS"), ("violation_ns", "VIOL")):
             assert row[key] is None or kept.get((row["rule"], v), 0) >= 3, (row["rule"], v, kept)
+
+
+def test_a_later_usb_pass_cannot_also_pay_for_a_missing_one():
+    """USB seed 101 has two 90-cycle k_min PASSes inside the same latency window."""
+    prog = compiled("usb_ls")
+    bus, facts, verdicts, _ = trial(prog, 101, n=300)
+    i = next(i for i, (b, m, v, t, _) in enumerate(verdicts)
+             if (b, m, v, t) == (prog.idx["k_min"], 90, "PASS", 1450))
+    for width in (4, 5):  # RTL observations, and model observations with exact events
+        trace = [v[:width] for v in verdicts]
+        bad, counts = missing(prog, bus, facts, trace)
+        assert not bad
+        reduced = trace[:i] + trace[i + 1:]
+        assert not wrong(prog, facts, reduced)
+        lost, after = missing(prog, bus, facts, reduced)
+        assert len(lost) == 1 and lost[0][0] == "k_min" and lost[0][2] == "PASS"
+        assert after["k_min", "PASS"] == counts["k_min", "PASS"] - 1
+
+
+def test_usb_deleting_all_reusable_results_exposes_35_missing_promises():
+    """Reproduce the original deletion experiment. The old checker could reuse
+    a nearby result for as many promises as its latency window allowed."""
+    prog = compiled("usb_ls")
+    bus, facts, verdicts, _ = trial(prog, 101, n=300)
+    late = 4 * max(prog.cert["cycles_per_event"].values()) + 130
+    candidates = []
+    for f, want in promised(prog, bus, facts):
+        candidates.append({i for i, (b, m, v, c, _) in enumerate(verdicts)
+                           if b == prog.idx[f["r"].name] and v == want and -3 <= c - f["e"]["cyc"] <= late
+                           and (abs(f["count"] - m) < 2 or m == C.M_SPAN)})
+    keep = set(range(len(verdicts)))
+    for i in reversed(range(len(verdicts))):
+        if verdicts[i][2] != "CANT" and all(options & keep != {i} for options in candidates):
+            keep.remove(i)
+    assert (len(verdicts), len(keep), len(candidates)) == (548, 355, 337)
+    assert all(options & keep for options in candidates)
+    for width in (4, 5):
+        trace = [v[:width] for i, v in enumerate(verdicts) if i in keep]
+        assert not wrong(prog, facts, trace)
+        lost, counts = missing(prog, bus, facts, trace)
+        assert len(lost) == 35 and sum(counts.values()) == 302
+
+
+def test_a_lost_event_can_cost_the_verdict_before_it_but_never_make_it_wrong():
+    """SPI: one clock high of 140 ns, then three more edges too close together, so that one is lost. Depending on
+    where the program's own waiting loop is, the verdict on that clock high comes out before the loss is known
+    (VIOLATION) or right after (CAN'T TELL, poisoned): the program issues REL one instruction before its last
+    JUDGE. Never PASS. Found by the directed traffic of Q-22 on the RTL; the certificate says it."""
+    prog, F_NS, seen = compiled("spi"), F / 1e9, set()
+    tch, high = prog.idx["tCH"], round(140 * F_NS)
+    cs, sck = prog.c.ch("CS"), prog.c.ch("SCK")
+
+    def wave(shift, crowd):
+        runs = [(1, 0, 200 + shift), (0, 0, 60), (0, 1, high), (0, 0, 9)]
+        runs += [(0, 1, 5), (0, 0, 5), (0, 1, 400)] if crowd else [(0, 0, 400)]
+        out = [[1] * sum(n for *_, n in runs) for _ in prog.c.lines]
+        for ch, k in ((cs, 0), (sck, 1)):
+            out[ch] = [lv for r in runs for lv in [r[k]] * r[2]]
+        return out
+
+    class Edges:  # (run() maps verdicts to edges only for its other callers)
+        lines, edges = prog.c.lines, []
+    for shift in range(24):
+        for crowd in (False, True):
+            verdicts, lost = run(prog, Edges, wave(shift, crowd))
+            first = next(v for b, m, v, *_ in verdicts if b == tch)
+            assert first == "VIOL" if not crowd else first in ("VIOL", "CANT") and lost, (shift, crowd, first)
+            seen.add((crowd, first))
+    assert (True, "CANT") in seen and "may also turn the verdict just before it into CAN'T TELL" in prog.text()
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -552,6 +661,74 @@ def test_what_the_chip_cannot_judge_is_refused_with_a_reason():
 def test_a_bad_rule_is_an_error_that_names_it(rule, what):
     with pytest.raises(C.ContractError, match=re.escape(what)):
         build(rule)
+
+
+UNITS = """name: units
+{const}bus: {{ppm: 100, skew: {skew}, tsp: {tsp}, vil: 0.242, vih: 0.606}}
+lines:
+  A: {{rise: scope {edge}, fall: scope 5ns}}
+  B: {{rise: scope 5ns, fall: rc 1000 20e-12}}
+rules:
+  r: {{from: A fall, to: B rise, min: {limit}{when}}}
+"""
+
+
+def units(limit="250ns", const="", skew="5ns", tsp="0ns", edge="5ns", when=""):
+    return C.Contract(UNITS.format(limit=limit, const=const and f"const: {{{const}}}\n", skew=skew, tsp=tsp, edge=edge,
+                                   when=when and f", when: ['{when}']"))
+
+
+@pytest.mark.parametrize("change, what", [
+    ({"limit": "_time_", "const": "_time_: 250"}, "reserved"),
+    ({"limit": "_time_*250"}, "reserved"),
+    ({"limit": "250"}, "write 250ns"), ({"limit": "0"}, "no unit"), ({"limit": "5/2"}, "no unit"), ({"limit": "250cycles"}, "not a time"),
+    ({"limit": "100ns + 5"}, "adds a time and a number"), ({"limit": "250ns*250ns"}, "not a time"), ({"limit": "250ns/5ns"}, "no unit"),
+    ({"limit": "TB", "const": "TB: 250"}, "no unit"), ({"limit": "TB*TB", "const": "TB: 250ns"}, "not a time"),
+    ({"limit": "NOPE*2"}, "unknown name"), ({"when": "B fall -> A fall at least 250"}, "write 250ns"),
+    ({"skew": "5"}, "bus skew"), ({"tsp": "50"}, "bus tsp"), ({"edge": "5"}, "line A, rise"),
+])
+def test_a_time_without_a_unit_is_refused(change, what):
+    """A bare number used to be clock cycles: `min: 250` was 4,167 ns, not 250 ns, without a word."""
+    with pytest.raises(C.ContractError, match=re.escape(what)):
+        units(**change)
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"limit": "0.25us"}, {"limit": "100ns + 150ns"}, {"limit": "2*TB - 10ns", "const": "TB: 130ns"},
+    {"limit": "TB*93/100", "const": "TA: 100ns, TB: TA*3"}, {"limit": "250ns*(TB/TC)", "const": "TB: 4ns, TC: 4ns"},
+    {"limit": "250ns*K", "const": "K: 1"}, {"when": "B fall -> A fall at least 250ns"},
+])
+def test_expressions_of_times_still_work(change):
+    assert units(**change).rules[0].time == change.get("limit", "250ns")
+
+
+def test_two_rules_no_interval_can_meet_are_a_warning():
+    lo, hi = "{from: A fall, to: B rise, min: 900ns%s}", "{from: A fall, to: B rise, max: 300ns%s}"
+    p = build(lo % "", hi % "")
+    (w,) = p.cert["warnings"]
+    assert "r0" in w and "r1" in w and "WARNING: " + w in p.text()
+    assert all(r["judged"] for r in p.cert["rules"]), "a warning, not a refusal"
+    for a, b in (("", ", when: [B fall before A fall]"), (", while: B low", ""), ("", ", at: A rise")):  # other cases: both may be right
+        if "while" in a:
+            lo2, hi2 = "{from: A fall, to: A rise, min: 900ns%s}" % a, "{from: A fall, to: A rise, max: 300ns}"
+            assert build(lo2, hi2).cert["warnings"] == []
+        else:
+            assert build(lo % a, hi % b).cert["warnings"] == []
+    assert build(hi % "", "{from: A fall, to: B rise, min: 300ns}").cert["warnings"] == [], "exactly 300 ns meets both"
+    assert build(lo % "", "{from: A fall, to: B rise 70, max: 300ns}").cert["warnings"] == [], "another level is another interval"
+    assert all(compiled(n).cert["warnings"] == [] for n in NAMES)
+
+
+def test_rules_that_can_never_accuse_are_named_first():
+    never = {n: compiled(n).cert["never_violation"] for n in NAMES}
+    assert {n: v for n, v in never.items() if v} == {
+        "i2c_fast": ["tSUDAT"], "spi": ["tSU"], "smbus": ["tHDDAT"],
+        # nanosecond limits at 60 MHz: these can only confirm (the contracts say so)
+        "hdlc": ["tTRXh", "tTRXl"],
+        "qspi": ["tCLH", "tCLL", "tSLCH", "tCHSH", "tSHSL", "tDVCH_A", "tDVCH_B", "tCHDX_A", "tCHDX_B"]}
+    assert "NEVER A VIOLATION: tSUDAT (min 100ns): on this bus" in compiled("i2c_fast").text()
+    assert "an interval is never shorter than that" in compiled("smbus").text()
+    assert "NEVER A VIOLATION: r0 (min 1us), not judged at all" in build("{from: A rise, to: A rise, min: 1us}").text()
 
 
 def test_the_examples_fit_the_chip_and_its_assembler():

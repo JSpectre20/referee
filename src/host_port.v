@@ -70,6 +70,11 @@
  *                                        sel 2: engine e's fault status
  *                                          {PC_FAULT, 0000000}, read-and-clear
  *                                          (a RUN clears it too; sel 0 does not)
+ *                                        sel 3 (e = 0 only): {0000, missed[3:0]}, edge_ts's
+ *                                          sticky `missed` flags, bit i = judge channel i: while
+ *                                          it is set the Referee trusts nothing on that channel.
+ *                                          A pure read: it clears nothing, here or anywhere (only
+ *                                          the Referee's RUN clears the flags)
  *   other                                NAK                                    CMD
  *
  * The DATA column is the data byte of an ACK. A NAK's data byte is ALWAYS the
@@ -164,6 +169,7 @@ module host_port #(
     input  wire [ 1:0] checking,
     input  wire [15:0] crc_got_g,  // of engine h_e (as is everything below except running / checking / halted)
     input  wire [15:0] crc_got_e,
+    input  wire [ 3:0] missed,     // edge_ts's sticky `missed` flags, channel i = bit i ('Q' 0 3; read only)
     input  wire [ 8:0] status,     // {PC_FAULT, checking, running, S, CRC_FAIL, PIN_FAULT, IN_UNDERRUN, VERDICT_OVF, OUT_OVF}
     input  wire        ni
 );
@@ -323,8 +329,13 @@ module host_port #(
         if (new_div < 16'd6) st = NAK;
       end
       C_Q: begin
-        dt = bb[1] ? {status[8], 7'd0} : bb[0] ? {overrun, 7'd0} : {status[6:0], ni};
-        if (!e_ok || bb > 8'd2) st = NAK;
+        case (bb[1:0])
+          2'd0: dt = {status[6:0], ni};
+          2'd1: dt = {overrun, 7'd0};
+          2'd2: dt = {status[8], 7'd0};
+          default: dt = {4'd0, missed};  // sel 3: a pure read, it clears nothing
+        endcase
+        if (!e_ok || bb > 8'd3 || (bb == 8'd3 && !ref_ok)) st = NAK;
       end
       C_BANK: begin  // 'H' e op bank: op 0 read, op 1 set (ACK data = the bank)
         dt = bb[0] ? c : {6'd0, bank_e};
@@ -464,7 +475,12 @@ module host_port #(
         rstate   <= d_run ? R_RUNWAIT : R_SEND;
         rw_skip  <= d_run;
         r_e      <= pe[0];
+`ifdef HOST_PORT_MUTANT_Q3
+        // Negative control for formal/host_port.sby: the test before sel 3 existed.
         if (go && cmd == C_Q && bb[0]) overrun <= 1'b0;
+`else
+        if (go && cmd == C_Q && bb[1:0] == 2'd1) overrun <= 1'b0;  // (sel 1 only: sel 3 clears nothing)
+`endif
         if (go && cmd == C_BANK && bb[0] && !pe[0]) bank0 <= c[1:0];
         if (go && cmd == C_BANK && bb[0] && pe[0]) bank1 <= c[1:0];
         if (go && cmd == C_BAUD) begin
@@ -496,6 +512,48 @@ module host_port #(
   end
 
   wire _unused = &{1'b0, status[7], c[7:2], pe[7:1], bb[7:2]};
+
+`ifdef FORMAL
+  // ===========================================================================
+  // 'Q' sel 3, the `missed` flags (post-tag diff 7), proved by formal/host_port.sby
+  // with every input free: the reply is the four flags of the packet cycle, and
+  // reading them has no other effect.
+  // ===========================================================================
+  reg f_init = 1'b1;
+  always @(posedge clk) f_init <= 1'b0;
+  always @(*) if (f_init) assume (!rst_n);
+
+  wire f_q = exec && cmd == C_Q;
+  wire f_q3 = f_q && bb == 8'd3;
+  always @(*) begin
+    if (rst_n && f_q3) begin
+      // no action now (the read-and-clear strobes), none decoded for the next cycle
+      assert (!h_status_clear && !h_fault_clear && !h_lost_clear && !h_vf_pop);
+      assert (!d_gwe && !d_gcrc_we && !d_we && !d_crc_we && !d_run && !d_halt && !d_in_push && !d_out_pop && !d_slatch && !d_sclr);
+      assert ((st == ACK) == (a == 8'd0));  // the Player has no judge channels
+    end
+    // the other selectors keep their one clear each
+    if (rst_n && f_q && e_ok) begin
+      assert (h_status_clear == (bb == 8'd0));
+      assert (h_fault_clear == (bb == 8'd2));
+    end
+  end
+  always @(posedge clk) begin
+    if (!f_init && $past(rst_n) && rst_n) begin
+      if ($past(f_q3)) begin
+        assert (overrun == $past(overrun) && div_next == $past(div_next) && bank0 == $past(bank0) && bank1 == $past(bank1));
+        assert (rstate == R_SEND && rlen == 5'd2 && ridx == 5'd0);
+        if ($past(a) == 8'd0) assert (r_status == ACK && r_data == {4'd0, $past(missed)});
+        else assert (r_status == NAK && r_data == C_Q);
+      end
+      if ($past(f_q && e_ok && bb == 8'd1)) assert (!overrun && r_data == {$past(overrun), 7'd0});
+      // overrun falls only on an accepted sel 1
+      if ($past(overrun) && !overrun) assert ($past(f_q && e_ok && bb == 8'd1));
+      cover ($past(f_q3) && r_status == ACK && r_data == 8'h0A && overrun);
+      cover ($past(f_q3) && r_status == NAK);
+    end
+  end
+`endif
 
 endmodule
 

@@ -24,6 +24,7 @@ module engine_tb #(
   wire in_full, out_empty;
   wire [7:0] out_data, lost;
   wire [8:0] status;
+  wire [3:0] missed;  // edge_ts's sticky flags, as the host reads them ('Q' 0 3)
   wire [15:0] vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [3:0] vf_count;
   reg h_stats_latch = 0, h_stats_clear = 0, h_lost_clear = 0, h_status_clear = 0, h_fault_clear = 0;
@@ -48,6 +49,6 @@ module engine_tb #(
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
       .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
-      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
+      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .missed(missed), .ni(ni)
   );
 endmodule
