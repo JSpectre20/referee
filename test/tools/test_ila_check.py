@@ -308,6 +308,144 @@ def test_i2c_first_byte_from_the_pads():
     assert ic.i2c_first_byte(scl[:10], sda[:10], ts[:10]) is None
 
 
+def bus(frames, stop=True, start=True, more=None, restart_at=None, extra=(), spike=False):
+    """Pad levels (scl, sda) and sample numbers ts, one row per change 240 samples (1 us) apart: START, each
+    (byte, acked) frame (SDA set while SCL is low, read at the rise), `extra` bits, then the controller's STOP
+    (SDA low, SCL rises, SDA rises). start=False: the capture begins at the SCL fall after START. restart_at:
+    a repeated START before that frame (len(frames): after the last). more: frames of a second transaction
+    after the STOP. spike: SDA bounces low for 8 ns (2 samples) just after the STOP."""
+    scl, sda, ts = ([1, 1], [1, 0], [0, 240]) if start else ([1, 0], [0, 0], [0, 240])
+
+    def row(c, d, gap=240):
+        scl.append(c); sda.append(d); ts.append(ts[-1] + gap)
+
+    def bit(b):
+        row(0, b)
+        row(1, b)
+
+    def restart():
+        row(0, 1)
+        row(1, 1)
+        row(1, 0)
+
+    def write(frames):
+        for k, (byte, ack) in enumerate(frames):
+            if k == restart_at:
+                restart()
+            for i in range(7, -1, -1):
+                bit(byte >> i & 1)
+            bit(0 if ack else 1)
+        if restart_at == len(frames):
+            restart()
+    write(frames)
+    for b in extra:
+        bit(b)
+    if stop:
+        bit(0)
+        row(1, 1)
+    if spike:
+        row(1, 0, gap=2)
+        row(1, 1, gap=2)
+    if more:
+        row(1, 0)
+        restart_at = None
+        write(more)
+        bit(0)
+        row(1, 1)
+    return scl, sda, ts
+
+
+EEPROM_WRITE = [(0xA0, True), (0x10, True), (0xA5, True), (0x3C, True)]
+
+
+def test_i2c_transaction_from_the_pads():
+    for start in (True, False):
+        tr = ic.i2c_transaction(*bus(EEPROM_WRITE, start=start))
+        assert tr == {"bytes": EEPROM_WRITE, "tail": [0], "stop": True, "restart": False, "after": False}
+    tr = ic.i2c_transaction(*bus([(0x80, False)]))
+    assert tr["bytes"] == [(0x80, False)] and tr["tail"] == [0] and tr["stop"]
+    tr = ic.i2c_transaction(*bus(EEPROM_WRITE, stop=False))
+    assert tr["bytes"] == EEPROM_WRITE and not tr["stop"] and tr["tail"] == []
+    tr = ic.i2c_transaction(*bus(EEPROM_WRITE, restart_at=2))
+    assert tr["restart"] and tr["bytes"] == EEPROM_WRITE[:2]
+    assert ic.i2c_transaction(*bus(EEPROM_WRITE, more=EEPROM_WRITE))["after"]
+    # a capture without the first START: a START later on does not restart the decoding there
+    tr = ic.i2c_transaction(*bus(EEPROM_WRITE[:3] + [(0x55, True)], start=False, more=EEPROM_WRITE))
+    assert tr["bytes"][3] == (0x55, True) and tr["after"]
+    # an 8 ns bounce is ignored with the 50 ns filter, and seen without it
+    assert ic.i2c_transaction(*bus(EEPROM_WRITE, spike=True))["after"]
+    assert not ic.i2c_transaction(*bus(EEPROM_WRITE, spike=True), min_samples=12)["after"]
+
+
+def test_deglitch():
+    ts = [0, 10, 12, 30, 31, 32, 60]
+    assert ic.deglitch([1, 0, 1, 1, 0, 1, 1], ts, 5) == [1] * 7  # low for 2 samples, then for 1: both spikes
+    assert ic.deglitch([1, 1, 0, 1, 1, 1, 0], ts, 5) == [1, 1, 0, 1, 1, 1, 0]  # low for 18 samples: kept
+    assert ic.deglitch([1, 0, 1, 1, 0, 1, 1], ts, 0) == [1, 0, 1, 1, 0, 1, 1]  # no filter
+
+
+def test_i2c_expected_frames():
+    want = {"address": "50", "rw": 0, "data": ["10", "a5", "3c"], "ack": True}
+    assert ic.i2c_expected(want) == EEPROM_WRITE
+    assert ic.i2c_expected({**want, "address": "40", "ack": False}) == [(0x80, False)]  # STOP after the NACK
+    assert ic.i2c_expected({"address": "50", "ack": True}) is None
+
+
+def bus_run(tmp_path, scl, sda, ts, i2c, strict=False):
+    """The bus check of a run whose ila.csv is `scl` / `sda` at sample numbers ts -> (FAIL lines about the bus,
+    the report). The run fails anyway (no verdicts): only the bus lines are looked at."""
+    lines = ["Sample in Buffer,Sample in Window,TRIGGER,ila_scl,ila_sda,ila_ts[39:0]",
+             "Radix - UNSIGNED,UNSIGNED,UNSIGNED,BINARY,BINARY,HEX"]
+    lines += [f"{n},{n},0,{c},{d},{5000 + t:010x}" for n, (c, d, t) in enumerate(zip(scl, sda, ts))]
+    (tmp_path / "ila.csv").write_text("\n".join(lines) + "\n")
+    (tmp_path / "v.jsonl").write_text("")
+    cfg = ic.merge_cfg(ic.DEFAULTS, {"ila_clock_hz": 240e6, "i2c": i2c})
+    out = []
+    ic.check(cfg, tmp_path / "ila.csv", tmp_path / "v.jsonl", strict=strict, emit=out.append)
+    text = "\n".join(out)
+    words = ("I2C", "STOP", "the pads", "i2c")
+    return [x for x in out if x.lstrip().startswith("FAIL:") and any(w in x for w in words)], text
+
+
+WANT = {"address": "50", "rw": 0, "data": ["10", "a5", "3c"], "ack": True}
+WHOLE = "the whole transaction run.json's i2c expects"
+
+
+@pytest.mark.parametrize("kw", [{}, {"start": False}, {"spike": True}], ids=["start", "armed-on-fall", "spike"])
+def test_the_recorded_i2c_write_on_the_pads_passes(tmp_path, kw):
+    fails, text = bus_run(tmp_path, *bus(EEPROM_WRITE, **kw), WANT)
+    assert not fails and WHOLE in text, text
+
+
+@pytest.mark.parametrize("frames, kw, why", [
+    ([(0xA2, True)] + EEPROM_WRITE[1:], {}, "the pads show the I2C frames a2 A 10 A a5 A 3c A; run.json's i2c expects"),
+    (EEPROM_WRITE[:3] + [(0x55, True)], {}, "the pads show the I2C frames a0 A 10 A a5 A 55 A"),
+    (EEPROM_WRITE[:2] + [(0xA5, False), (0x3C, True)], {}, "the pads show the I2C frames a0 A 10 A a5 N 3c A"),
+    (EEPROM_WRITE[:3] + [(0x3C, False)], {}, "the pads show the I2C frames a0 A 10 A a5 A 3c N"),
+    (EEPROM_WRITE[:3], {}, "the pads show the I2C frames a0 A 10 A a5 A;"),
+    (EEPROM_WRITE + [(0x00, True)], {}, "the pads show the I2C frames a0 A 10 A a5 A 3c A 00 A"),
+    (EEPROM_WRITE, {"stop": False}, "no clean STOP"),
+    (EEPROM_WRITE, {"extra": (1, 0, 1)}, "no clean STOP after it (SCL rises after the last frame with SDA [1, 0, 1, 0]"),
+    (EEPROM_WRITE, {"restart_at": 2}, "the pads show the I2C frames a0 A 10 A;"),
+    (EEPROM_WRITE, {"restart_at": 4, "stop": False}, "a repeated START inside the transaction"),
+    (EEPROM_WRITE, {"more": [(0xA0, True)]}, "a second transaction after the STOP"),
+    (EEPROM_WRITE[:3] + [(0x55, True)], {"start": False, "more": EEPROM_WRITE}, "a0 A 10 A a5 A 55 A"),
+], ids=["address", "payload", "nack", "last-ack", "short", "long", "no-stop", "extra-bits", "restart",
+        "restart-at-end", "second", "later-start"])
+def test_the_whole_i2c_write_is_read_from_the_pads(tmp_path, frames, kw, why):
+    fails, text = bus_run(tmp_path, *bus(frames, **kw), WANT)
+    assert len(fails) == 1 and why in fails[0] and WHOLE not in text, text
+
+
+def test_an_i2c_record_without_data_checks_only_the_address_and_fails_under_strict(tmp_path):
+    pads = bus(EEPROM_WRITE[:3] + [(0x55, True)])
+    first = {"address": "50", "ack": True}
+    fails, text = bus_run(tmp_path, *pads, first)
+    assert not fails and "only the address byte" in text and "as run.json expects" in text
+    fails, text = bus_run(tmp_path, *pads, first, strict=True)
+    assert len(fails) == 1 and "only the address byte" in fails[0]
+
+
 def test_run_json_i2c_is_checked_against_the_pads(tmp_path):
     write_csv(tmp_path / "probe.csv", trace([CLEAN] * 4))
     cols = dict(ic.DEFAULTS["columns"]); cols.setdefault("scl", "scl"); cols.setdefault("sda", "sda")

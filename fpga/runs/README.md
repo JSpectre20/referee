@@ -84,7 +84,8 @@ verdicts were given on. Unknown keys are kept and ignored.
 | `aperture_ns` | per edge: the sampling flop's setup / hold window, the MMCM's jitter and the two flops' clock-arrival difference | 0.25 |
 | `max_unresolved` | verdicts the ILA may leave unresolved (inside its own band) before the run is INCONCLUSIVE (FAILED); `--strict` makes it 0 | 0 |
 | `image_crc16`, `firmware` | the loaded image's CRC and its source, re-assembled and compared | - |
-| `build_args`, `bitstream_sha256` | compared with `ila_info.txt` | - |
+| `build_args`, `bitstream_sha256` | compared with `ila_info.txt` when it has them (`fpga/polarfire/board_run.py` records the SHA-256 of the programming job it found in the build folder) | - |
+| `i2c` | the transaction on the bus: `address` (7-bit, hex), `rw`, `data` (the bytes after the address, hex) and `ack` (the target ACKs every byte, or NACKs its address). Every frame, ACK bit and the STOP are read from the pads and compared; without `data` only the address byte is (a failure under `--strict`) | - |
 | `ppm` | the two clocks' combined frequency tolerance (board oscillator and PS crystal) | 100 |
 | `push` | the firmware's JUDGE push mode: `nonpass` (the shipped `i2c_setup_referee.s`) or `all` | `nonpass` |
 | `rule` | what the firmware judges: the interval from `ref`'s `ref_edge` (`rise`, `fall`, `last`) to `trigger`'s `trigger_edge`, a `min` or `max` bound in ns, the bound slot `b` | tSU;DAT, 100 ns |

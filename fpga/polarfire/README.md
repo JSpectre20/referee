@@ -241,15 +241,19 @@ python fpga\polarfire\board_run.py --port COM13 --experiment limit1500 fpga\runs
 
 The CAN'T TELL and VIOLATION verdicts of the limit runs are the chip's answers to limits we set,
 not violations of the I2C specification: the bus meets I2C's 100 ns. The script checks the ACK
-or NACK the host saw and stops if it is wrong; `ila_check.py` checks the address byte and its
-ACK bit again from the captured pads (run.json `i2c`), independently of the chip and the host.
-It ends with `RESULT: ila_check PASSED; expected outcome ... seen`.
+or NACK the host saw and stops if it is wrong; `ila_check.py` reads the whole write again from
+the captured pads (run.json `i2c`: the address byte, each data byte, every ACK bit and the STOP;
+pulses shorter than 50 ns are ignored, as I2C inputs do), independently of the chip and the
+host, so a run whose bus carried another write than the record says fails. It ends with `RESULT: ila_check PASSED; expected outcome ... seen`.
 
 It asks for each DIP1 flip (Enter to go on; nothing is sent while it waits) and then:
 
 1. (DIP1 off) identifies the chip, loads and runs both engines with `load2 --fresh` (so nothing a
    stopped run left in the chip reaches this one, and no reset is needed in between), refuses a
-   chip older than the freeze RTL, and keeps the **image CRC** load2 prints
+   chip older than the freeze RTL (load2 must print the Referee's four missed-edge flags, e.g.
+   `missed flags 0000`; any other answer halts both engines again, before any bus traffic; HALT
+   keeps the pins' levels, and the idle Player has both lines released), and
+   keeps the **image CRC** load2 prints
    (`image crc16 referee ...`): the chip's RUN check compared it, and
    `run.json` records it so `ila_check.py` can check the firmware file against it;
 2. (DIP1 on) arms the capture **on the first SCL fall**, so nothing is stored while you flip the
@@ -257,7 +261,9 @@ It asks for each DIP1 flip (Enter to go on; nothing is sent while it waits) and 
 3. (DIP1 off) sends the traffic at once, then drains the verdicts, reads the stats and the status
    into `verdicts.txt`; a sticky VERDICT_OVF (records lost) stops the run;
 4. (DIP1 on) stops and dumps the capture (`cap.txt`, `ila.csv`; about 15 s for a full buffer);
-5. writes `run.json`, copies `fpga\polarfire\build\ila_info.txt`, and runs
+5. writes `run.json` (with the SHA-256 of `fpga\polarfire\build\referee_pf.job`, the job
+   exported by the build you programmed in step 3: program the board from this checkout's build,
+   or the hash names another bitstream), copies `fpga\polarfire\build\ila_info.txt`, and runs
    `tools\ila_check.py --strict`, which must end with **PASSED**.
 
 Every command and answer is kept in the run folder's `session.txt`; a stopped run's folder is
@@ -271,7 +277,10 @@ that first SCL fall and is not in the trace; for the first judged rise the check
 only that the last SDA edge was before the trace, which is enough for a 100 ns minimum.) LED4 is
 on while the capture records, LED5 when its buffer is full, LED6 while DIP1 is on. The raw
 non-PASS firmware uses two queue slots per record and the queue holds eight: keep a run's
-non-PASS verdicts to four between drains (the script stops on an overflow).
+non-PASS verdicts to four between drains (the script stops on an overflow). The `limit1320` and
+`limit1500` runs are expected to give exactly four non-PASS records each (four CAN'T TELL, four
+VIOLATION; the model of the bus in `test/tools/test_board_run_model.py` does): the queue is then
+full, so one more non-PASS verdict on the board stops the run.
 
 `run.json` (the script writes it; the keys are explained in `fpga/runs/README.md`):
 
@@ -286,6 +295,8 @@ non-PASS verdicts to four between drains (the script stops on an overflow).
   "rule": {"name": "tSU;DAT", "trigger": "scl", "trigger_edge": "rise", "ref": "sda",
            "ref_edge": "last", "kind": "min", "bound_ns": 100, "slot": 0},
   "files": {"csv": "ila.csv", "verdicts": "verdicts.txt"},
+  "i2c": {"address": "50", "rw": 0, "data": ["10", "a5", "3c"], "ack": true, "host_saw": "ACK"},
+  "bitstream_file": "fpga/polarfire/build/referee_pf.job", "bitstream_sha256": "<64 hex digits>",
   "pullups": "4.7 kohm to 3.3 V"
 }
 ```

@@ -15,6 +15,7 @@ spec = importlib.util.spec_from_file_location("board_run", ROOT / "fpga" / "pola
 br = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(br)
 
+FRESH = "fresh session: the counts before: all 0; LOST 0; missed flags 0000\n"
 STATUS = "{'running': True, 'S': False, 'crc_fail': False, 'pin_fault': False, 'in_underrun': False, " \
          "'verdict_ovf': %s, 'out_ovf': False, 'ni': True}\n"
 
@@ -36,7 +37,7 @@ def fake_board(monkeypatch, tmp_path, load2_out=None, ovf=False, bus=None, viol=
             return "Referee\n"
         if a[0] == "load2":
             return load2_out if load2_out is not None else \
-                "loaded: Referee r.s, Player p.s; image crc16 referee b082 player 7ccc\nloaded, running\n"
+                FRESH + "loaded: Referee r.s, Player p.s; image crc16 referee b082 player 7ccc\nloaded, running\n"
         if a[0] == "status" or a[-1] == "status":
             return STATUS % ovf
         if a[0] == "stats":
@@ -89,7 +90,7 @@ def test_a_lost_verdict_record_stops_the_run(monkeypatch, tmp_path):
 
 
 def test_no_image_crc_from_load2_stops_the_run(monkeypatch, tmp_path):
-    fake_board(monkeypatch, tmp_path, load2_out="loaded, running\n")
+    fake_board(monkeypatch, tmp_path, load2_out=FRESH + "loaded, running\n")
     d = tmp_path / "run3"
     assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", "eeprom"]) == 2
     assert "image CRC" in (d / "session.txt").read_text()
@@ -123,8 +124,8 @@ def test_the_three_limits_send_identical_traffic_and_expect_a_nack(monkeypatch, 
     d = tmp_path / exp
     assert br.main([str(d), "--port", "COM13", "--pullups", "x", "--experiment", exp]) == 0
     cfg = json.loads((d / "run.json").read_text())
-    assert cfg["rule"]["bound_ns"] == bound and cfg["i2c"] == {"address": "40", "ack": False,
-                                                                 "host_saw": "NACK after 0 bytes"}
+    assert cfg["rule"]["bound_ns"] == bound and cfg["i2c"] == {"address": "40", "rw": 0, "data": ["00", "00"],
+                                                                 "ack": False, "host_saw": "NACK after 0 bytes"}
     assert "not an I2C" in cfg["claim"] or exp == "limit100"
     writes = [a for n, a in calls if "i2c-write" in a]
     assert writes and writes[0][-3:] == ("40", "00", "00")

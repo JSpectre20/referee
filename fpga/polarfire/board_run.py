@@ -15,11 +15,13 @@ capture's short recording window (8192 entries; an idle bus alone fills them in 
      however long DIP1 takes to flip.
   3. (DIP1 off) the traffic at once, then drain, stats and status into verdicts.txt.
   4. (DIP1 on) capture status, stop, dump into the run folder (cap.txt, ila.csv).
-  5. run.json (firmware, the image CRC load2 printed, clocks, skew from ila_info.txt), then
-     tools/ila_check.py --strict. It must say PASSED.
+  5. run.json (firmware, the image CRC load2 printed, clocks, skew from ila_info.txt, the SHA-256
+     of build.tcl's programming job, the whole I2C write), then tools/ila_check.py --strict, which
+     also decodes that write from the pads (every byte, ACK and the STOP). It must say PASSED.
 
 The script stops at the first thing that makes the run unusable as evidence: no chip answer, a
-chip older than the freeze RTL (the 19 December bitstream), a refused RUN, a sticky verdict
+chip older than the freeze RTL (load2 cannot read its four missed-edge flags, e.g. the 19
+December bitstream: both engines are halted again before any bus traffic), a refused RUN, a sticky verdict
 overflow (records were lost), a capture that never triggered or dumped badly. Everything it sent and received is kept in the run folder's session.txt; a
 refused run's folder is kept too, with the capture of the attempt if it was armed (failed
 attempts are part of the record). --referee takes another Referee program (the CAN'T TELL /
@@ -29,6 +31,7 @@ hand when the script asks (Enter to go on); nothing is sent while it waits.
 
 import argparse
 import ast
+import hashlib
 import json
 import re
 import shutil
@@ -43,10 +46,13 @@ HOST = ROOT / "tools" / "referee_host.py"
 CAP = ROOT / "fpga" / "polarfire" / "cap_dump.py"
 CHECK = ROOT / "tools" / "ila_check.py"
 INFO = ROOT / "fpga" / "polarfire" / "build" / "ila_info.txt"
+JOB = ROOT / "fpga" / "polarfire" / "build" / "referee_pf.job"  # build.tcl's FlashPro Express job, exported by the build
 
 REFEREE_FW = "firmware/engine/i2c_setup_referee_raw.s"
 PLAYER_FW = "firmware/engine/i2c_controller.s"
-OLD_CHIP = "missed flags unknown"  # load2 --fresh's words for a chip without the missed-edge flags (before the freeze RTL)
+# load2 --fresh prints the Referee's four missed-edge flags ("missed flags 0000"): only a chip with the freeze RTL
+# can read them. Anything else (no such line, "unknown", any other words) is taken as an older chip.
+MISSED_FLAGS = re.compile(r"\bmissed flags ([01]{4})\b")
 
 # The four board experiments (fpga/polarfire/README.md step 6). "eeprom" is an interoperability
 # run against a real 24C02 at the I2C Fast-mode limit tSU;DAT >= 100 ns: the address must be
@@ -119,6 +125,28 @@ def referee_bound_ns(path):
     raise ValueError("no '.bound 0, min, <n>ns' line (this script checks the min rule of slot 0)")
 
 
+def shown(path):
+    """A path as the run's notes show it: from the repository root when it is inside it."""
+    try:
+        return Path(path).relative_to(ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def job_identity(s):
+    """The build's identity for run.json: the SHA-256 and time of the FlashPro Express job build.tcl exported in
+    this checkout. It names what the board holds only if the board was programmed from this build (with that job
+    or with program.tcl on the same project; fpga/polarfire/README.md, step 3)."""
+    if not JOB.exists():
+        s.note(f"note: {shown(JOB)} not found: run.json records no bitstream identity")
+        return {"bitstream_file": None, "bitstream_sha256": None}
+    digest = hashlib.sha256(JOB.read_bytes()).hexdigest()
+    when = datetime.fromtimestamp(JOB.stat().st_mtime, timezone.utc).strftime("%Y-%m-%d %H:%M")
+    s.note(f"bitstream {shown(JOB)}: sha256 {digest} (written {when} UTC)")
+    return {"bitstream_file": shown(JOB), "bitstream_sha256": digest,
+            "bitstream_written_utc": when}
+
+
 def status_dict(text):
     m = re.search(r"\{.*\}", text)
     if not m:
@@ -169,9 +197,17 @@ def main(argv=None):
         # --fresh: the IN / OUT queues and the counts survive HALT, a load and RUN; without it a
         # command left by a stopped run would go out as this run's first bus traffic
         out = s.host("load2", a.referee, PLAYER_FW, "--pin1", "2:od,3:od", "--fresh", "--run")
-        if OLD_CHIP in out:
-            raise RunError("this bitstream's chip is older than the freeze RTL (it has no missed-edge flags, e.g. the "
-                           "19 December build): build and program this checkout first (fpga/polarfire/README.md, steps 2-3)")
+        if not MISSED_FLAGS.search(out):
+            # load2 has started both engines; stop them (nothing has gone out on the bus yet)
+            for engine in ("1", "0"):
+                try:
+                    s.host("--engine", engine, "halt")
+                except (RunError, OSError) as e2:
+                    s.note(f"(engine {engine} could not be halted: {e2})")
+            raise RunError("load2 did not read the four missed-edge flags: this bitstream's chip is older than the "
+                           "freeze RTL (e.g. the 19 December build). Both engines halted (HALT keeps the pins' "
+                           "levels: the idle Player leaves both lines released), nothing sent on the bus. "
+                           "Build and program this checkout first (fpga/polarfire/README.md, steps 2-3)")
         m = re.search(r"image crc16 referee ([0-9a-f]{4})", out)
         if not m or "running" not in out:
             raise RunError("load2 did not report the Referee's image CRC and a running chip")
@@ -235,7 +271,7 @@ def main(argv=None):
                      "ref_edge": "last", "kind": "min", "bound_ns": bound_ns, "slot": 0},
             "files": {"csv": "ila.csv", "verdicts": "verdicts.txt"},
             "experiment": a.experiment, "claim": x["claim"],
-            "i2c": {"address": a.write[0], "ack": x["ack"], "host_saw": bus},
+            "i2c": {"address": a.write[0], "rw": 0, "data": a.write[1:], "ack": x["ack"], "host_saw": bus},
             "expected_outcome": x["expect"],
             "pullups": a.pullups, "device": a.device, "traffic": "i2c-write " + " ".join(a.write),
             "note": a.note,
@@ -247,7 +283,8 @@ def main(argv=None):
                 if k == "build_args":
                     cfg["build_args"] = v.strip()
         else:
-            s.note(f"note: {INFO.relative_to(ROOT)} not found (build first): --strict will fail without it")
+            s.note(f"note: {shown(INFO)} not found (build first): --strict will fail without it")
+        cfg.update(job_identity(s))
         (run_dir / "run.json").write_text(json.dumps(cfg, indent=2) + "\n")
         sm = re.search(r"\{.*\}", verdicts[1])
         stt = ast.literal_eval(sm.group(0)) if sm else {}
@@ -270,7 +307,8 @@ def main(argv=None):
                 "revision": rev + (" (modified)" if dirty else ""),
                 "date_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
                 "firmware": a.referee, "image_crc16": crc, "player_firmware": PLAYER_FW,
-                "rule_bound_ns": bound_ns, "i2c": {"address": a.write[0], "ack": x["ack"], "host_saw": bus},
+                "rule_bound_ns": bound_ns, "i2c": {"address": a.write[0], "rw": 0, "data": a.write[1:], "ack": x["ack"],
+                                                   "host_saw": bus},
                 "pullups": a.pullups, "device": a.device, "traffic": "i2c-write " + " ".join(a.write),
                 "note": a.note}, indent=2) + "\n")
         if armed:  # keep the trace of a failed attempt too

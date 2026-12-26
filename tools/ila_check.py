@@ -20,8 +20,10 @@ match (ILA rises vs the chip's stats vs the drained stream); an incomplete verdi
 or VIOLATION confirmed, or more unresolved verdicts than run.json's max_unresolved, default 0);
 clocks that disagree with the build's ila_info.txt or with the trace itself (self-calibration
 on the chip-side probes); a firmware CRC or bitstream that differs from the run's record; or
-nothing to check. --strict also fails a missing ila_info.txt, too little data to
-self-calibrate, and an unflagged CAN'T TELL the chip's own rule should have decided.
+nothing to check; an I2C transaction on the pads other than run.json's "i2c" (every byte, ACK
+bit and the STOP). --strict also fails a missing ila_info.txt, too little data to
+self-calibrate, an unflagged CAN'T TELL the chip's own rule should have decided, and an "i2c"
+record without its data bytes.
 
     python3 tools/ila_check.py fpga/runs/2026-12-01_zedboard_400k          # a run folder
     python3 tools/ila_check.py --all fpga/runs                              # every run folder
@@ -187,6 +189,86 @@ def i2c_first_byte(scl, sda, ts):
     for b in bits[:8]:
         byte = byte << 1 | b
     return byte, bits[8] == 0
+
+
+I2C_TSP_NS = 50.0  # the I2C input filter's spike suppression (Fast-mode tSP)
+
+
+def deglitch(levels, ts, min_samples):
+    """A copy of one line's levels without its pulses shorter than min_samples (the I2C input filter's
+    spike suppression, tSP 50 ns: a target ignores them, so the decoder does too)."""
+    out = [v & 1 for v in levels]
+    if min_samples <= 0:
+        return out
+    i = 1
+    while i < len(out):
+        if out[i] != out[i - 1]:
+            j = next((k for k in range(i + 1, len(out)) if out[k] != out[i]), None)
+            if j is not None and ts[j] - ts[i] < min_samples and out[j] == out[i - 1]:
+                for k in range(i, j):
+                    out[k] = out[i - 1]
+                continue  # the line is back at its level: look at the same row again
+        i += 1
+    return out
+
+
+def i2c_transaction(scl, sda, ts, min_samples=0):
+    """The first I2C transaction in the trace, read from the pads, START to STOP -> dict:
+
+    bytes   [(byte, acked)] for every complete 9-bit frame (SDA read at each SCL rise),
+    tail    the SDA levels of the rises after the last complete frame (a controller's STOP
+            takes one rise with SDA low: [0]),
+    stop    whether SDA rose while SCL was high (a STOP) after the frames,
+    restart whether SDA fell while SCL was high (a repeated START) before that STOP,
+    after   whether the bus showed another START after the STOP (a second transaction).
+
+    The transaction starts at a START before the first SCL rise; without one (a capture armed on the
+    first SCL fall, which is the fall right after START) at the first sample: a START later in the
+    trace is a repeated START or a second transaction, never the beginning. Pulses shorter than
+    min_samples on either line are ignored (deglitch).
+    """
+    scl, sda = deglitch(scl, ts, min_samples), deglitch(sda, ts, min_samples)
+    n, begin = len(scl), 1
+    for i in range(1, n):
+        if scl[i] and not scl[i - 1]:
+            break  # the first SCL rise: the START, if any, is not in the trace
+        if scl[i] and scl[i - 1] and sda[i - 1] and not sda[i]:
+            begin = i + 1
+            break
+    bits, stop, restart, after = [], False, False, False
+    for i in range(begin, n):
+        c0, c1, d0, d1 = scl[i - 1], scl[i], sda[i - 1], sda[i]
+        if c1 and not c0:
+            if stop:
+                after = True
+                break
+            bits.append(d1)
+        elif c0 and c1 and d0 != d1:
+            if stop:
+                if not d1:  # a START after the STOP
+                    after = True
+                    break
+            elif d1:
+                stop = True
+            else:
+                restart = True
+                break
+    frames = [bits[k:k + 9] for k in range(0, len(bits) - len(bits) % 9, 9)]
+    return {"bytes": [(int("".join(map(str, f[:8])), 2), f[8] == 0) for f in frames],
+            "tail": bits[len(frames) * 9:], "stop": stop, "restart": restart, "after": after}
+
+
+def i2c_expected(want):
+    """run.json's i2c -> the frames the pads must show [(byte, acked)], or None when it gives no
+    'data' (only the address byte is checked then). A write to a target that ACKs: the address
+    byte and every data byte, each ACKed. A target that NACKs its address: that byte alone (the
+    controller sends STOP after it)."""
+    addr = int(str(want["address"]), 16) << 1 | int(want.get("rw", 0))
+    if "data" not in want:
+        return None
+    if not bool(want["ack"]):
+        return [(addr, False)]
+    return [(addr, True)] + [(int(str(b), 16), True) for b in want["data"]]
 
 
 # ----------------------------------------------------------------------------
@@ -569,10 +651,34 @@ def check(cfg, csv_path, log_path, strict=False, brief=False, emit=print):
         emit(f"  clocks   self-calibration: {n_gaps} chip-side gaps fit f_ila / f_chip = {p.Tc / p.T:.4f} "
              f"(worst {worst_res:.2f} samples)")
     # The bus transaction, read from the pads independently of the chip: run.json "i2c" says which
-    # address byte was sent and whether it had to be ACKed (an EEPROM interoperability run) or
-    # NACKed (traffic to an address nothing answers). board_run.py also checks what the host saw.
+    # address byte was sent, the data bytes after it ("data") and whether the target had to ACK
+    # them all (an EEPROM interoperability run) or NACK its address (traffic to an address nothing
+    # answers). With "data" every frame, ACK bit and the STOP are checked; without it only the
+    # address byte (a problem under --strict). board_run.py also checks what the host saw.
     want_i2c = cfg.get("i2c")
-    if want_i2c:
+    frames = i2c_expected(want_i2c) if want_i2c else None
+    if want_i2c and frames is not None and not (trig_name == "scl" and ref_name == "sda"):
+        problems.append("run.json's i2c gives the whole transaction, but the rule does not judge SCL against SDA: "
+                        "the pads cannot be decoded")
+    elif frames is not None:
+        # the whole transaction: every byte, every ACK bit, then STOP (one SCL rise with SDA low first)
+        tr = i2c_transaction(ila[trig_name], ila[ref_name], ts, min_samples=math.ceil(I2C_TSP_NS / p.T))
+        show = " ".join(f"{b:02x} {'A' if a else 'N'}" for b, a in tr["bytes"]) or "nothing"
+        expect = " ".join(f"{b:02x} {'A' if a else 'N'}" for b, a in frames)
+        if tr["bytes"] != frames:
+            problems.append(f"the pads show the I2C frames {show}; run.json's i2c expects {expect} (A = ACK, N = NACK)")
+        elif tr["restart"]:
+            problems.append("the pads show a repeated START inside the transaction run.json's i2c describes")
+        elif not tr["stop"] or tr["tail"] != [0]:
+            problems.append(f"the pads show {expect} but no clean STOP after it (SCL rises after the last frame "
+                            f"with SDA {tr['tail']}; STOP {'seen' if tr['stop'] else 'not seen'})")
+        elif tr["after"]:
+            problems.append("the pads show a second transaction after the STOP: run.json's i2c describes one")
+        else:
+            emit(f"  bus      the pads show {show}, STOP: the whole transaction run.json's i2c expects")
+    elif want_i2c:
+        (problems if strict else warnings).append(
+            "run.json's i2c gives no 'data': only the address byte and its ACK are read from the pads")
         got = i2c_first_byte(ila[trig_name], ila[ref_name], ts) if trig_name == "scl" and ref_name == "sda" else None
         want_byte, want_ack = int(str(want_i2c["address"]), 16) << 1 | int(want_i2c.get("rw", 0)), bool(want_i2c["ack"])
         if got is None:
@@ -822,7 +928,7 @@ def main(argv=None):
     ap.add_argument("--ppm", type=float)
     ap.add_argument("--strict", action="store_true",
                     help="also fail on: any unresolved verdict, an incomplete CAN'T TELL, a missing ila_info.txt, "
-                         "too few gaps to self-calibrate")
+                         "too few gaps to self-calibrate, an i2c record without its data bytes")
     ap.add_argument("--brief", action="store_true", help="table rows only for verdicts not confirmed")
     a = ap.parse_args(argv)
     try:
