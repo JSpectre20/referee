@@ -12,6 +12,11 @@
 #                  directory, kept, its path printed)
 #
 # What is checked (each step prints PASS or FAIL):
+#   clocks      structure of the netlist itself (clocks.py): every flip-flop is a
+#               positive-edge flip-flop clocked by clk, every asynchronous reset is
+#               tied inactive, both SRAM macros are clocked by clk. The proof
+#               below cannot see these: its conversion to AIGER gives every
+#               flip-flop one implicit clock.
 #   invariant   the netlist's four one-hot state registers (guard.py --list) are
 #               one-hot in every state reachable after reset: ABC proves the
 #               output 'any of them is not one-hot' is always 0, on the netlist
@@ -27,15 +32,16 @@
 #               (the argument above needs it: the invariant is proved from one,
 #               the equivalence from the other).
 #   controls    the invariant must NOT be proved for a wrong grouping of the
-#               registers (guard.py --check-control); each planted fault
-#               (mutate.py, three of them) must NOT be proved equivalent, and a
-#               bounded search (ABC bmc3) must find an input sequence that makes
-#               the two designs differ. A control that passes means the check is
-#               broken.
+#               registers (guard.py --check-control); each planted logic fault
+#               (mutate.py) must NOT be proved equivalent, and a bounded search
+#               (ABC bmc3) must find an input sequence that makes the two designs
+#               differ, no earlier than the cycle the fault is built for; each
+#               planted clock / reset fault must fail 'clocks'. A control that
+#               passes means the check is broken.
 # Reset: both designs start in the state their own reset puts them in (Yosys
-# simulates 8 cycles with rst_n low and keeps the final state); the storage
-# without a reset (bounds, FIFO data, claims: written before they are read)
-# starts at 0 in both.
+# simulates 8 cycles with rst_n low and keeps the final state). The storage
+# without a reset (bounds, FIFO data, claims) starts at 0 in both: the proof
+# covers that start only (the host can read that storage before writing it).
 #
 # Exit 0 only if every step passes.
 set -u
@@ -76,6 +82,28 @@ expose -evert tt_um_shreyansh_referee/t:$SRAM
 sim -zinit -clock clk -resetn rst_n -rstlen 8 -n 8 -w tt_um_shreyansh_referee
 tee -q -o \"$3\" dump tt_um_shreyansh_referee/a:init
 rename tt_um_shreyansh_referee $2"
+}
+
+# structural check of clocks and asynchronous resets (and, with 'check -assert',
+# no combinational loop); $1 = netlist, $2 = out dir; 0 all right, 1 a problem
+# (listed in $2/clocks.txt), 2 an error
+clocks() {
+  mkdir -p "$2"
+  yosys -q -l "$2/clocks.log" -p "
+read_liberty -ignore_miss_func \"$lib\"
+read_verilog -sv \"$root/src/sram_512x16_bb.v\"
+read_verilog \"$1\"
+hierarchy -top tt_um_shreyansh_referee
+prep -top tt_um_shreyansh_referee
+flatten
+opt_expr
+opt_clean
+check -assert
+select -set gates t:\$_AND_ t:\$_OR_ t:\$_XOR_ t:\$_NOT_ t:\$_NAND_ t:\$_NOR_ t:\$_XNOR_ t:\$_ANDNOT_ t:\$_ORNOT_ t:\$_MUX_ t:\$_BUF_ t:\$scopeinfo
+select tt_um_shreyansh_referee/t:* @gates %d tt_um_shreyansh_referee/w:clk
+write_json -selected \"$2/ff.json\"
+" > /dev/null 2>&1 || return 2
+  python3 "$here/clocks.py" "$2/ff.json" "$1" "$lib" > "$2/clocks.txt" 2>&1
 }
 
 # the flip-flops' start values (their internal state nets, cell.IQ), one per line
@@ -167,6 +195,14 @@ $(to_aiger inv "$2/inv.aig")
   prove "$2" inv.aig
 }
 
+# --- clocks: the netlist's clocks and asynchronous resets -------------------------
+clocks "$net" "$work/clocks"
+case $? in
+  0) step PASS "clocks    " "$(tail -1 "$work/clocks/clocks.txt"): every flip-flop on clk, no asynchronous reset in use" ;;
+  1) step FAIL "clocks    " "see $work/clocks/clocks.txt"; sed 's/^/          /' "$work/clocks/clocks.txt" ;;
+  *) step FAIL "clocks    " "error, see $work/clocks/clocks.log" ;;
+esac
+
 # --- invariant: the one-hot registers of the netlist itself ----------------------
 inv="$work/invariant"
 t0=$SECONDS
@@ -215,14 +251,28 @@ esac
 
 # --- negative controls ----------------------------------------------------------
 mut="$work/mutants"
-names="$(python3 "$here/mutate.py" "$net" "$mut/src")" || names=""
-if [ "$(echo $names | wc -w)" != 3 ]; then
-  step FAIL "mutants   " "mutate.py did not write its three mutants"
+list="$(python3 "$here/mutate.py" "$net" "$mut/src")" || list=""
+if [ "$(echo "$list" | grep -c .)" != 6 ]; then
+  step FAIL "mutants   " "mutate.py did not write its six mutants"
 fi
-for name in $names; do
+while read -r kind name frame reason; do
+  [ -n "$name" ] || continue
   d="$mut/$name"
   mkdir -p "$d"
   t0=$SECONDS
+  if [ "$kind" = structure ]; then
+    clocks "$mut/src/$name.v" "$d"
+    r=$?
+    # caught only if reported for the right reason and nothing else
+    if [ $r = 1 ] && grep -q "${reason//_/ }" "$d/clocks.txt" && grep -q ', 1 problems$' "$d/clocks.txt"; then
+      step PASS "control   $name" "the structural check reports it, as it must ($(grep -m1 -oE '[^ ]+: (clocked by|asynchronous reset/set is) [^,]*' "$d/clocks.txt"))"
+    elif [ $r = 0 ]; then
+      step FAIL "control   $name" "NOT reported by the structural check: it is broken"
+    else
+      step FAIL "control   $name" "not the expected single report, see $d/clocks.txt and $d/clocks.log"
+    fi
+    continue
+  fi
   python3 "$here/guard.py" "$mut/src/$name.v" "$d/guarded.v" || { step FAIL "control   $name" "guard.py failed"; continue; }
   if ! miter "$d/guarded.v" "$d"; then step FAIL "control   $name" "miter not built"; continue; fi
   prove "$d" miter.aig
@@ -230,10 +280,15 @@ for name in $names; do
   if [ $r = 0 ]; then
     step FAIL "control   $name" "PROVED equivalent: the check is broken"
   elif [ $r = 1 ] && cex "$d"; then
-    step PASS "control   $name" "difference found, as it must be ($(grep -oE 'in frame [0-9]+' "$d/bmc.log" | head -1), $((SECONDS - t0))s)"
+    f="$(grep -oE 'in frame [0-9]+' "$d/bmc.log" | head -1 | grep -oE '[0-9]+')"
+    if [ "$f" -ge "$frame" ]; then
+      step PASS "control   $name" "difference found, as it must be (in frame $f, $((SECONDS - t0))s)"
+    else
+      step FAIL "control   $name" "difference in frame $f, but this fault is built to show from frame $frame on"
+    fi
   else
     step FAIL "control   $name" "not proved but no counterexample found, see $d/bmc.log"
   fi
-done
+done <<< "$list"
 
 exit $fail
