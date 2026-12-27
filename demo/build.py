@@ -38,7 +38,8 @@ def verilate():
        *[ROOT / "src" / f"{n}.v" for n in RTL], ROOT / "fpga/rtl/sram_512x16_fpga.v")
     inc = Path(sh("verilator", "--getenv", "VERILATOR_ROOT").strip()) / "include"
     return sorted(out.glob("*.cpp")) + [HERE / "sim/chip.cpp", inc / "verilated.cpp", inc / "verilated_threads.cpp"], [
-        "-std=c++17", "-DVL_IGNORE_UNKNOWN_ARCH", f"-I{out}", f"-I{inc}", f"-I{inc}/vltstd", f"-I{HERE / 'sim'}"]
+        "-std=c++17", "-DVL_IGNORE_UNKNOWN_ARCH", f"-I{out}", f"-I{inc}", f"-I{inc}/vltstd", f"-I{HERE / 'sim'}",
+        f"-ffile-prefix-map={inc.parent}=verilator", f"-ffile-prefix-map={ROOT}=."]  # (no path of this computer in the page)
 
 
 def compile_all(cxx, files, flags, where, jobs):

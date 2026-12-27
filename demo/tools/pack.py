@@ -4,9 +4,11 @@ all inside. It loads nothing from anywhere, so it also works from a folder or a 
 
 import base64
 import gzip
+import html as markup
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -14,10 +16,23 @@ def b64(data, squeeze=True):
     return base64.b64encode(gzip.compress(data, 9, mtime=0) if squeeze else data).decode()
 
 
+def revision(root):
+    """The commit that last changed the Verilog the page runs. The page prints it, so it must be right."""
+    git = lambda *a: subprocess.run(["git", "-C", str(root), *a], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    rtl = ["src", "fpga/rtl/sram_512x16_fpga.v"]
+    if git("rev-parse", "--is-shallow-repository") != "false":
+        sys.exit("the page names the revision of src/: build it in a full clone, not in a download or a shallow one")
+    if git("status", "--porcelain", "--", *rtl):
+        sys.exit("src/ has changes that are not committed: the page would call it unchanged")
+    return git("log", "-1", "--format=%h", "--", "src")
+
+
 def write(web, build, out):
     root = web.parent.parent
     subprocess.run(["node", str(web.parent / "tools/boot.mjs")], check=True)
-    rev = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%h", "--", "src"], capture_output=True, text=True).stdout.strip()
+    rev = revision(root)
+    if b"/home/" in (build / "chip.wasm").read_bytes():
+        sys.exit("build/chip.wasm names a folder of this computer: see -ffile-prefix-map in build.py")
     data = json.loads((build / "data.json").read_text())
     for s in data["scenarios"]:
         s["expect"] = {"counts": s["expect"]["counts"]}
@@ -34,6 +49,7 @@ def write(web, build, out):
         "SANS": b64((web / "fonts/archivo.woff2").read_bytes(), False),
         "MONO": b64((web / "fonts/martian-mono.woff2").read_bytes(), False),
         "RTL": rev,
+        "LICENCES": markup.escape((web / "licences.txt").read_text()),
     }
     html = (web / "index.html").read_text()
     for _ in range(2):  # (the style sheet names the fonts)

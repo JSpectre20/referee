@@ -149,7 +149,8 @@ class Bench {
     const lv = sample([[rise + lead, 1], [fall + lead, 0]], n);
     this.playWire(lv, true);
     const [j] = this.c.judged(start);
-    return { words, verdict: j ? j.verdict : 0, m: j ? j.m : null, silent: !j, samples: lv.reduce((a, b) => a + b, 0) };
+    if (!j) throw new Error('the chip gave no verdict');  // (never seen; the page must not make one up)
+    return { words, verdict: j.verdict, m: j.m, samples: lv.reduce((a, b) => a + b, 0) };
   }
   // What the chip answers at every width, in steps of an eighth of a clock.
   zones(i, from, to, step = 0.125, phase = 0.25) {

@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """The page's chip against the repository's own simulator: Icarus Verilog, src/*.v and IHP's SRAM model.
 
-    python3 demo/test/icarus.py [scenario ...]
+    python3 demo/test/icarus.py [scenario ...]     together, in one go
+    python3 demo/test/icarus.py all               all of them, six simulators side by side
 
 Runs a full load over the serial port and one or more protocols on the simulated chip of the page (the same C++ as the
-WebAssembly), writes down every input pin of every clock cycle from reset on, plays that into Icarus, and compares uo_out and
-uio_oe in every cycle. (test/test.py runs the chip tests in the same simulator.)"""
+WebAssembly), writes down every input pin of every clock cycle from reset on, plays that into Icarus, and compares every
+output in every cycle: uo_out, uio_oe, and uio_out wherever the chip drives the pad. (test/test.py runs the chip tests in the same simulator.)"""
 
+import json
+import re
 import subprocess
 import sys
 import time
@@ -78,5 +81,21 @@ def main(ids):
     return ok
 
 
+def everything():
+    size = {s["id"]: s["expect"]["cycles"] + 250_000 for s in json.loads((OUT / "data.json").read_text())["scenarios"]}
+    groups = [[] for _ in range(6)]
+    for i in sorted(size, key=size.get, reverse=True):
+        min(groups, key=lambda g: sum(size[q] for q in g)).append(i)
+    runs = [subprocess.Popen([sys.executable, __file__, *g], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for g in groups]
+    out = [(r.communicate()[0], r.returncode) for r in runs]
+    print("".join(o for o, _ in out), end="")
+    n = [sum(int(m) for o, _ in out for m in re.findall(rf"(\d+) {w}", o)) for w in ("cycles", "driven pads", "differ")]
+    good = all(code == 0 for _, code in out) and n[2] == 0 and len(size) == 25
+    print(f"{len(size)} runs, {n[0]:,} cycles, {n[1]:,} driven pads, {n[2]} differ" + ("" if good else "  FAILED"))
+    return good
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["all"]:
+        sys.exit(not everything())
     sys.exit(not main(sys.argv[1:] or ["uart"]))
