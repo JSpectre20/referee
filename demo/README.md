@@ -49,7 +49,8 @@ CHROME=... node demo/test/page.mjs    # the page in a real browser, used as a vi
 - `runs.mjs`: 25 runs, every pin in every cycle and every counter equal; each of 2,620 drawn verdicts lies on real
   edges, exactly as long as the chip measured; 48,000 pulses close to 12 limits on the ideal wire and 48,000 on the
   rougher one, none answered wrong by the chip (a sample counter: 988 and 1,225 wrong).
-- `icarus.py`: all 25 runs, from reset and a full load on: ICARUS_RESULT.
+- `icarus.py`: all 25 runs, from reset and a full load on: 12,364,626 clock cycles, no
+  output different in any of them (27 December 2026).
 - `build.py data` refuses a run in which a rule is broken, an event is lost or the other end reads something else.
 
 ## Files

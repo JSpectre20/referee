@@ -50,7 +50,7 @@
 
   <div class="head second">
     <h2>So let both of them make a thousand calls.</h2>
-    <p>Random lengths, at random moments, on wires as rough as the rule allows: slow edges, and looks taken in mid-change that can go either way. That is why the yellow band is wider than one tick. The chip keeps <b>two ticks of margin</b>, because one is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably not enough</a>, plus room for slow edges.</p>
+    <p>Random lengths, at random moments, on wires as rough as the rule allows: slow edges, and looks taken in mid-change that can go either way. The yes-or-no checker counts its looks, multiplies by 16.7&nbsp;ns and compares. The chip gets the same looks.</p>
   </div>
   <div class="race">
     <canvas id="race" role="img" aria-label="Answers by true pulse length"></canvas>
@@ -58,7 +58,7 @@
       <p id="tallychip"></p>
       <p id="tallyother"></p>
     </div>
-    <p class="key"><b>Black is a wrong answer</b>: a fault let through, or a good part blamed. Yellow is an honest “measure this one better”.</p>
+    <p class="key"><b>Black is a wrong answer</b>: a fault let through, or a good part blamed. Yellow is the price of that 0: two ticks of margin, because one is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably not enough</a>, and room for slow edges. On this wire that is about 100 ns, however long the rule: much for 250 ns, little for the 8,680 ns bit of a serial port.</p>
     <div class="acts">
       <button id="more" class="go">Judge 1,000 more</button>
       <button id="lots">10,000 more</button>

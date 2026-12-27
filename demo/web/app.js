@@ -56,6 +56,8 @@ function broken(e) {
   $('fail').hidden = false;
   $('fail').textContent = 'The simulated chip stopped: ' + e.message + '. Reload the page to start it again.';
 }
+addEventListener('keydown', () => { document.documentElement.dataset.keys = '1'; }, true);
+addEventListener('pointerdown', () => { delete document.documentElement.dataset.keys; }, true);
 const seen = (node, run, margin = '0px') => new IntersectionObserver((es, o) => { if (es.some(e => e.isIntersecting)) { o.disconnect(); run(); } }, { rootMargin: margin }).observe(node);
 
 // a small referee's card: colour, and a sign for those who cannot see it
@@ -73,15 +75,22 @@ const call = {
   start(data) {
     this.data = data;
     this.i = data.first;
-    const m = /pulse=([\d.]+),(\d+)/.exec(location.hash);
+    const m = /^#pulse=(\d+(?:\.\d+)?),(\d+)$/.exec(location.hash);
     const target = m ? clamp(+m[1], 30, 560) : 247;
-    if (m) this.i = clamp(data.limits.findIndex(l => l.ns >= +m[2]), 0, data.limits.length - 1);
+    if (m) this.i = this.index(+m[2]);
     this.judge = latest(a => chip.ask('pulse', a), (r, a) => this.answer(r, a));
     this.paint = latest(a => chip.ask('zones', a), z => { this.zones = z.map(([w, v]) => [w * NS, v]); this.draw(); });
     this.build();
-    addEventListener('resize', () => { this.fitWord(); this.draw(); });
-    this.zone();
+    addEventListener('resize', () => { this.fitWord(); this.fit(); });
+    this.draw(); this.i = this.index(this.limit); this.zone();
     if (calm.matches || m) this.set(target); else this.enter(target);
+  },
+  index(ns) { return clamp(Math.round((ns - this.data.limits[0].ns) / 5), 14, Math.min(80, Math.floor(((this.max || 560) - 138) / 5))); },
+  fit() {  // a narrower window may have no room for this pulse or this rule
+    this.draw();
+    const i = this.index(this.limit), moved = i !== this.i || this.w > this.max;
+    this.i = i;
+    if (moved) { this.zone(); this.set(this.w, true); }
   },
   zone() { this.paint({ limit: this.i, from: 1.5, to: 37, step: 0.25 }); },
   enter(target) {  // the one entrance: too short, long enough, and back to where nobody can tell
@@ -102,7 +111,7 @@ const call = {
     this.judge({ limit: this.i, rise: 0.25, fall: 0.25 + this.w / NS, w: this.w, quiet });
   },
   setLimit(ns) {
-    const i = clamp(Math.round((ns - this.data.limits[0].ns) / 5), 14, 80);
+    const i = this.index(ns);
     if (i === this.i) return;
     this.i = i;
     this.draw(); this.zone();
@@ -127,7 +136,7 @@ const call = {
         if (!right) this.fouls[1]++;
       }
       this.lastw = a.w; this.lasti = a.limit;
-      if (this.tried > 2) $('dare').innerHTML = `<b>Can you catch it out?</b> ${num(this.tried)} pulses so far. Wrong: Referee <b>${this.fouls[0]}</b>, the yes-or-no checker <b>${this.fouls[1]}</b>.`;
+      if (this.tried > 2) $('dare').innerHTML = `<b>Can you catch it out?</b> ${num(this.tried)} pulses so far. Wrong: Referee <b>${this.fouls[0]}</b>, the yes-or-no checker <b>${this.fouls[1]}</b>.${this.fouls[1] || this.tried < 9 ? '' : ` Try just under ${lim} ns.`}`;
       clearTimeout(this.later); this.later = setTimeout(() => history.replaceState(null, '', `#pulse=${num(a.w, 1, 0)},${lim}`), 400);
     }
   },
@@ -160,11 +169,12 @@ const call = {
         const move = q => { set(was + (q.clientX - at) / this.k); q.preventDefault(); };
         const up = () => { g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up); };
         g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
-        e.preventDefault(); g.focus({ focusVisible: false });
+        e.preventDefault(); g.focus({ preventScroll: true });
       });
       g.addEventListener('keydown', e => {
         const s = { ArrowLeft: -1, ArrowRight: 1, ArrowDown: -1, ArrowUp: 1, PageDown: -20, PageUp: 20 }[e.key];
-        if (s) { this.touched = true; e.preventDefault(); set(get() + s * (g === this.g.rule ? 5 : e.shiftKey ? 10 : 1)); }
+        const end = { Home: 0, End: 1e4 }[e.key];
+        if (s || end !== undefined) { this.touched = true; e.preventDefault(); set(s ? get() + s * (g === this.g.rule ? 5 : e.shiftKey ? 10 : 1) : end); }
       });
     };
     grab(this.g.end, 'End of the pulse, nanoseconds', () => this.w, w => this.set(w));
@@ -291,7 +301,7 @@ const twins = {
         el('rect', { x: x(t) - 22, y: y - 8, width: 44, height: h + 16, fill: 'transparent' }, g);
         el('circle', { class: 'ring', cx: x(t), cy, r: small ? 10 : 12, fill: '#fff', stroke: INK, 'stroke-width': 2.5 }, g);
         el('path', { d: `M${x(t) - 2.5} ${cy - 3.5}l-3.5 3.5 3.5 3.5M${x(t) + 2.5} ${cy - 3.5}l3.5 3.5-3.5 3.5`, fill: 'none', stroke: INK, 'stroke-width': 1.8 }, g);
-        g.setAttribute('aria-valuenow', num(t * NS, 1)); g.setAttribute('aria-valuetext', `${num(t * NS, 1)} nanoseconds after the first look`);
+        g.setAttribute('aria-valuemin', e ? 0 : -15); g.setAttribute('aria-valuemax', 285); g.setAttribute('aria-valuenow', num(t * NS, 1)); g.setAttribute('aria-valuetext', `${num(t * NS, 1)} nanoseconds after the first look`);
       });
     });
     const ok = this.p.map(([r, f]) => (f - r) * NS >= 250 - 1e-9), n = looks.map(l => l.filter(Boolean).length), v = this.v;
@@ -378,7 +388,7 @@ const race = {
     for (const y of [y1, y2]) { g.beginPath(); g.moveTo(0, y + .75); g.lineTo(W, y + .75); g.stroke(); }
     g.setLineDash([5, 5]); g.beginPath(); g.moveTo(x(250), 0); g.lineTo(x(250), y2); g.stroke(); g.setLineDash([]);
     g.fillStyle = INK; g.font = '640 16px Archivo';
-    for (const [t, y] of [['Referee', 14], ['Yes-or-no checker', y1 + 28]]) { g.fillStyle = '#fff'; g.fillRect(0, y - 14, g.measureText(t).width + 6, 18); g.fillStyle = INK; g.fillText(t, 0, y); }
+    for (const [t, y] of [['Referee', 14], ['Yes-or-no checker: counts its looks', y1 + 28]]) { g.fillStyle = '#fff'; g.fillRect(0, y - 14, g.measureText(t).width + 6, 18); g.fillStyle = INK; g.fillText(t, 0, y); }
     g.font = '500 14px Archivo'; g.textAlign = 'center';
     for (const ns of small ? [150, 250, 350, 450] : [150, 200, 250, 300, 350, 400, 450]) g.fillText(ns === 250 ? '250 ns, the rule' : String(ns), x(ns), y2 + 22);
     g.textAlign = 'left';
@@ -412,8 +422,8 @@ const stage = {
       box.append(b);
     });
     box.addEventListener('keydown', e => {
-      const s = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
-      if (s) { e.preventDefault(); const i = list.findIndex(q => q.id === this.id); this.pick(list[(i + s + list.length) % list.length].id); }
+      const i = list.findIndex(q => q.id === this.id), n = list.length, to = { ArrowDown: i + 1, ArrowRight: i + 1, ArrowUp: i - 1 + n, ArrowLeft: i - 1 + n, Home: 0, End: n - 1 }[e.key];
+      if (to !== undefined) { e.preventDefault(); box.focus({ preventScroll: true }); this.pick(list[to % n].id); }
     });
     const c = $('scope');
     c.addEventListener('pointerdown', e => this.down(e));
@@ -439,14 +449,15 @@ const stage = {
     $('next').onclick = () => this.step(1); $('prev').onclick = () => this.step(-1);
     $('early').onclick = () => this.nudge(-1); $('late').onclick = () => this.nudge(1);
     $('break').onclick = () => this.spoil();
-    $('undo').onclick = () => { this.patches = []; this.sel = this.pin = null; this.again(true); };
+    $('undo').onclick = () => { this.stop(); this.patches = []; this.sel = this.pin = null; this.again(true); this.address(); };
+    addEventListener('hashchange', () => { const h = location.hash.slice(1).split('?')[0]; if (/^pulse=/.test(h) || list.some(q => q.id === h)) location.reload(); });
     $('vcd').onclick = () => this.save();
     $('code').open = innerWidth > 1080;
     $('code').addEventListener('toggle', () => { this.lit = [-1, -1]; for (const q of ['pcode', 'rcode']) $(q).querySelector('.on')?.classList.remove('on'); if (this.r) this.follow(); });
     addEventListener('resize', () => this.draw());
     this.ask = latest(a => chip.ask('play', { id: a.id, options: { actions: a.actions, patches: a.patches, flops: a.flops } }), (r, a) => this.got(r, a));
     const [id, more] = location.hash.slice(1).split('?'), named = list.some(s => s.id === id), q = new URLSearchParams(more);
-    this.pick(named ? id : 'uart', true, q.get('say'), (q.get('pull') || '').split('_').map(x => x.split('.')).filter(x => x.length === 3));
+    this.pick(named ? id : 'uart', true, q.get('say'), (q.get('pull') || '').split('_').map(x => x.split('.')).filter(x => x.length === 3).slice(0, 20));
     if (named) $('speak').scrollIntoView();
   },
   pick(id, first, say, pulls) {
@@ -459,12 +470,12 @@ const stage = {
     if (box.scrollWidth > box.clientWidth) box.scrollLeft = item.offsetLeft - 20;
     $('pname').textContent = s.name; $('pwhat').textContent = `${s.what}. ${s.rate}.`.replace('..', '.');
     this.stop(); this.r = null;  // nothing to draw until the chip has run it
-    this.clean = undefined; this.asked = null;
+    this.base = this.asked = null;
     this.patches = []; this.custom = null; this.sel = this.hot = this.pin = null; this.fresh = true;
     this.rules = s.rules.filter(q => q.judged);
     this.nets = s.nets.filter(n => !s.hide.includes(n.name));
     this.form(say);
-    if (pulls) for (const [net, from, to] of pulls) this.plan(net, +from, +to);
+    if (pulls && pulls.length) this.asked = pulls.map(([net, from, to]) => ({ net, from: Math.round(+from), to: Math.round(+to) }));
     for (const [e, pre, file] of [[1, 'pcode', 'pfile'], [0, 'rcode', 'rfile']]) {
       $(pre).replaceChildren(...s.text[e].map(t => { const [, code, rem] = /^([^;]*)(;.*)?$/.exec(t); return html('div', {}, code || ' ', ...(rem ? [html('span', { textContent: rem })] : [])); }));
       $(pre).scrollTop = 0;
@@ -483,29 +494,46 @@ const stage = {
   address() {
     const q = [];
     if (this.typed) q.push('say=' + encodeURIComponent(this.typed));
-    if (this.patches.length) q.push('pull=' + this.patches.map(p => [p.net, p.from, p.to].join('.')).join('_'));
+    if (this.patches.length) q.push('pull=' + encodeURIComponent(this.patches.map(p => [p.net, p.from, p.to].join('.')).join('_')));
     history.replaceState(null, '', '#' + this.id + (q.length ? '?' + q.join('&') : ''));
   },
-  // A pull given as numbers (from an address): the level it forces is settled when the untouched run is known
-  plan(net, from, to) { const n = this.nets.find(q => q.name === net); if (n && from > 0 && to > 0 && from !== to) (this.asked ??= []).push({ net, n, from, to }); },
   blank() {
     const g = context($('scope')); this.W = $('scope').clientWidth; this.names(g);
     context($('map')); $('line').textContent = 'Loading the program into the chip.'; this.said = '';
   },
-  again(flops) { this.ask({ id: this.id, actions: this.custom, patches: this.patches.map(p => p.wire), flops }); },
+  again(flops) { this.ask({ id: this.id, actions: this.custom, patches: this.wires(), flops }); },
+  // The stretches where the wire must differ from the untouched run, now that some edges have moved
+  wires() {
+    const out = [];
+    for (const n of this.nets) {
+      const mine = this.patches.filter(p => p.net === n.name);
+      if (!mine.length || !this.base) continue;
+      const was = this.base.edges[n.name], now = was.map(t => { const p = mine.find(q => q.from === t); return p ? p.to : t; }).sort((p, q) => p - q);
+      const lo = Math.min(...mine.map(p => Math.min(p.from, p.to))), hi = Math.max(...mine.map(p => Math.max(p.from, p.to)));
+      const at = (list, t) => (this.base.level[n.name] + list.filter(e => e <= t).length) & 1, cuts = [...new Set([...was, ...now])].filter(t => t >= lo && t <= hi).sort((p, q) => p - q);
+      for (let i = 0; i + 1 < cuts.length; i++) if (at(was, cuts[i]) !== at(now, cuts[i])) out.push([n.bit, cuts[i], cuts[i + 1], at(now, cuts[i])]);
+    }
+    return out.slice(0, 60);
+  },
+  edgesOf(r) {
+    const all = {};
+    for (const n of this.nets) { const out = all[n.name] = [], b = 8 + n.bit; for (let t = 1; t < r.n; t++) if ((r.pins[t] ^ r.pins[t - 1]) >> b & 1) out.push(t); }
+    return all;
+  },
   got(r, a) {
     if (a.id !== this.id) return;
-    this.r = r;
-    this.edges = {};
-    if (!a.patches.length && this.asked) {
-      this.patches = this.asked.map(({ net, n, from, to }) => { const lv = r.pins[from] >> 8 + n.bit & 1; return { net, from, to, wire: to < from ? [n.bit, to, from, lv] : [n.bit, from, to, 1 - lv] }; });
-      this.asked = null; this.keep(r); return this.again(true);
+    const edges = this.edgesOf(r);
+    if (!a.patches.length && this.asked) {  // pulls that came with the address: now their edges are known
+      this.keep(r, edges);
+      for (const { net, from, to } of this.asked) {
+        const es = edges[net], k = es ? es.indexOf(from) : -1;
+        if (k < 0 || !Number.isFinite(to) || !(this.nets.find(n => n.name === net).ch >= 0)) continue;
+        this.patches.push({ net, from, to: clamp(to, k ? es[k - 1] + 3 : 1, k + 1 < es.length ? es[k + 1] - 3 : r.n - 2) });
+      }
+      this.asked = null;
+      if (this.patches.length) return this.again(true);
     }
-    for (const n of this.nets) {
-      const out = [], b = 8 + n.bit;
-      for (let t = 1; t < r.n; t++) if ((r.pins[t] ^ r.pins[t - 1]) >> b & 1) out.push(t);
-      this.edges[n.name] = out;
-    }
+    this.r = r; this.edges = edges;
     const slot = Object.fromEntries(this.rules.map((q, i) => [q.slot, i]));
     r.judged.forEach(j => { j.row = slot[j.slot]; });
     r.judged = r.judged.filter(j => j.row !== undefined);
@@ -513,7 +541,7 @@ const stage = {
     for (const j of r.judged) { j.from = j.x < end[j.row] && j.y > end[j.row] ? end[j.row] + 1 : j.x; end[j.row] = Math.max(end[j.row], j.y); }
     this.text = this.decode();
     const read = this.text.map(q => q[2]).join(' ');
-    if (!a.patches.length || this.clean === undefined) this.keep(r, read);
+    if (!a.patches.length) this.keep(r, edges, read);
     this.read = read;
     if (a.flops) this.rule(a.patches.length > 0);
     if (this.fresh) {
@@ -532,50 +560,55 @@ const stage = {
       else if (this.visible) this.go(true);
       else { this.head = this.z; seen($('scope'), () => { this.visible = true; if (this.r && !this.patches.length) { this.head = this.a; this.go(true); } }, '-20% 0px'); }
     }
+    const had = [$('break'), $('undo')].includes(document.activeElement);
     $('undo').hidden = !this.patches.length; $('break').hidden = !$('undo').hidden;
+    if (had) (this.patches.length ? $('undo') : $('break')).focus({ preventScroll: true });
     if (a.flops) die.run(this);
     this.talk(); this.draw();
   },
 
-  keep(r, read) {  // the untouched run, to compare with
+  keep(r, edges, read) {  // the untouched run, to compare with
     if (read === undefined) { const now = this.r; this.r = r; read = this.decode().map(q => q[2]).join(' '); this.r = now; }
     this.clean = read;
-    this.cleanSum = r.judged.reduce((c, j) => (c[j.verdict]++, c), [0, 0, 0]);
+    this.base = { edges: structuredClone(edges), level: Object.fromEntries(this.nets.map(n => [n.name, r.pins[0] >> 8 + n.bit & 1])) };
+    const own = new Set(this.rules.map(q => q.slot));
+    this.cleanSum = r.judged.filter(j => own.has(j.slot)).reduce((c, j) => (c[j.verdict]++, c), [0, 0, 0]);
   },
   // The card again: after the visitor's own edit the whole section takes the colour of the ruling
   rule(edited) {
     const j = this.r.judged, sum = j.reduce((c, q) => (c[q.verdict]++, c), [0, 0, 0]);
+    this.ruled = null;
     if (!edited) return this.floodless();
-    const v = sum[2] ? 2 : sum[0] > this.cleanSum[0] || sum[1] < this.cleanSum[1] ? 0 : 1;
+    // Only what the chip said gives a colour. If the pull left it fewer intervals to judge, that is no verdict.
+    const v = sum[2] ? 2 : sum[0] > this.cleanSum[0] ? 0 : sum[1] < this.cleanSum[1] ? 'none' : 1;
     $('speak').dataset.verdict = v; $('ruling').hidden = false; $('ruling').dataset.verdict = v;
-    let say;
+    let say = { 0: 'Can’t tell. Measure it better', 1: 'Still inside the rules', none: 'No verdict here: too little to judge' }[v];
     if (v === 2) {
-      const worst = j.filter(q => q.verdict === 2).map(q => { const r = this.rules[q.row], got = (q.y - q.x) * NS; return [Math.abs(got - r.ns) / r.ns, r, Math.abs(got - r.ns)]; }).sort((p, q) => q[0] - p[0])[0];
-      say = `Violation: ${this.span(+worst[2].toPrecision(2))} too ${worst[1].kind === 'min' ? 'short' : 'long'}`;
-    } else say = v ? 'Still inside the rules' : 'Can’t tell. Measure it better';
+      const [, q, off] = j.filter(q => q.verdict === 2).map(q => { const r = this.rules[q.row], miss = Math.abs((q.y - q.x) * NS - r.ns); return [miss / r.ns, q, miss]; }).sort((p, q) => q[0] - p[0])[0];
+      this.ruled = q;
+      say = `Violation: ${this.span(+off.toPrecision(2))} too ${this.rules[q.row].kind === 'min' ? 'short' : 'long'}`;
+    } else if (this.sel) this.ruled = j.find(q => !q.verdict && (q.x === this.sel.t || q.y === this.sel.t)) || null;
     $('rref').lastElementChild.textContent = say;
     const d = this.s.decode, dec = $('rdec');
     dec.hidden = !d;
-    if (d) {
-      const plain = this.text.some(q => q[3]) ? 'Framing error' : this.read === this.clean ? (d.ascii ? `“${this.word()}”. Nothing wrong` : 'Nothing wrong') : d.ascii ? `Reads “${this.word()}”` : 'Reads other data';
-      dec.lastElementChild.textContent = plain;
-    }
+    if (d) dec.lastElementChild.textContent = this.text.some(q => q[3]) ? 'Framing error' : this.read === this.clean ? (d.ascii ? `“${this.word()}”. Nothing wrong` : 'Nothing wrong') : d.ascii ? `Reads “${this.word()}”` : 'Reads other data';
   },
-  floodless() { delete $('speak').dataset.verdict; $('ruling').hidden = true; },
+  floodless() { this.ruled = null; delete $('speak').dataset.verdict; $('ruling').hidden = true; },
   word() { return new TextDecoder().decode(new Uint8Array(this.text.map(q => q[4]))).replace(/[\0-\x1f\x7f-\x9f\ufffd]/g, '▯'); },
 
   // ---- what the visitor can say
   form(given) {
     const f = $('say'), s = this.s; this.typed = '';
     const text = (label, value, max, use) => {
-      const i = html('input', { type: 'text', value: given || value, maxLength: max, spellcheck: false, id: 'says-in' }), go = first => {
+      const i = html('input', { type: 'text', value: (given || value).slice(0, max), maxLength: max, spellcheck: false, id: 'says-in' }), go = first => {
         const v = use(i.value);
         i.setAttribute('aria-invalid', String(!v));
-        if (!v) return;
+        if (!v) { this.said = ''; $('line').textContent = s.id === 'uart' ? 'Type at least one character.' : `Hex bytes only, for example ${value}. The wires still show the last good line.`; return; }
         this.custom = v; this.typed = i.value === value ? '' : i.value;
-        if (!first) { this.stop(); this.fresh = true; this.clean = undefined; this.patches = []; this.sel = this.pin = null; this.again(true); this.address(); }
+        if (!first) { this.stop(); this.fresh = true; this.asked = null; this.patches = []; this.sel = this.pin = null; this.again(true); this.address(); }
       };
       i.oninput = () => go(); if (given) go(true);
+      if (given && !this.custom) { i.value = value; i.setAttribute('aria-invalid', 'false'); }
       f.append(html('label', { htmlFor: 'says-in', textContent: label }), i);
     };
     f.replaceChildren(); f.onsubmit = e => e.preventDefault();
@@ -594,15 +627,16 @@ const stage = {
       return b && [...go, ['push', 0x53], ...[0xa0, ...b].flatMap(x => [['push', 0x58], ['push', x], ['pop'], ['push', 0x41], ['pop']]), ['push', 0x50], ['pop'], ['wait', 400], ['end']];
     });
     else if (s.id === 'ws2812') {
-      const was = (given || '').split('-').map(c => '#' + c).filter(c => /^#[0-9a-f]{6}$/.test(c));
+      const was = (given || '').toLowerCase().split('-').map(c => '#' + c).filter(c => /^#[0-9a-f]{6}$/.test(c));
       const ins = ['#ff3010', '#00a0ff'].map((v, k) => html('input', { type: 'color', value: was[k] || v, ariaLabel: `Colour of LED ${k + 1}` }));
       this.leds = [0, 1].map(() => html('span', { className: 'led' }));
       const send = () => {
         const b = ins.flatMap(i => { const [r, g, bl] = [1, 3, 5].map(k => parseInt(i.value.slice(k, k + 2), 16)); return [g, r, bl]; });
         this.custom = [...go, ['push', 2], ...b.map(x => ['push', x]), ['pop'], ['wait', 300], ['end']];
       };
-      ins.forEach(i => { i.oninput = () => { send(); this.typed = ins.map(q => q.value.slice(1)).join('-'); this.stop(); this.patches = []; this.sel = this.pin = null; this.clean = undefined; this.again(true); this.address(); }; });
+      ins.forEach(i => { i.oninput = () => { send(); this.typed = ins.map(q => q.value.slice(1)).join('-'); this.stop(); this.asked = null; this.patches = []; this.sel = this.pin = null; this.again(true); this.address(); }; });
       send();
+      if (was.length) this.typed = ins.map(q => q.value.slice(1)).join('-');
       f.append(html('label', { textContent: 'Send two colours' }), ...ins, html('label', { textContent: 'The LEDs read' }), ...this.leds);
     } else f.append(html('span', { className: 'note', textContent: `Sends: ${s.sent}` }));
   },
@@ -666,12 +700,12 @@ const stage = {
     this.pin = null;
     if (this.head >= this.r.n - 2 || (this.head >= this.z - 1 && this.z < this.r.n)) this.head = this.head >= this.r.n - 2 ? 0 : this.head;
     if (this.head < this.a || this.head > this.z) this.view(this.head, this.head + this.z - this.a);
-    this.playing = true; this.last = 0;
+    this.playing = true; this.last = 0; $('line').setAttribute('aria-live', 'off');
     $('run').textContent = 'Pause'; $('run').setAttribute('aria-pressed', 'true');
     const step = now => {
       if (!this.playing) return;
       if (this.last) {
-        this.head += (now - this.last) / 7000 * (this.z - this.a);
+        this.head += Math.min(now - this.last, 100) / 7000 * (this.z - this.a);
         if (once && this.head >= this.z) { this.head = this.z; this.stop(); }
         else if (!once && this.head > this.a + (this.z - this.a) * .86 && this.z < this.r.n) { const d = this.head - this.a - (this.z - this.a) * .86; this.a += d; this.z += d; if (this.z > this.r.n) { this.a -= this.z - this.r.n; this.z = this.r.n; } }
         if (this.head >= this.r.n - 1) { this.head = this.r.n - 1; this.stop(); }
@@ -681,7 +715,7 @@ const stage = {
     };
     requestAnimationFrame(step);
   },
-  stop() { this.playing = false; $('run').textContent = 'Play'; $('run').setAttribute('aria-pressed', 'false'); this.talk(); },
+  stop() { this.playing = false; this.anim = null; if (this.drag === 'auto') this.drag = null; $('line').setAttribute('aria-live', 'polite'); $('run').textContent = 'Play'; $('run').setAttribute('aria-pressed', 'false'); this.talk(); },
 
   // ---- pulling an edge out of place
   near(x, y) {
@@ -700,10 +734,17 @@ const stage = {
     if ((h && h.t) !== (this.hot && this.hot.t)) { this.hot = h; this.draw(); }
   },
   down(e) {
+    if (e.pointerType !== 'touch') return this.begin(e);
+    const c = $('scope'), off = () => { c.removeEventListener('pointermove', move); c.removeEventListener('pointerup', tap); c.removeEventListener('pointercancel', off); };
+    const at = { offsetX: e.offsetX, offsetY: e.offsetY, clientX: e.clientX, pointerId: e.pointerId, pointerType: 'touch' };
+    const move = q => { if (Math.abs(q.clientX - at.clientX) > 7) { off(); this.begin(at); } }, tap = () => { off(); this.begin(at); c.dispatchEvent(new PointerEvent('pointerup', { pointerId: at.pointerId })); };
+    c.addEventListener('pointermove', move); c.addEventListener('pointerup', tap); c.addEventListener('pointercancel', off);
+  },
+  begin(e) {
     if (!this.r) return;
-    const c = $('scope'), x = e.offsetX, y = e.offsetY, h = this.near(x, y);
+    const c = $('scope'), was = this.patches.map(p => ({ ...p })), x = e.offsetX, y = e.offsetY, h = this.near(x, y);
     if (e.pointerType === 'mouse' && e.button) return;
-    c.setPointerCapture(e.pointerId);
+    try { c.setPointerCapture(e.pointerId); } catch { /* a tap: the finger is gone already */ }
     this.stop(); this.hot = null;
     const sx = e.clientX;
     let moved = false;
@@ -716,8 +757,8 @@ const stage = {
       if (j) { this.pin = j; this.sel = null; this.head = Math.max(j.x, j.y, j.at); }
       else { this.pin = null; this.seek(this.t(x)); this.drag = q => this.seek(this.t(q.clientX - c.getBoundingClientRect().left)); }
     }
-    const move = q => this.drag && this.drag(q);
-    const up = () => { c.removeEventListener('pointermove', move); c.removeEventListener('pointerup', up); c.removeEventListener('pointercancel', up); this.drag = null; if (h && moved) { this.again(true); this.address(); } this.talk(); this.draw(); };
+    const move = q => typeof this.drag === 'function' && this.drag(q);
+    const up = q => { c.removeEventListener('pointermove', move); c.removeEventListener('pointerup', up); c.removeEventListener('pointercancel', up); this.drag = null; if (h && moved) { if (q.type === 'pointercancel') { this.patches = was; this.sel = null; } this.again(true); this.address(); } this.talk(); this.draw(); };
     c.addEventListener('pointermove', move); c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
     this.talk(); this.draw();
   },
@@ -726,6 +767,7 @@ const stage = {
     return p ? p.from : h.t;
   },
   pull(to) {
+    if (!this.sel || !this.r) return;
     const s = this.sel, org = s.org, bit = 8 + s.net.bit, es = this.edges[s.net.name], k = es.indexOf(s.t);
     if (k < 0) return;
     const lo = k ? es[k - 1] + 3 : 1, hi = k < es.length - 1 ? es[k + 1] - 3 : this.r.n - 2;
@@ -733,7 +775,7 @@ const stage = {
     if (to === s.t) return;
     const level = this.r.pins[s.t] >> bit & 1;
     this.patches = this.patches.filter(p => !(p.net === s.net.name && p.from === org));
-    if (to !== org) this.patches.push({ net: s.net.name, from: org, to, wire: to < org ? [s.net.bit, to, org, level] : [s.net.bit, org, to, 1 - level] });
+    if (to !== org) this.patches.push({ net: s.net.name, from: org, to });
     // the picture follows the hand at once; the chip's answer follows a moment later
     es[k] = to;
     const lvl = to < s.t ? level : 1 - level;
@@ -758,8 +800,8 @@ const stage = {
   },
   // Pull one edge until a rule breaks. The candidates near the middle of the view are tried on the chip first.
   async spoil() {
-    if (!this.r) return;
-    this.stop(); this.pin = null;
+    if (!this.r || this.trying) return;
+    this.stop(); this.pin = null; this.trying = true;
     const w = this.z - this.a, mid = this.a + w * .45, id = this.id, plans = [];
     for (const j of this.r.judged) {
       const q = this.rules[j.row], lim = q.ns / NS, [line] = q.to.split(' '), n = this.nets.find(m => m.line === line);
@@ -770,11 +812,12 @@ const stage = {
       plans.push({ net: n, k, t: j.y, to, far: Math.abs(j.y - mid) + (q.kind === 'min' ? 0 : w / 3), wire: to < j.y ? [n.bit, to, j.y, level] : [n.bit, j.y, to, 1 - level] });
     }
     plans.sort((p, q) => p.far - q.far);
+    const said = this.custom;
     let h;
     try {
       for (const p of plans.slice(0, 8)) {
         const r = await chip.ask('play', { id, options: { actions: this.custom, patches: [p.wire] } });
-        if (this.id !== id) return;
+        if (this.id !== id || this.custom !== said || this.patches.length) return;
         if (r.stuck || !r.judged.some(j => j.verdict === 2)) continue;
         h ??= p;
         const now = this.r; this.r = r;  // best of all: a fault that an ordinary decoder reads straight over
@@ -782,15 +825,17 @@ const stage = {
         this.r = now;
         if (same || !this.s.decode) { h = p; break; }
       }
-    } catch (e) { broken(e); return; }
+    } catch (e) { broken(e); return; } finally { this.trying = false; }
+    if (this.drag || !this.r) return;
     if (!h) { $('line').innerHTML = 'The chip cannot be sure of a violation here: on this bus its rules are too short for a 60 MHz clock. It can confirm good timing, and it says <b>can’t tell</b> for the rest.'; return; }
     if (h.t < this.a || h.t > this.z) this.pan(h.t - (this.a + this.z) / 2);
     this.sel = { net: h.net, t: h.t, k: h.k, org: h.t };
-    const t0 = performance.now(), T = calm.matches ? 0 : 700, from = h.t;
-    this.drag = () => {};
+    const t0 = performance.now(), T = calm.matches ? 0 : 700, from = h.t, me = this.anim = {};
+    this.drag = 'auto';  // (anything else the visitor does ends it: see stop)
     const step = now => {
-      const f = T ? Math.min(1, (now - t0) / T) : 1, e = f * f * (3 - 2 * f);
-      if (f < 1) { this.pull(Math.round(from + (h.to - from) * e)); requestAnimationFrame(step); } else { this.drag = null; this.pull(h.to); this.again(true); this.address(); }
+      if (this.anim !== me) return;
+      const f = T ? clamp((now - t0) / T, 0, 1) : 1, e = f * f * (3 - 2 * f);
+      if (f < 1) { this.pull(Math.round(from + (h.to - from) * e)); requestAnimationFrame(step); } else { this.anim = this.drag = null; this.pull(h.to); this.again(true); this.address(); }
     };
     requestAnimationFrame(step);
   },
@@ -799,7 +844,7 @@ const stage = {
   // ---- saying what happened
   end(rule, which) { return rule[which].replace(/(\S+) (rise|fall|any)/, (_, l, d) => `${this.label(l)} ${d === 'rise' ? 'rising' : d === 'fall' ? 'falling' : 'changing'}`); },
   label(line) { const n = this.s.nets.find(q => q.line === line || q.name === line); return n ? this.s.label[n.name] || n.name : line; },
-  span(ns) { return ns < 1000 ? `${num(ns, ns < 10 ? 1 : 0, 0)} ns` : ns < 1e6 ? `${num(ns / 1000, ns < 1e4 ? 3 : ns < 1e5 ? 2 : 1, 0)} µs` : `${num(ns / 1e6, 3, 0)} ms`; },
+  span(ns) { return ns < 1000 ? `${num(ns, ns < 10 ? 1 : 0, 0)} ns` : ns < 1e6 ? `${num(ns / 1000, ns < 1e4 ? 3 : ns < 1e5 ? 2 : 1, 0)} µs` : `${num(ns / 1e6, 3, 0)} ms`; },
   limit(q) { return this.span(q.ns); },
   talk(live) {
     const r = this.r; if (!r) return;
@@ -809,9 +854,10 @@ const stage = {
     $('pulls').hidden = !this.sel;
     if (this.sel && !this.pin) {
       const near = r.judged.filter(q => q.x === this.sel.t || q.y === this.sel.t), n = this.sel.net, moved = this.sel.t - this.sel.org;
-      const bad = near.find(q => q.verdict === 2) || near.find(q => q.verdict === 0) || near[0];
+      const bad = (this.patches.length && this.ruled) || near.find(q => q.verdict === 2) || near.find(q => q.verdict === 0) || near[0];
       text = `${this.label(n.name)} edge${moved ? `, pulled ${this.time(Math.abs(moved))} ${moved < 0 ? 'earlier' : 'later'}` : ` at ${this.time(this.sel.t)}`}. `;
       text += bad ? this.explain(bad) : 'No rule judged this edge.';
+      if (sum[2] > 1) text += ` ${sum[2] === 2 ? 'One more interval breaks' : `${sum[2] - 1} more intervals break`} a rule.`;
     } else if (j) text = this.explain(j);
     else {
       let last = null;
@@ -828,7 +874,7 @@ const stage = {
   },
   time(c) { return this.span(c * NS); },
   explain(j) {
-    const q = this.rules[j.row], got = j.y - j.x, about = q.doc && !/row \d|gdBit|TSS|FES/.test(q.doc) ? q.doc : q.plain, more = q.kind === 'min' ? 'least' : 'most';
+    const q = this.rules[j.row], got = j.y - j.x, about = q.doc && !/row \d|gdBit|TSS|FES/.test(q.doc) ? q.doc.replace(/\brun\b/, 'level') : q.plain, more = q.kind === 'min' ? 'least' : 'most';
     const what = `${card(j.verdict)}<i>${about[0].toUpperCase() + about.slice(1)}</i>, from ${this.end(q, 'from')} to ${this.end(q, 'to')}: `, rule = `must be at ${more} ${this.limit(q)}`;
     if (j.flags & 32) return `${what}longer than the chip’s clock can hold; ${rule}. That settles it.`;
     if (j.verdict) return `${what}${this.time(got)}, ${rule}.`;
@@ -838,7 +884,7 @@ const stage = {
     return `${what}${this.time(got)}, ${rule}. Inside the margin that this bus needs, with its slow edges${from ? `: only ${q.kind === 'min' ? 'from' : 'up to'} ${this.span(from)} is it certain to pass` : ''}.`;
   },
   follow() {  // the line of each program that runs at the cursor
-    const t = clamp(Math.floor(this.head), 0, this.r.n - 1), v = this.r.pcs[t];
+    const about = this.pin || (!this.playing && this.ruled), t = clamp(Math.floor(about ? about.at : this.head), 0, this.r.n - 1), v = this.r.pcs[t];
     [[0, 'rcode', v & 0x7fff], [1, 'pcode', v >>> 16 & 0x7fff]].forEach(([e, id, pc]) => {
       const ln = this.s.lines[e][pc], pre = $(id);
       if (ln === undefined || ln === this.lit[e]) return;
@@ -1031,7 +1077,7 @@ const die = {
     let last = 0;
     const step = now => {
       if (!this.playing) return;
-      if (last) this.head += (now - last) / 1000 * this.rate;
+      if (last) this.head += Math.min(now - last, 100) / 1000 * this.rate;
       last = now;
       if (this.head >= this.r.offsets.length - 2) this.head = this.first;
       this.draw(); requestAnimationFrame(step);
@@ -1055,8 +1101,9 @@ const die = {
     for (const e of ['referee', 'player']) {
       const [px, py, w, h] = box(...d.sram[e], 236.8, 191.34);
       g.strokeStyle = 'rgb(255 255 255 / 55%)'; g.lineWidth = 1; g.strokeRect(px + .5, py + .5, w - 1, h - 1);
-      label(e === 'referee' ? (up ? 'Referee’s' : 'Referee’s program') : up ? 'Player’s' : 'Player’s program', px + 9, py + (small ? 18 : 24), small ? 12 : 15);
-      if (up) label('program', px + 9, py + 33, 12);
+      const own = e === 'referee' ? 'Referee’s' : 'Player’s', thin = w < 140;
+      label(thin ? own : own + ' program', px + 9, py + (small ? 18 : 24), small ? 12 : 15);
+      if (thin) label('program', px + 9, py + 33, 12);
       if (!r || small) continue;
       const n = e === 'referee' ? 0 : 1, pc = r.pcs[t] >>> 16 * n & 0x7fff, ln = this.s.lines[n][pc], txt = this.s.text[n];
       g.save(); g.beginPath(); g.rect(px, py, w - 6, h); g.clip();

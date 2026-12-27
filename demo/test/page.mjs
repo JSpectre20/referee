@@ -94,7 +94,11 @@ async function drag(p, q, dx) {
     await p.waitForFunction(() => stage.r.judged.some(j => j.verdict === 2) || /cannot be sure/.test(document.getElementById('line').innerText), null, { timeout: 15000 });
     const b = await p.evaluate(() => stage.r.judged.filter(j => j.verdict === 2).length);
     check(b || ['hdlc', 'qspi'].includes(id), `${id}: broken on request, ${b} violation(s)`);
-    await p.evaluate(() => { stage.patches = []; stage.sel = null; stage.again(true); }); await p.waitForTimeout(250);
+    if (b) check(await p.evaluate(() => {  // the headline, the sentence and the colour tell the same story
+      const j = stage.ruled, q = stage.rules[j.row], off = Math.abs((j.y - j.x) * NS - q.ns), line = document.getElementById('line').innerText, head = document.getElementById('rref').innerText;
+      return head.includes(stage.span(+off.toPrecision(2))) && line.includes(stage.limit(q)) && line.includes(stage.time(j.y - j.x)) && document.getElementById('speak').dataset.verdict === '2';
+    }), `${id}: ${(await text(p, '#rref')).split('\n').pop()}`);
+    await p.click(b ? '#undo' : '#fit'); await p.waitForTimeout(250);
     if (['i2c', 'ws2812', 'qspi', 'dynamixel', 'can'].includes(id)) await p.shot('p-' + id);
   }
   await p.click('#p-spi'); await settle('spi');
@@ -114,6 +118,41 @@ async function drag(p, q, dx) {
   await p.waitForTimeout(1200); await p.click('#p-spi'); await p.waitForTimeout(3000); await p.shot('playing');
   await p.locator('#layout').scrollIntoViewIfNeeded(); await p.waitForTimeout(800); await p.click('#p-ps2'); await p.waitForTimeout(900);
   check(!p.errors.length, 'switching and pressing while it plays: no errors ' + p.errors);
+}
+{ // what a tester found on 27 December: each stays fixed
+  const p = await open(1440, 900), v = () => p.evaluate(() => stage.r && stage.r.judged.filter(j => j.verdict === 2).length), settle = () => p.waitForFunction(() => stage.r && !stage.fresh && !stage.drag && !stage.trying, null, { timeout: 15000 });
+  await p.locator('.stage').scrollIntoViewIfNeeded(); await settle(); await p.waitForTimeout(300);
+  await p.dblclick('#break'); await p.waitForTimeout(1500); check(await v() > 0, 'a double click on Break breaks it once');
+  await p.click('#undo'); await p.waitForTimeout(400);
+  for (const then of ['#p-spi', '#undo', '#says-in']) {
+    if (then !== '#p-spi') { await p.click('#p-uart'); await settle(); }
+    await p.click('#break'); await p.waitForFunction(() => stage.patches.length, null, { timeout: 5000 }); await p.waitForTimeout(150);
+    if (then === '#says-in') await p.fill(then, 'Hello'); else await p.click(then);
+    await p.waitForTimeout(900); await settle();
+    check(await p.evaluate(() => !stage.drag && !stage.patches.length && !document.getElementById('speak').dataset.verdict), `${then} in the middle of a break leaves a clean stage`);
+  }
+  check(!p.errors.length, 'no errors ' + p.errors);
+  const at = async (hash, w = 1440, h = 900, more = {}) => { const q = await open(w, h, { reducedMotion: 'reduce', ...more }, hash); await q.waitForFunction(() => stage.r && !stage.fresh, null, { timeout: 15000 }); await q.waitForTimeout(500); return q; };
+  let q = await at('#can?pull=can.16242.16479');
+  check(await q.evaluate(() => document.getElementById('speak').dataset.verdict === 'none' && !stage.r.judged.some(j => j.verdict !== 1)), 'fewer intervals to judge is not called a verdict: ' + (await text(q, '#rref')).split('\n').pop());
+  q = await at('#usb_ls?pull=D%2B.7374.7450'); check(await q.evaluate(() => stage.patches.length === 1 && location.hash.includes('usb_ls')), 'a USB link keeps its pull');
+  q = await at('#uart?pull=TX.5742.6162_TX.5221.6092'); check(await q.evaluate(() => stage.edges.TX.includes(6162) || stage.patches.length === 2), 'two pulls close together');
+  await q.evaluate(() => { stage.patches = [{ net: 'TX', from: 5742, to: 6162 }, { net: 'TX', from: 5221, to: 6092 }]; stage.again(true); }); await q.waitForTimeout(400);
+  check(await q.evaluate(() => stage.edges.TX.includes(6162) && stage.edges.TX.includes(6092)), 'pulls that pass each other’s old places both hold');
+  q = await at('#ws2812?say=FFFFFF-000000'); check(await q.evaluate(() => /LED 1: red FF, green FF, blue FF/.test(stage.text.map(t => t[2]).join()) && stage.typed === 'ffffff-000000'), 'colours come with the address');
+  for (const bad of ['#pulse=1.2.3,250', '#pulse=abc', '#pulse=300,99999', '#uart?say=%F0%9F%98%80&pull=TX.1.99999999_X.2.3_TX.x.y', '#i2c?say=zz', '#uart?say=' + 'a'.repeat(5000), '#%00<img src=x onerror=alert(1)>']) {
+    q = await at(bad); check(!q.errors.length && await q.evaluate(() => !document.body.innerText.includes('NaN') && call.i >= 14 && call.i <= 80 && !document.querySelector('img')), 'a bad address does no harm: ' + bad.slice(0, 60) + ' ' + q.errors); await q.context().close();
+  }
+  for (const h of ['#pulse=500,250', '#pulse=300,500']) { q = await at(h, 390, 844, { hasTouch: true });
+    check(await q.evaluate(() => [...document.querySelectorAll('#wire .ring')].every(r => { const b = r.getBoundingClientRect(); return b.left >= 0 && b.right <= innerWidth; })), h + ' on a phone: both handles on the screen'); }
+  // a finger that scrolls does not edit; one that moves sideways does
+  q = await at('#uart', 390, 844, { hasTouch: true, isMobile: true });
+  const cdp = await q.context().newCDPSession(q), edge = await q.evaluate(() => { const b = document.getElementById('scope').getBoundingClientRect(), [t, u] = stage.lane(0), e = stage.edges.TX.find(x => stage.x(x) > stage.gut + 60); return [b.left + stage.x(e), b.top + (t + u) / 2]; });
+  const swipe = async (dx, dy) => { const f = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }); await f('touchStart', ...edge); for (let k = 1; k <= 10; k++) { await f('touchMove', edge[0] + dx * k / 10, edge[1] + dy * k / 10); await q.waitForTimeout(16); } await f('touchEnd'); await q.waitForTimeout(500); };
+  const y0 = await q.evaluate(() => scrollY); await swipe(12, -170);
+  check(await q.evaluate(y => scrollY !== y && !stage.patches.length, y0), 'a finger that scrolls over the waves changes nothing');
+  await q.evaluate(y => scrollTo(0, y), y0); await q.waitForTimeout(300); await swipe(24, 2);
+  check(await q.evaluate(() => stage.patches.length === 1), 'a finger that moves an edge sideways pulls it'); check(!q.errors.length, 'no errors ' + q.errors);
 }
 for (const [w, h] of [[1920, 1080], [1024, 768], [820, 1180], [390, 844], [360, 640]]) {
   const p = await open(w, h, { reducedMotion: 'reduce', hasTouch: w < 900 });
