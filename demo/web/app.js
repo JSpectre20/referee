@@ -4,7 +4,8 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const NS = 1000 / 60;  // one clock tick in nanoseconds
-const INK = '#121315', SOFT = '#5b5f66', HAIR = '#d5d8db', STRIP = '#eef0f1';
+const INK = '#14171c', SOFT = '#59606a', HAIR = '#d5d8db', STRIP = '#f0f2f5';
+const MONO = '"Martian Mono"';
 const COLOR = ['#ffcb05', '#16c3a0', '#ff5038'], WORD = ['Can’t tell', 'Pass', 'Violation'];
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -68,19 +69,20 @@ function broken(e) {
   console.error(e);
   const up = document.documentElement.dataset.ready;
   $('fail').hidden = false;
-  $('fail').textContent = up ? `The simulated chip stopped: ${e.message}. Reload the page to start it again.`
-    : `The simulated chip did not start: ${e.message}. So there are no answers on this page. It needs WebAssembly and a browser from 2023 or later (Chrome 80, Firefox 113, Safari 16.4).`;
-  if (!up && !call.told) for (const id of ['says', 'other']) $(id).textContent = 'No answer: the chip did not start.';
+  $('fail').textContent = up ? `The simulator stopped: ${e.message}. Reload the page to restart it.`
+    : `The simulator did not start: ${e.message}. So there are no verdicts on this page. It needs WebAssembly and a browser from 2023 or later (Chrome 80, Firefox 113, Safari 16.4).`;
+  if (!up && !call.told) { $('says').textContent = 'No verdict: the simulator did not start.'; for (const id of ['other', 'othersub']) $(id).textContent = ''; }
 }
 setTimeout(() => {
   if (document.documentElement.dataset.ready || !$('fail').hidden) return;
-  $('fail').hidden = false; $('fail').textContent = 'Still starting the simulated chip. No answer on this page counts until it has.';
+  $('fail').hidden = false; $('fail').textContent = 'The simulator is still starting. There are no verdicts until it runs.';
 }, 10000);
 addEventListener('keydown', () => { document.documentElement.dataset.keys = '1'; }, true);
 addEventListener('pointerdown', () => { delete document.documentElement.dataset.keys; }, true);
 const seen = (node, run, margin = '0px') => new IntersectionObserver((es, o) => { if (es.some(e => e.isIntersecting)) { o.disconnect(); run(); } }, { rootMargin: margin }).observe(node);
 
-// a small referee's card: colour, and a sign for those who cannot see it
+// a verdict in a line of text: its color, and a sign for those who cannot see it
+function badge(e, v) { if (v === null || v === undefined || v === 'none') { delete e.dataset.verdict; e.textContent = v === 'none' ? 'No verdict' : ''; } else { e.dataset.verdict = v; e.textContent = WORD[v]; } }
 const SIGN = ['M5.2 7.4c0-3.3 4.9-3.2 4.9-.3 0 2-2.5 2.1-2.5 4.2M7.6 14v1.6', 'M3.8 10.6l2.8 3 4.8-6.6', 'M4.2 6.6l6.6 7M10.8 6.6l-6.6 7'];
 function card(v) {
   const sign = SIGN[v];
@@ -101,31 +103,19 @@ const call = {
     this.judge = latest(a => chip.ask('pulse', a), (r, a) => this.answer(r, a));
     this.paint = latest(a => chip.ask('zones', a), z => { this.zones = z.map(([w, v]) => [w * NS, v]); this.draw(); });
     this.build();
-    addEventListener('resize', () => { this.fitWord(); this.draw(); });
+    addEventListener('resize', () => this.draw());
     addEventListener('hashchange', () => { const q = this.read(); if (q && location.hash !== this.here) { this.touch(); this.i = this.index(q[1]); this.zone(); this.set(q[0]); } });
     this.draw(); this.zone();
-    if (calm.matches || m) this.set(target); else this.enter(target);
+    this.set(target);
   },
   read() {  // a pulse and a rule in the address
     const m = /^#pulse=(\d+(?:\.\d+)?),(\d+)$/.exec(location.hash);
     if (m) this.here = location.hash;
     return m && [clamp(+m[1], SHORTEST, LONGEST), +m[2]];
   },
-  touch() { this.touched = true; $('word').setAttribute('aria-live', 'polite'); },  // (the entrance is not read out)
+  touch() { this.touched = true; $('word').setAttribute('aria-live', 'polite'); },  // (what the page opens with is not read out)
   index(ns, most = MOST) { return clamp(Math.round((ns - this.data.limits[0].ns) / 5), (LEAST - 100) / 5, Math.floor((most - 100) / 5)); },
   zone() { this.paint({ limit: this.i, from: 1.5, to: 37, step: 0.125 }); },
-  enter(target) {  // the one entrance: too short, long enough, and back to where nobody can tell
-    this.set(target, true);
-    const way = [[.9, target], [1.7, 158], [2.3, 158], [3.4, 392], [3.9, 392], [4.9, target]], t0 = performance.now();
-    const step = now => {
-      if (this.touched) return;
-      const t = (now - t0) / 1000, k = way.findIndex(q => q[0] > t);
-      if (k < 0) return this.set(target, true);
-      if (k > 0) { const [ta, a] = way[k - 1], [tb, b] = way[k], x = (t - ta) / (tb - ta); this.set(a + (b - a) * x * x * (3 - 2 * x), true); }
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  },
   set(w, quiet) {
     this.w = Math.round(clamp(w, SHORTEST, this.held ? this.held.w : LONGEST) * 10) / 10;
     this.draw();
@@ -140,16 +130,12 @@ const call = {
   },
   answer(r, a) {
     const lim = this.data.limits[a.limit].ns, d = a.w - lim, v = r.verdict;
-    if (v !== this.v || !this.told) {
-      this.v = v;
-      $('call').dataset.verdict = v;
-      document.querySelector('meta[name=theme-color]').content = COLOR[v];
-      this.fitWord();
-    }
-    this.told = true;
+    this.v = v; this.told = true;
+    badge($('word'), v);
     const yes = r.samples * NS >= lim - 1e-6, right = yes === (d >= 0);
-    $('says').textContent = v ? ['', 'Certainly long enough.', 'Certainly too short.'][v] : a.w < 100 ? 'So short, it may be a spike.' : Math.abs(d) < NS ? 'Too close to call.' : 'Inside its safety margin.';
-    $('other').textContent = `${yes ? 'Long enough.' : 'Too short.'} ${right ? 'Correct.' : 'Wrong!'}`;
+    $('says').textContent = v === 1 ? `Certain: at least ${lim} ns` : v === 2 ? `Certain: under ${lim} ns` : a.w < 100 ? 'Too short to rule out a glitch' : 'Inside the guard band: could be on either side';
+    $('other').textContent = `${yes ? 'Pass' : 'Violation'}${right ? '' : ' (wrong)'}`;
+    $('othersub').textContent = `${r.samples} samples × 16.7 ns = ${num(r.samples * NS)} ns`;
     if (this.touched && !a.quiet) {
       if (this.lastw !== a.w || this.lasti !== a.limit) {
         this.tried = (this.tried || 0) + 1; this.fouls = this.fouls || [0, 0];
@@ -157,24 +143,8 @@ const call = {
         if (!right) this.fouls[1]++;
       }
       this.lastw = a.w; this.lasti = a.limit;
-      if (this.tried > 2) $('dare').innerHTML = `<b>Can you catch it out?</b> ${num(this.tried)} pulses so far. Wrong: Referee <b>${this.fouls[0]}</b>, the yes-or-no checker <b>${this.fouls[1]}</b>.${this.fouls[1] || this.tried < 9 ? '' : ` Try just under ${lim} ns.`}`;
+      if (this.tried > 2) $('dare').innerHTML = `${num(this.tried)} pulses tried. Wrong verdicts: Referee <b>${this.fouls[0]}</b>, binary checker <b>${this.fouls[1]}</b>.${this.fouls[1] || this.tried < 9 ? '' : ` Try a pulse just under ${lim} ns.`}`;
       clearTimeout(this.later); this.later = setTimeout(() => { this.here = `#pulse=${num(a.w, 1, 0)},${lim}`; history.replaceState(null, '', this.here); }, 400);
-    }
-  },
-  fitWord() {
-    if (this.v === null) return;
-    // Every word is set as wide as the line allows, on the same height: narrow letters for a long word, broad ones for a
-    // short one. On an upright screen, one word a line.
-    const p = $('word'), up = innerWidth < innerHeight * .95 && innerWidth < 1000, room = p.clientWidth;
-    p.style.fontSize = ''; p.classList.toggle('two', up);
-    p.replaceChildren(...(up ? WORD[this.v].split(' ') : [WORD[this.v]]).map(t => html('span', { textContent: t })));
-    const base = parseFloat(getComputedStyle(p).fontSize);
-    for (const s of p.children) {
-      let lo = 62, hi = 125;
-      for (let k = 0; k < 7; k++) { const mid = (lo + hi) / 2; s.style.fontStretch = mid + '%'; s.offsetWidth > room ? hi = mid : lo = mid; }
-      s.style.fontStretch = lo + '%';
-      if (s.offsetWidth > room) s.style.fontSize = base * room / s.offsetWidth + 'px';
-      s.style.marginLeft = { C: '-.03em', P: '-.078em', V: '0', T: '-.012em' }[s.textContent[0].toUpperCase()];
     }
   },
   x(t) { return this.x0 + t * this.k; },
@@ -200,7 +170,7 @@ const call = {
       });
     };
     grab(this.g.end, 'End of the pulse, nanoseconds', () => this.w, w => this.set(w));
-    grab(this.g.rule, 'Shortest allowed pulse, nanoseconds', () => this.limit, w => this.setLimit(w));
+    grab(this.g.rule, 'Minimum pulse width, nanoseconds', () => this.limit, w => this.setLimit(w));
   },
   draw() {
     const svg = $('wire'), W = svg.clientWidth, H = svg.clientHeight, g = this.g, small = W < 700;
@@ -209,14 +179,14 @@ const call = {
     // a phone shows 430 ns, and more only when this pulse or this rule needs it: the picture gives way, never the numbers
     const need = (ns, px) => (ns + lead) / (1 - px / W) - lead;
     const span = !small ? 620 : this.held ? this.held.span : Math.max(430, need(this.w, 27), need(this.limit, 67));
-    $('truth').textContent = Math.abs(off) < .05 ? 'Exactly long enough.' : `${off < 0 ? 'Too short' : 'Long enough'} by ${num(Math.abs(off), Math.abs(off) < 10 ? 1 : 0, 0)} ns.`;
-    if ($('rule')) $('rule').textContent = this.limit;
+    $('truth').textContent = `${num(this.w, Math.abs(off) < 1 ? 1 : 0, 0)} ns, ${off < 0 ? 'too short' : 'in spec'}`;
+    $('truthsub').textContent = Math.abs(off) < .05 ? `Exactly the ${this.limit} ns minimum` : `${num(Math.abs(off), Math.abs(off) < 10 ? 1 : 0, 0)} ns ${off < 0 ? 'under' : 'over'} the ${this.limit} ns minimum`;
     this.k = W / (span + lead); this.x0 = lead * this.k;
     this.room = { span, w: Math.min(LONGEST, span - 26 / this.k), limit: Math.min(MOST, span - 66 / this.k) };
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     for (const k in g) g[k].replaceChildren();
-    const zh = small ? 30 : 38, floor = H - zh - 24, hi = 58, xr = this.x(0), xf = this.x(this.w), xl = this.x(this.limit);
-    // clock ticks, the chip's looks
+    const zh = small ? 26 : 30, floor = H - zh - 24, hi = 58, xr = this.x(0), xf = this.x(this.w), xl = this.x(this.limit);
+    // clock edges, where the chip samples
     let d = '';
     for (let t = -0.25 * NS - Math.ceil(lead / NS) * NS; t < span; t += NS) if (this.x(t) >= 0) d += `M${this.x(t).toFixed(1)} ${H - zh - 7}v7`;
     el('path', { d, stroke: INK, 'stroke-width': 1, opacity: .45 }, g.ticks);
@@ -227,35 +197,35 @@ const call = {
       while (b < z.length && z[b][1] === z[a][1]) b++;
       const xa = a ? this.x(z[a][0]) : this.x(0), xb = b < z.length ? this.x(z[b][0]) : W;
       el('rect', { x: xa, y: H - zh, width: Math.max(0, xb - xa), height: zh, fill: COLOR[z[a][1]] }, g.zones);
-      if (xb - xa > 74) el('text', { x: xa + 10, y: H - zh / 2 + 5, 'font-size': small ? 13 : 15, 'font-weight': 640, fill: INK }, g.zones).textContent = WORD[z[a][1]];
+      if (xb - xa > (small ? 62 : 74)) el('text', { x: xa + (small ? 7 : 10), y: H - zh / 2 + 4.8, 'font-size': small ? 12.5 : 14, 'font-weight': 600, fill: INK }, g.zones).textContent = WORD[z[a][1]];
       a = b;
     }
     // the rule
     el('path', { d: `M${xl} 34V${H - zh}`, stroke: INK, 'stroke-width': 1.5, 'stroke-dasharray': '5 5' }, g.rule);
-    const tag = el('g', {}, g.rule), label = el('text', { x: xl, y: 24, 'text-anchor': 'middle', 'font-size': small ? 14 : 15, 'font-weight': 600, fill: INK }, tag);
-    label.textContent = `at least ${this.limit} ns`;
-    const lw = small ? 118 : 128;
-    tag.insertBefore(el('rect', { class: 'ring', x: xl - lw / 2, y: 5, width: lw, height: 29, fill: '#fff', stroke: INK, 'stroke-width': 1.5 }), label);
+    const tag = el('g', {}, g.rule), label = el('text', { x: xl, y: 24, 'text-anchor': 'middle', 'font-size': small ? 12.5 : 13.5, 'font-weight': 520, 'font-family': MONO, fill: INK }, tag);
+    label.textContent = `min ${this.limit} ns`;
+    const lw = small ? 106 : 118;
+    tag.insertBefore(el('rect', { class: 'ring', x: xl - lw / 2, y: 5, width: lw, height: 29, rx: 5, fill: '#fff', stroke: INK, 'stroke-width': 1.2 }), label);
     el('rect', { x: xl - lw / 2 - 6, y: 0, width: lw + 12, height: 44, fill: 'transparent' }, g.rule);
     // the wire
-    el('path', { d: `M-5 ${floor}H${xr}V${hi}H${xf}V${floor}H${W + 5}`, fill: 'none', stroke: INK, 'stroke-width': small ? 5 : 7, 'stroke-linejoin': 'miter' }, g.wave);
+    el('path', { d: `M-5 ${floor}H${xr}V${hi}H${xf}V${floor}H${W + 5}`, fill: 'none', stroke: INK, 'stroke-width': small ? 2.6 : 3, 'stroke-linejoin': 'miter' }, g.wave);
     // how long it is
     const mid = (xr + xf) / 2, ny = hi + (floor - hi) * .56;
-    const fs = small ? 34 : 52, tw = fs * 3.1, inside = xf - xr > tw + (small ? 34 : 40);
+    const fs = small ? 23 : 32, tw = fs * 4.1, inside = xf - xr > tw + (small ? 34 : 40);
     let nx = mid - (small ? 10 : 0);
     if (Math.abs(nx - xl) < tw / 2 + 12) {  // not across the rule: beside it, on the roomier side
       const l = xl - tw / 2 - 14, r = xl + tw / 2 + 14, okL = l - tw / 2 > xr + 8, okR = r + tw / 2 < xf - 26;
       if (okL || okR) nx = okL && (!okR || nx <= xl) ? l : r;
     }
-    el('text', { x: inside ? nx : xf + 32, y: ny, 'text-anchor': inside ? 'middle' : 'start', 'font-size': fs, 'font-weight': 700, 'letter-spacing': '-.01em', fill: INK, stroke: '#fff', 'stroke-width': 12, 'paint-order': 'stroke' }, g.size).textContent = `${num(this.w, Math.abs(off) < 1 ? 1 : 0, 0)} ns`;
+    el('text', { x: inside ? nx : xf + 32, y: ny, 'text-anchor': inside ? 'middle' : 'start', 'font-size': fs, 'font-weight': 560, 'font-family': MONO, 'letter-spacing': '-.04em', fill: INK, stroke: '#fff', 'stroke-width': 10, 'paint-order': 'stroke' }, g.size).textContent = `${num(this.w, Math.abs(off) < 1 ? 1 : 0, 0)} ns`;
     // its end, to be pulled
     const cy = (hi + floor) / 2;
     el('path', { d: `M${xf} ${floor}V${H - zh}`, stroke: INK, 'stroke-width': 1.5 }, g.end);
     el('path', { d: `M${xf - 7} ${H - zh - 9}h14l-7 9z`, fill: INK }, g.end);
     el('rect', { x: xf - 26, y: hi - 10, width: 52, height: floor - hi + 40, fill: 'transparent' }, g.end);
-    el('circle', { class: 'ring', cx: xf, cy, r: 21, fill: INK, stroke: '#fff', 'stroke-width': 3 }, g.end);
-    el('path', { d: `M${xf - 5} ${cy - 6}l-6 6 6 6M${xf + 5} ${cy - 6}l6 6-6 6`, fill: 'none', stroke: '#fff', 'stroke-width': 2.4 }, g.end);
-    if (!this.touched && W - xf > 100 && (xl < xf + 22 || xl > xf + 100)) el('text', { x: xf + 29, y: cy + 5, 'font-size': 15, 'font-weight': 640, fill: INK }, g.end).textContent = 'Drag me';
+    el('circle', { class: 'ring', cx: xf, cy, r: 17, fill: INK, stroke: '#fff', 'stroke-width': 3 }, g.end);
+    el('path', { d: `M${xf - 4} ${cy - 5}l-5 5 5 5M${xf + 4} ${cy - 5}l5 5-5 5`, fill: 'none', stroke: '#fff', 'stroke-width': 2 }, g.end);
+    if (!this.touched && W - xf > 100 && (xl < xf + 22 || xl > xf + 100)) el('text', { x: xf + 25, y: cy + 5, 'font-size': 14, 'font-weight': 520, fill: SOFT }, g.end).textContent = 'Drag';
     const aria = (n, v, a, b) => { n.setAttribute('aria-valuenow', Math.round(v)); n.setAttribute('aria-valuemin', a); n.setAttribute('aria-valuemax', b); n.setAttribute('aria-valuetext', `${Math.round(v)} nanoseconds`); };
     aria(g.end, this.w, SHORTEST, LONGEST); aria(g.rule, this.limit, LEAST, MOST);
   },
@@ -296,7 +266,7 @@ const twins = {
     if (!W) return;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     b.replaceChildren();
-    const edge = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--edge-px')) || Math.min(72, Math.max(18, W * .044)), left = small ? 14 : edge, right = small ? 14 : edge + 268;
+    const left = small ? 14 : 28, right = small ? 14 : 262;
     this.n = 17.6;
     this.k = (W - left - right) / (this.n + 1.2);
     const x = t => left + (t + 1.2) * this.k, rows = small ? [72, 208] : [62, 212], h = small ? 62 : 84;
@@ -306,21 +276,21 @@ const twins = {
     let d = '';
     for (let t = -1; t <= 17; t++) d += `M${x(t)} ${rows[0] - 22}V${rows[1] + h + 12}`;
     el('path', { d, stroke: INK, 'stroke-width': 1, opacity: .22 }, b);
-    el('text', { x: left, y: H - 14, 'font-size': 15, fill: INK }, b).textContent = small ? 'Rule: 250 ns or more. Lines: the chip looks.' : 'The rule: high for at least 250 ns. Each line is one look, 16.7 ns apart.';
+    el('text', { x: left, y: H - 14, 'font-size': 14, fill: SOFT }, b).textContent = small ? 'Limit: min 250 ns. Lines: sampling edges.' : 'Limit: high for at least 250 ns. Vertical lines are sampling edges, 16.7 ns apart.';
     this.p.forEach(([r, f], k) => {
       const y = rows[k], lo = y + h, ns = (f - r) * NS, ok = ns >= 250 - 1e-9;
-      el('path', { d: `M${x(-1.2)} ${lo}H${x(r)}V${y}H${x(f)}V${lo}H${x(this.n)}`, fill: 'none', stroke: INK, 'stroke-width': small ? 4 : 5.5 }, b);
-      looks[k].forEach((v, i) => el('circle', { cx: x(i - 1), cy: v ? y : lo, r: small ? 4.2 : 7, fill: v ? INK : '#fff', stroke: INK, 'stroke-width': small ? 1.8 : 2.5 }, b));
+      el('path', { d: `M${x(-1.2)} ${lo}H${x(r)}V${y}H${x(f)}V${lo}H${x(this.n)}`, fill: 'none', stroke: INK, 'stroke-width': small ? 2.4 : 2.8 }, b);
+      looks[k].forEach((v, i) => el('circle', { cx: x(i - 1), cy: v ? y : lo, r: small ? 3.8 : 5, fill: v ? INK : '#fff', stroke: INK, 'stroke-width': small ? 1.6 : 1.8 }, b));
       const n = looks[k].filter(Boolean).length, tx = small ? left : W - right + 26, ty = small ? y - 32 : y + 14;
-      const t1 = el('text', { x: tx, y: ty, 'font-size': small ? 16 : 20.5, 'font-weight': 660, fill: INK }, b);
-      t1.textContent = `${'AB'[k]}: ${num(ns, 1)} ns, ${ok ? 'long enough' : 'too short'}`;
-      if (!small) el('text', { x: tx, y: ty + 25, 'font-size': 16, fill: INK }, b).textContent = `High at ${n} looks`;
+      const t1 = el('text', { x: tx, y: ty, 'font-size': small ? 14.5 : 16.5, 'font-weight': 620, fill: INK }, b);
+      t1.textContent = `Pulse ${'AB'[k]}: ${num(ns, 1)} ns, ${ok ? 'in spec' : 'too short'}`;
+      if (!small) el('text', { x: tx, y: ty + 25, 'font-size': 14.5, fill: SOFT }, b).textContent = `${n} high samples`;
       if (this.v[k] !== null) {
         const c = this.v[k], cx = small ? W - 14 - 118 : tx, cy = small ? ty - 16 : ty + 40;
-        const k2 = small ? 1.05 : 1.45, cg = el('g', { transform: `translate(${cx} ${cy}) scale(${k2})` }, b);
+        const k2 = small ? .95 : 1.15, cg = el('g', { transform: `translate(${cx} ${cy}) scale(${k2})` }, b);
         el('rect', { width: 15, height: 20, rx: 2.6, fill: COLOR[c] }, cg);
         el('path', { d: SIGN[c], fill: 'none', stroke: INK, 'stroke-width': 1.9 }, cg);
-        el('text', { x: cx + (small ? 22 : 31), y: cy + (small ? 16 : 21), 'font-size': small ? 15 : 18, 'font-weight': 640, fill: INK }, b).textContent = WORD[c];
+        el('text', { x: cx + (small ? 20 : 25), y: cy + (small ? 14.5 : 17), 'font-size': small ? 14 : 16, 'font-weight': 620, fill: INK }, b).textContent = WORD[c];
       }
       this.p[k].forEach((t, e) => {
         const g = this.hands[2 * k + e], cy = y + h / 2;
@@ -328,22 +298,23 @@ const twins = {
         el('rect', { x: x(t) - 22, y: y - 8, width: 44, height: h + 16, fill: 'transparent' }, g);
         el('circle', { class: 'ring', cx: x(t), cy, r: small ? 10 : 12, fill: '#fff', stroke: INK, 'stroke-width': 2.5 }, g);
         el('path', { d: `M${x(t) - 2.5} ${cy - 3.5}l-3.5 3.5 3.5 3.5M${x(t) + 2.5} ${cy - 3.5}l3.5 3.5-3.5 3.5`, fill: 'none', stroke: INK, 'stroke-width': 1.8 }, g);
-        g.setAttribute('aria-valuemin', e ? 0 : -15); g.setAttribute('aria-valuemax', 285); g.setAttribute('aria-valuenow', num(t * NS, 1)); g.setAttribute('aria-valuetext', `${num(t * NS, 1)} nanoseconds after the first look`);
+        g.setAttribute('aria-valuemin', e ? 0 : -15); g.setAttribute('aria-valuemax', 285); g.setAttribute('aria-valuenow', num(t * NS, 1)); g.setAttribute('aria-valuetext', `${num(t * NS, 1)} nanoseconds after the first sampling edge`);
       });
     });
     const ok = this.p.map(([r, f]) => (f - r) * NS >= 250 - 1e-9), n = looks.map(l => l.filter(Boolean).length), v = this.v;
     $('twinsay').textContent = n[0] === n[1]
-      ? !same ? `Both are high at ${n[0]} looks, not the same ones. How long they were is still anybody’s guess.` : ok[0] !== ok[1] ? 'The same looks, and only one pulse is long enough. Whoever must answer yes or no is wrong about one of them. Referee has a third answer.'
-        : `Both are high at ${n[0]} looks. Drag an end: until a dot changes, no checker with this clock can notice.`
-      : v[0] || v[1] ? `${n[0]} looks against ${n[1]}. ${v[0] && v[1] ? 'Both are' : 'One is'} far enough from the rule to be certain.`
-        : `${n[0]} looks against ${n[1]}: the chip sees the difference, but both are still inside its margin. Drag further.`;
+      ? !same ? `Both have ${n[0]} high samples, at different clock edges. A sample count alone cannot tell which is longer.`
+        : ok[0] !== ok[1] ? 'Both pulses give exactly the same samples, but only one meets the limit. A checker that must answer pass or fail gets one of them wrong. Referee has a third verdict, Can’t tell, for a pulse whose true width could be on either side of the limit.'
+          : `Both have ${n[0]} high samples. Drag an edge: until a sample changes, no checker on this clock can see a difference.`
+      : v[0] || v[1] ? `${n[0]} samples against ${n[1]}. ${v[0] && v[1] ? 'Both are' : 'One is'} far enough from the limit for a certain verdict.`
+        : `${n[0]} samples against ${n[1]}: a visible difference, but both widths are still inside the guard band.`;
   },
 };
 
 // ------------------------------------------------------------------------------------------- 3. a thousand calls
 
 const race = {
-  lo: 130, hi: 480, bins: 35, n: 0, clocks: 0, needs: 15,  // needs: how many looks the yes-or-no checker wants to see high
+  lo: 130, hi: 480, bins: 35, n: 0, clocks: 0, needs: 15,  // needs: how many high samples the binary checker wants
   start() {
     this.b = Array.from({ length: this.bins }, () => ({ r: [0, 0, 0], looks: new Map() }));  // looks: count -> [pulses too short, pulses long enough]
     this.bad = 0; this.cant = 0;
@@ -357,13 +328,12 @@ const race = {
   tune(d) {
     this.needs = clamp(this.needs + d, 12, 19);
     $('needs').textContent = this.needs;
-    $('tuned').textContent = this.needs === 15 ? '15 looks of 16.7 ns are the 250 ns of the rule.' : this.needs > 15 ? 'A guard band: fewer faults slip through, and more good pulses are blamed.' : 'More forgiving: more faults slip through.';
     this.draw(); this.say(); this.tell();
   },
-  // [wrong answers of the chip, of the yes-or-no checker], and the second one's two kinds: faults let through, good pulses blamed
+  // [wrong answers of the chip, of the binary checker], and the second one's two kinds: faults let through, good pulses blamed
   get kind() { let through = 0, blamed = 0; for (const b of this.b) for (const [n, [short, long]] of b.looks) if (n >= this.needs) through += short; else blamed += long; return [through, blamed]; },
   get wrong() { const [a, b] = this.kind; return [this.bad, a + b]; },
-  tell() { $('told').textContent = `${num(this.n)} pulses judged. Referee: ${num(this.bad)} wrong, can’t tell ${num(this.cant)} times. Yes-or-no checker: ${num(this.wrong[1])} wrong.`; },
+  tell() { $('told').textContent = `${num(this.n)} pulses checked. Referee: ${num(this.bad)} wrong verdicts, ${num(this.cant)} can’t tell. Binary checker: ${num(this.wrong[1])} wrong verdicts.`; },
   async run(count) {
     if (this.busy) return;
     this.busy = true; for (const q of ['more', 'lots']) $(q).setAttribute('aria-disabled', 'true');  // (not "disabled": that would drop the keyboard's place)
@@ -398,10 +368,11 @@ const race = {
     this.tell();
   },
   say() {
-    const [a, b] = this.kind, wrong = a + b, some = (n, one, more) => `${num(n)} ${n === 1 ? one : more}`;
-    $('tallychip').innerHTML = `<b>${num(this.bad)}</b><strong>wrong from the Referee.</strong> ${this.n ? `It said can’t tell ${num(this.cant)} times.` : ''}`;
-    $('tallyother').innerHTML = `<b>${num(wrong)}</b><strong>wrong from the yes-or-no checker.</strong> ${wrong ? `${some(a, 'fault', 'faults')} let through, ${some(b, 'good pulse', 'good pulses')} blamed.` : ''}`;
-    $('total').textContent = this.n ? `${num(this.n)} pulses judged here, in your browser` : '';
+    const [a, b] = this.kind, some = (n, one) => `${num(n)} ${one}${n === 1 ? '' : 'es'}`;
+    $('tallychip').innerHTML = `<b>${num(this.bad)}</b><strong>wrong verdicts from the Referee</strong><br>${this.n ? `${num(this.cant)} can’t tell` : ''}`;
+    $('tallyother').innerHTML = `<b>${num(a + b)}</b><strong>wrong verdicts from the binary checker</strong><br>${this.n ? `${some(a, 'false pass')}, ${num(b)} false fail${b === 1 ? '' : 's'}` : ''}`;
+    $('total').textContent = this.n ? `${num(this.n)} pulses checked in this browser` : '';
+    $('tuned').textContent = `${this.needs} × 16.7 ns = ${num(this.needs * NS)} ns${this.needs === 15 ? ', the limit itself' : this.needs > 15 ? ', a guard band above the limit' : ', below the limit'}`;
   },
   draw() {
     const c = $('race'), W = c.clientWidth, H = c.clientHeight;
@@ -429,16 +400,16 @@ const race = {
     for (const y of [y1, y2]) { g.beginPath(); g.moveTo(0, y + .75); g.lineTo(W, y + .75); g.stroke(); }
     g.setLineDash([5, 5]); g.beginPath(); g.moveTo(x(250), 0); g.lineTo(x(250), y2); g.stroke(); g.setLineDash([]);
     g.fillStyle = INK; g.font = '640 16px Archivo';
-    // each chart's name, and what its colours mean
-    for (const [t, y, key] of [['Referee', 14, [['violation', COLOR[2]], ['can’t tell', COLOR[0]], ['pass', COLOR[1]]]], [`Yes from ${this.needs} looks`, y1 + 28, [['no', COLOR[2]], ['yes', COLOR[1]], ['wrong', INK]]]]) {
-      g.font = `640 ${small ? 15 : 16}px Archivo`;
+    // each chart's name, and what its colors mean
+    for (const [t, y, key] of [['Referee', 14, [['violation', COLOR[2]], ['can’t tell', COLOR[0]], ['pass', COLOR[1]]]], [small ? `Binary, ≥ ${this.needs}` : `Binary checker, ≥ ${this.needs} samples`, y1 + 28, [['violation', COLOR[2]], ['pass', COLOR[1]], ['wrong', INK]]]]) {
+      g.font = `620 ${small ? 13 : 15.5}px Archivo`;
       let x0 = g.measureText(t).width + (small ? 12 : 22);
       g.fillStyle = '#fff'; g.fillRect(0, y - 14, W, 19); g.fillStyle = INK; g.fillText(t, 0, y);
-      g.font = `500 ${small ? 13 : 14}px Archivo`;
-      for (const [word, col] of key) { g.fillStyle = col; g.fillRect(x0, y - 11, 12, 12); g.strokeStyle = INK; g.lineWidth = 1; g.strokeRect(x0 + .5, y - 10.5, 11, 11); g.fillStyle = INK; g.fillText(word, x0 + 17, y); x0 += 17 + g.measureText(word).width + (small ? 9 : 16); }
+      g.font = `480 ${small ? 11.5 : 14}px Archivo`;
+      for (const [word, col] of key) { g.fillStyle = col; g.fillRect(x0, y - 11, 12, 12); g.strokeStyle = INK; g.lineWidth = 1; g.strokeRect(x0 + .5, y - 10.5, 11, 11); g.fillStyle = INK; g.fillText(word, x0 + 17, y); x0 += 17 + g.measureText(word).width + (small ? 7 : 16); }
     }
     g.font = '500 14px Archivo'; g.textAlign = 'center';
-    for (const ns of small ? [150, 250, 350, 450] : [150, 200, 250, 300, 350, 400, 450]) g.fillText(ns === 250 ? '250 ns, the rule' : String(ns), x(ns), y2 + 22);
+    for (const ns of small ? [150, 250, 350, 450] : [150, 200, 250, 300, 350, 400, 450]) g.fillText(ns === 250 ? 'limit 250 ns' : String(ns), x(ns), y2 + 22);
     g.textAlign = 'left';
   },
 };
@@ -526,7 +497,7 @@ const stage = {
     item.setAttribute('aria-selected', 'true'); box.setAttribute('aria-activedescendant', 'p-' + id);
     if (item.offsetTop < box.scrollTop || item.offsetTop + item.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = item.offsetTop - 60;
     if (box.scrollWidth > box.clientWidth) box.scrollLeft = item.offsetLeft - 20;
-    $('pname').textContent = s.name; $('pwhat').textContent = `${s.what}. ${s.rate}, from a program of ${s.words[1]} words.`;
+    $('pname').textContent = s.name; $('pwhat').textContent = `${s.what}. ${s.rate}, ${s.words[1]}-word program.`;
     this.stop(); this.r = null;  // nothing to draw until the chip has run it
     this.base = this.asked = null;
     this.custom = null; this.turn++; this.hot = null; this.fresh = true; this.clear();
@@ -539,8 +510,8 @@ const stage = {
       $(pre).scrollTop = 0;
       $(file).textContent = e ? s.program : `made from ${s.contract}`;
     }
-    $('source').textContent = `The limits: ${s.source}.`;
-    $('skips').textContent = `It does not check here: ${s.skips.join('; ')}.`;
+    $('source').textContent = `Limits: ${s.source}.`;
+    $('skips').textContent = `Not checked: ${s.skips.join('; ')}.`;
     this.lit = [-1, -1];
     $('scope').style.height = this.height() + 'px';
     this.floodless(); this.blank();
@@ -564,7 +535,7 @@ const stage = {
   },
   blank() {
     const g = context($('scope')); this.W = $('scope').clientWidth; this.names(g);
-    context($('map')); $('line').textContent = 'Loading the program into the chip.'; this.said = '';
+    context($('map')); $('line').textContent = 'Loading the program over the chip’s UART.'; this.said = '';
   },
   again(flops) { this.ask({ id: this.id, actions: this.custom, patches: this.wires(), flops, key: this.key, sel: this.sel, t: this.sel && this.sel.t }); },
   // The stretches where a wire is forced: each pull holds the level that this edge now ends later, or begins earlier
@@ -639,10 +610,7 @@ const stage = {
       const many = tight(narrow ? 11 : 24), one = tight(narrow ? 9 : 15), [i0, n] = many[2] > 1.7 * one[2] ? one : many;
       const a0 = busy[i0], z0 = busy[i0 + n], pad = (z0 - a0) * .06;
       this.view(a0 - pad * 1.6, z0 + pad);
-      this.head = calm.matches ? this.z : this.a;
-      if (this.patches.length || calm.matches) this.head = this.z;
-      else if (this.visible) this.go(true);
-      else { this.head = this.z; seen($('scope'), () => { this.visible = true; if (this.r && !this.patches.length) { this.head = this.a; this.go(true); } }, '-20% 0px'); }
+      this.head = this.z;  // (the whole stretch, already judged: Play is for the visitor)
     }
     const had = [$('break'), $('undo')].includes(document.activeElement);
     $('undo').hidden = !this.patches.length; $('break').hidden = !$('undo').hidden;
@@ -666,7 +634,7 @@ const stage = {
     const own = new Set(this.rules.map(q => q.slot));
     this.cleanSum = r.judged.filter(j => own.has(j.slot)).reduce((c, j) => (c[j.verdict]++, c), [0, 0, 0]);
   },
-  // The card again, after the visitor's own edit. PASS, VIOLATION and CAN'T TELL are what the chip said about intervals; this only
+  // The ruling on the visitor's own edit. PASS, VIOLATION and CAN'T TELL are what the chip said about intervals; this only
   // chooses which of them is the news. A pulled edge counts as passed only if every rule that judged it before passes it where
   // it is now, no edge of another judged line is so close that the chip may not know their order, and no event was lost.
   rule(edited) {
@@ -684,26 +652,24 @@ const stage = {
     if (v === 2) {
       const [, q, off] = j.filter(q => q.verdict === 2).map(q => { const r = this.rules[q.row], miss = Math.abs((q.y - q.x) * NS - r.ns); return [miss / r.ns, q, miss]; }).sort((p, q) => q[0] - p[0])[0];
       this.ruled = q;
-      say = `Violation: ${this.span(+off.toPrecision(2))} too ${this.rules[q.row].kind === 'min' ? 'short' : 'long'}`;
+      say = `${this.span(+off.toPrecision(2))} too ${this.rules[q.row].kind === 'min' ? 'short' : 'long'}`;
     } else if (v === 0) {
       this.ruled = last.unsure || (at.find(q => q.unsure) || {}).unsure || j.filter(q => !q.verdict).sort((p, q) => Math.abs(p.y - last.to) - Math.abs(q.y - last.to))[0];
-      say = this.ruled.flags & 31 ? 'Can’t tell' : 'Can’t tell: too close to call';
+      say = this.ruled.flags & 31 ? 'not enough information' : 'inside the guard band';
     } else if (v === 'none') {
-      say = 'No verdict on this edge';
-      this.why = r.lost ? `The chip lost ${r.lost === 1 ? 'an event' : r.lost + ' events'} here: edges came faster than it can take them in.`
-        : at.some(q => !q.there) ? 'The edge is not where it was put: the change made another part of the bus behave differently.'
-          : at.some(q => q.close) ? 'An edge of the other wire is too near: the chip cannot be sure which came first, so it does not judge.'
-            : 'A rule that judged this edge before gives no answer for it now.';
-    } else { say = 'No broken rule at this edge'; this.ruled = last.all[0]; }
-    // (the whole section takes the colour of trouble only: that one edge passes does not make the message right)
-    if (v === 2 || v === 0) $('speak').dataset.verdict = v; else delete $('speak').dataset.verdict;
+      say = 'on this edge';
+      this.why = r.lost ? `${r.lost === 1 ? 'An event was' : r.lost + ' events were'} lost here: the edges came faster than the event FIFO drains.`
+        : at.some(q => !q.there) ? 'The edge is not where it was moved to: the bus reacted to the change.'
+          : at.some(q => q.close) ? 'An edge on another line is within 200 ns. The chip cannot be sure of their order, so it gives no verdict.'
+            : 'A rule that judged this edge before the change gives no verdict for it now.';
+    } else { say = 'every rule that judges this edge'; this.ruled = last.all[0]; }
     box.hidden = false; box.dataset.verdict = v;
-    $('rref').lastElementChild.textContent = say;
+    badge($('rbadge'), v); $('rsay').textContent = say;
     const d = this.s.decode, dec = $('rdec'), fault = this.text.find(q => q[3]);
     dec.hidden = !d;
-    if (d) dec.lastElementChild.textContent = fault ? fault[2][0].toUpperCase() + fault[2].slice(1) : this.read === this.clean ? (d.ascii ? `“${this.word()}”, as sent` : 'The same bytes as sent') : d.ascii ? `Reads “${this.word()}”` : 'Reads something else';
+    if (d) dec.lastElementChild.textContent = fault ? fault[2][0].toUpperCase() + fault[2].slice(1) : this.read === this.clean ? (d.ascii ? `“${this.word()}”, as sent` : 'Same bytes as sent') : d.ascii ? `“${this.word()}”, not as sent` : 'Different bytes than sent';
   },
-  floodless() { this.ruled = null; delete $('speak').dataset.verdict; $('ruling').hidden = true; },
+  floodless() { this.ruled = null; $('ruling').hidden = true; },
   word() { return new TextDecoder().decode(new Uint8Array(this.text.map(q => q[4]))).replace(/[\0-\x1f\x7f-\x9f\ufffd]/g, '▯'); },
 
   // ---- what the visitor can say
@@ -717,7 +683,7 @@ const stage = {
       const go = first => {
         const v = use(i.value), bad = typeof v === 'string';
         i.setAttribute('aria-invalid', String(bad));
-        if (bad) { if (!first) { this.stop(); this.hint = `${v} The wires still show ${good}.`; this.talk(); } return; }
+        if (bad) { if (!first) { this.stop(); this.hint = `${v} The trace still shows ${good}.`; this.talk(); } return; }
         this.custom = v; this.turn++; good = i.value; this.typed = i.value === value ? '' : i.value;
         if (!first) { this.stop(); this.fresh = true; this.clear(); this.again(true); this.address(); }
       };
@@ -731,24 +697,24 @@ const stage = {
     const hex = (v, most) => {  // -> bytes, or what is wrong with it
       if (/[^0-9a-f\s]/i.test(v)) return 'Hex bytes only.';
       const b = v.trim().split(/\s+/).filter(Boolean).flatMap(x => x.length % 2 && x.length > 1 ? [NaN] : (x.match(/../g) || [x]).map(y => parseInt(y, 16)));
-      return b.some(Number.isNaN) ? 'Two digits make a byte.' : b.length > most ? `At most ${most} bytes.` : b.length ? b : 'At least one byte.';
+      return b.some(Number.isNaN) ? 'Use two digits per byte.' : b.length > most ? `At most ${most} bytes.` : b.length ? b : 'Enter at least one byte.';
     };
-    if (s.id === 'uart') text('Type something', 'Hi!', 24, v => {
-      const b = [...new TextEncoder().encode(v)];
-      return b.length ? [...go, ...b.map(x => ['push', x]), ['wait', Math.min(b.length, 5) * 5210 + 1200], ['end']] : 'At least one character.';
+    if (s.id === 'uart') text('Transmit', 'Hi!', 24, v => {
+      const b = [...new TextEncoder().encode(v)], go = s.actions.slice(0, s.actions.findIndex(q => q[0] === 'trace') + 2);  // (as in the stored run: one byte goes out before the trace starts)
+      return b.length ? [...go, ...b.map(x => ['push', x]), ['wait', Math.min(b.length, 5) * 5210 + 1200], ['end']] : 'Enter at least one character.';
     });
-    else if (s.id === 'spi') text('Send, in hex (a comma: a new frame)', '06, 9F 35 C2', 40, v => {
+    else if (s.id === 'spi') text('Transmit, hex (comma: new frame)', '06, 9F 35 C2', 40, v => {
       const frames = v.split(',').map(x => hex(x, 8)), wrong = frames.find(x => typeof x === 'string');
       if (wrong || frames.flat().length > 8) return wrong || 'At most 8 bytes.';
       return [...go, ...frames.flatMap(b => [...b.flatMap(x => [['push', 0], ['push', x], ['pop']]), ['push', 255]]), ['wait', 1500], ['end']];
     });
-    else if (s.id === 'i2c') text('Write to the EEPROM, in hex', '10 3C', 14, v => {
+    else if (s.id === 'i2c') text('Write to EEPROM, hex', '10 3C', 14, v => {
       const b = hex(v, 4);
       return typeof b === 'string' ? b : [...go, ['push', 0x53], ...[0xa0, ...b].flatMap(x => [['push', 0x58], ['push', x], ['pop'], ['push', 0x41], ['pop']]), ['push', 0x50], ['pop'], ['wait', 400], ['end']];
     });
     else if (s.id === 'ws2812') {
       const was = (given || '').toLowerCase().split('-').map(c => '#' + c).filter(c => /^#[0-9a-f]{6}$/.test(c));
-      const ins = ['#ff3010', '#00a0ff'].map((v, k) => html('input', { type: 'color', value: was[k] || v, ariaLabel: `Colour of LED ${k + 1}` }));
+      const ins = ['#ff3010', '#00a0ff'].map((v, k) => html('input', { type: 'color', value: was[k] || v, ariaLabel: `Color of LED ${k + 1}` }));
       this.leds = [0, 1].map(() => html('span', { className: 'led' }));
       const send = () => {
         const b = ins.flatMap(i => { const [r, g, bl] = [1, 3, 5].map(k => parseInt(i.value.slice(k, k + 2), 16)); return [g, r, bl]; });
@@ -757,8 +723,8 @@ const stage = {
       ins.forEach(i => { i.oninput = () => { send(); this.typed = ins.map(q => q.value.slice(1)).join('-'); this.stop(); this.clear(); this.again(true); this.address(); }; });
       send();
       if (was.length) this.typed = ins.map(q => q.value.slice(1)).join('-');
-      f.append(html('label', { textContent: 'Send two colours' }), ...ins, html('label', { textContent: 'The LEDs read' }), ...this.leds);
-    } else f.append(html('span', { className: 'note', textContent: `On the wire: ${s.sent}` }));
+      f.append(html('label', { textContent: 'Transmit two colors' }), ...ins, html('label', { textContent: 'LEDs decode' }), ...this.leds);
+    } else f.append(html('span', { className: 'note', textContent: `Traffic: ${s.sent}` }));
   },
   // What an ordinary decoder reads off the wires: the content, never the timing. -> [[from, to, text], ...]
   decode() {
@@ -970,8 +936,8 @@ const stage = {
     } catch (e) { broken(e); return; } finally { this.trying = false; }
     if (this.drag || !this.r) return;
     if (!h) {
-      this.hint = this.rules.some(q => q.can) ? 'Found nothing here that the chip would call a violation for certain. Pull an edge yourself, or look at another stretch.'
-        : 'These rules are a few nanoseconds long, shorter than one tick of a 60 MHz clock. So here the chip can confirm good timing, never accuse: for the rest it says <b>can’t tell</b>, or nothing.';
+      this.hint = this.rules.some(q => q.can) ? 'No single edge in view gives a certain violation. Drag an edge yourself, or look at another part of the trace.'
+        : 'These limits are a few nanoseconds, shorter than one 60 MHz clock cycle. The chip can confirm them but can never report a violation: anything closer gets <b>can’t tell</b> or no verdict.';
       return this.talk();
     }
     if (h.t < this.a || h.t > this.z) this.pan(h.t - (this.a + this.z) / 2);
@@ -988,7 +954,7 @@ const stage = {
   nudge(d) { if (!this.r) return; if (!this.sel) this.step(1); this.stop(); this.pin = null; this.pull(this.sel.t + d * Math.max(2, Math.round((this.z - this.a) / 160))); },
 
   // ---- saying what happened
-  end(rule, which) { return rule[which].replace(/(\S+) (rise|fall|any)/, (_, l, d) => `${this.label(l)} ${d === 'rise' ? 'rising' : d === 'fall' ? 'falling' : 'changing'}`); },
+  end(rule, which) { return rule[which].replace(/(\S+) (rise|fall|any)/, (_, l, d) => `${this.label(l)} ${d === 'rise' ? 'rise' : d === 'fall' ? 'fall' : 'edge'}`); },
   label(line) { const n = this.s.nets.find(q => q.line === line || q.name === line); return n ? this.s.label[n.name] || n.name : line; },
   span(ns) { return ns < 1000 ? `${num(ns, ns < 10 ? 1 : 0, 0)} ns` : ns < 1e6 ? `${num(ns / 1000, ns < 1e4 ? 3 : ns < 1e5 ? 2 : 1, 0)} µs` : `${num(ns / 1e6, 3, 0)} ms`; },
   limit(q) { return this.span(q.ns); },
@@ -1005,9 +971,9 @@ const stage = {
     if (this.sel && !this.pin) {
       const near = r.judged.filter(q => q.x === this.sel.t || q.y === this.sel.t), n = this.sel.net, moved = this.sel.t - this.sel.org;
       const bad = (this.patches.length && this.ruled) || near.find(q => q.verdict === 2) || near.find(q => q.verdict === 0) || near[0];
-      text = `${this.label(n.name)} edge${moved ? `, pulled ${this.time(Math.abs(moved))} ${moved < 0 ? 'earlier' : 'later'}` : ` at ${this.time(this.sel.t)}`}. `;
-      text += this.why && this.patches.length ? this.why : bad ? this.explain(bad) : 'No rule judged this edge.';
-      if (sum[2] > 1) text += ` ${sum[2] === 2 ? 'One more interval breaks' : `${sum[2] - 1} more intervals break`} a rule.`;
+      text = `${this.label(n.name)} edge${moved ? `, shifted ${this.time(Math.abs(moved))} ${moved < 0 ? 'earlier' : 'later'}` : ` at ${this.time(this.sel.t)}`}. `;
+      text += this.why && this.patches.length ? this.why : bad ? this.explain(bad) : 'No rule judges this edge.';
+      if (sum[2] > 1) text += ` ${sum[2] === 2 ? 'One more interval violates' : `${sum[2] - 1} more intervals violate`} a limit.`;
     } else if (j) text = this.explain(j);
     else if (this.keyed) {
       const t = clamp(Math.floor(this.head), 0, r.n - 1), last = r.judged.findLast ? r.judged.findLast(q => q.at <= t) : null;
@@ -1016,31 +982,31 @@ const stage = {
     else {
       let last = null;
       for (const q of r.judged) if (q.at <= this.head) last = q; else break;
-      if (live && this.playing) text = last ? this.explain(last) : 'Waiting for the first edge.';
+      if (live && this.playing) text = last ? this.explain(last) : 'Before the first edge.';
       else {
         const list = [[1, 'pass'], [0, 'can’t tell'], [2, 'violation']].filter(([v]) => sum[v]).map(([v, w]) => `${card(v)}<i>${num(sum[v])} ${v === 2 && sum[v] > 1 ? 'violations' : w}</i>`).join(' &nbsp; ');
-        text = `${list}. ` + (sum[2] ? 'The red bars are the intervals that broke a rule. Click any bar for its numbers.' : sum[0] ? 'Yellow is not a fault: that interval is inside the safety margin, or the chip has too little to go on. Click one to see why.' : 'Click a bar for its numbers, or pull an edge.');
+        text = `${list}. ` + (sum[2] ? 'Red bars are the intervals that violate a limit. Click a bar for its measurement.' : sum[0] ? 'Yellow is not a violation: the interval is inside the guard band, or the chip has too little information. Click a bar for the reason.' : 'Click a bar for its measurement, or drag an edge.');
         if (this.s.note && !this.patches.length && !this.custom) text += ' ' + this.s.note;
         if (this.patches.length && this.why) text += ' ' + this.why;
       }
     }
-    if (this.s.replay && this.patches.length) text += ' The other device on this wire is a recording: it does not react to your change, a real one might.';
+    if (this.s.replay && this.patches.length) text += ' The other device on this bus is a recording and does not react to the change; a real one might.';
     if (this.hint) text = this.hint;
-    else if (r.stuck) text = 'The Player is waiting for something that never came: your change broke the conversation. ' + text;
+    else if (r.stuck) text = 'The Player is still waiting for a response: the change broke the transaction. ' + text;
     if (text !== this.said) { this.said = text; $('line').innerHTML = text; }
     this.follow();
   },
   time(c) { return this.span(c * NS); },
   explain(j) {
-    const q = this.rules[j.row], got = j.y - j.x, about = q.doc && !/row \d|gdBit|TSS|FES/.test(q.doc) ? q.doc.replace(/\brun\b/, 'level') : q.plain, more = q.kind === 'min' ? 'least' : 'most';
-    const what = `${card(j.verdict)}<i>${/^t\w*[A-Z]/.test(about) ? about : about[0].toUpperCase() + about.slice(1)}</i>, from ${this.end(q, 'from')} to ${this.end(q, 'to')}: `, rule = `must be at ${more} ${this.limit(q)}`;
-    const only = q.can ? '' : ' On this bus the chip can confirm this rule, never accuse: the limit is too short for its clock.';
-    if (j.flags & 32) return `${what}longer than the chip’s clock can hold; ${rule}. That settles it.`;
+    const q = this.rules[j.row], got = j.y - j.x, about = q.doc && !/row \d|gdBit|TSS|FES/.test(q.doc) ? q.doc.replace(/\brun\b/, 'level') : q.plain, more = q.kind === 'min' ? 'minimum' : 'maximum';
+    const what = `${card(j.verdict)}<i>${/^t\w*[A-Z]/.test(about) ? about : about[0].toUpperCase() + about.slice(1)}</i>, ${this.end(q, 'from')} to ${this.end(q, 'to')}: `, rule = `${more} ${this.limit(q)}`;
+    const only = q.can ? '' : ' At 60 MHz this limit can be confirmed but a violation can never be certain.';
+    if (j.flags & 32) return `${what}longer than the chip’s 273 µs range, ${rule}, so the verdict is certain.`;
     if (j.verdict) return `${what}${this.time(got)}, ${rule}.`;
-    const why = j.flags & 16 ? 'an event before it was lost' : j.flags & 8 ? 'two edges came too close together to put in order' : j.flags & 7 ? (j.x < 0 ? 'the first edge came before the Referee was watching' : 'one edge may be a spike') : '';
-    if (why) return `${what}${rule}. The chip can’t tell: ${why}.`;
+    const why = j.flags & 16 ? 'an earlier event was lost' : j.flags & 8 ? 'two edges are too close to put in order' : j.flags & 7 ? (j.x < 0 ? 'the first edge came before the Referee started' : 'one edge may be a glitch') : '';
+    if (why) return `${what}${rule}. Can’t tell: ${why}.`;
     const [viol, pass] = q.sure, from = q.kind === 'min' ? pass && pass[0] : pass && pass[1];
-    return `${what}${this.time(got)}, ${rule}. Inside the margin that this bus needs, with its slow edges${from ? `: only ${q.kind === 'min' ? 'from' : 'up to'} ${this.span(from)} is it certain to pass` : ''}.${only}`;
+    return `${what}${this.time(got)}, ${rule}. Inside the guard band for this bus and its slow edges${from ? `: a pass is certain ${q.kind === 'min' ? 'from' : 'up to'} ${this.span(from)}` : ''}.${only}`;
   },
   follow() {  // the line of each program that runs at the cursor
     const about = this.pin || (!this.playing && this.ruled), t = clamp(Math.floor(about ? about.at : this.head), 0, this.r.n - 1), v = this.r.pcs[t];
@@ -1073,7 +1039,7 @@ const stage = {
     const seenTo = this.playing || this.head < this.z ? this.head : this.z, xh = this.x(seenTo);
     // time along the top
     const w = this.z - this.a, steps = [1, 2, 5].flatMap(m => [1, 10, 100, 1e3, 1e4, 1e5, 1e6].map(p => m * p)).sort((p, q) => p - q), st = steps.find(s => s / NS / w * (W - this.gut) > 82) || 1e6;
-    g.font = '500 13px Archivo'; g.fillStyle = SOFT; g.strokeStyle = HAIR; g.lineWidth = 1;
+    g.font = `440 11.5px ${MONO}`; g.fillStyle = SOFT; g.strokeStyle = HAIR; g.lineWidth = 1;
     g.beginPath();
     for (let ns = Math.ceil(this.a * NS / st) * st; ns < this.z * NS; ns += st) {
       const x = this.x(ns / NS); g.moveTo(x + .5, 24); g.lineTo(x + .5, H);
@@ -1096,7 +1062,7 @@ const stage = {
         g.lineTo(x, lv ? top : bot); lv = 1 - lv; g.lineTo(x, lv ? top : bot);
       }
       g.lineTo(this.x(to), lv ? top : bot);
-      g.strokeStyle = INK; g.lineWidth = w > 60000 ? 1.4 : 2.6; g.lineJoin = 'miter'; g.stroke();
+      g.strokeStyle = INK; g.lineWidth = w > 60000 ? 1.2 : 2; g.lineJoin = 'miter'; g.stroke();
     });
     // where a pulled edge used to be, and the one in hand
     for (const p of this.patches) {
@@ -1122,7 +1088,7 @@ const stage = {
       if (this.pin && this.pin.slot === j.slot && Math.abs(this.pin.y - j.y) < 40) { g.strokeStyle = INK; g.lineWidth = 2; g.strokeRect(x1 - ww, y + 2, ww, 17); }
       if (ww > 15) signs.push([j.verdict, x1 - 10, y + 10.5]);
       const wide = this.time(j.y - j.x);
-      if (ww > 88 && j.x >= 0 && j.from === j.x && !(j.flags & 32)) { g.fillStyle = INK; g.font = '600 13px Archivo'; g.fillText(wide, Math.max(x0, this.gut) + 6, y + 15); }
+      if (ww > 88 && j.x >= 0 && j.from === j.x && !(j.flags & 32)) { g.fillStyle = INK; g.font = `480 11.5px ${MONO}`; g.fillText(wide, Math.max(x0, this.gut) + 6, y + 15); }
     }
     g.strokeStyle = INK; g.lineWidth = 1.8;
     for (const [v, x, y] of signs) {
@@ -1134,10 +1100,10 @@ const stage = {
     }
     // what an ordinary decoder reads
     if (this.text.length) {
-      g.font = '600 13px Archivo'; g.fillStyle = INK;
+      g.font = `520 11.5px ${MONO}`; g.fillStyle = INK;
       let last = -1e9;
       const big = this.tall > 100, y = this.lane(0)[0] - (big ? 9 : 5);
-      if (big) g.font = '640 17px Archivo';
+      if (big) g.font = `540 14px ${MONO}`;
       for (const [a, z, t] of this.text) {
         if (z > seenTo || a > this.z || z < this.a) continue;
         const x = a === z ? this.x(a) + 3 : (this.x(Math.max(a, this.a)) + this.x(Math.min(z, this.z))) / 2, tw = g.measureText(t).width, x0 = a === z ? x : x - tw / 2;
@@ -1154,12 +1120,12 @@ const stage = {
   names(g) {
     const small = this.W < 560;
     this.gut = small ? 104 : 232;
-    this.nets.forEach((n, i) => { const [top, bot] = this.lane(i); g.font = '660 16px Archivo'; g.fillStyle = INK; g.fillText(this.s.label[n.name] || n.name, small ? 10 : 24, (top + bot) / 2 + 6); });
+    this.nets.forEach((n, i) => { const [top, bot] = this.lane(i); g.font = `600 15px Archivo`; g.fillStyle = INK; g.fillText(this.s.label[n.name] || n.name, small ? 10 : 24, (top + bot) / 2 + 6); });
     this.rules.forEach((q, i) => {
       const y = this.row(i) + 15;
-      if (this.r && !this.r.judged.some(j => j.row === i)) { g.font = '460 13px Archivo'; g.fillStyle = SOFT; g.fillText('no verdict in this run', this.gut + 8, y); }
-      g.font = `560 ${small ? 12.5 : 14}px Archivo`; g.fillStyle = INK; g.fillText(q.plain, small ? 10 : 24, y);
-      if (!small) { g.textAlign = 'right'; g.fillStyle = SOFT; g.font = '460 14px Archivo'; g.fillText(`${q.kind === 'min' ? '≥' : '≤'} ${this.limit(q)}`, this.gut - 14, y); g.textAlign = 'left'; }
+      if (this.r && !this.r.judged.some(j => j.row === i)) { g.font = '460 13px Archivo'; g.fillStyle = SOFT; g.fillText('no verdict in this trace', this.gut + 8, y); }
+      g.font = `500 ${small ? 12.5 : 14}px Archivo`; g.fillStyle = INK; g.fillText(q.plain, small ? 10 : 24, y);
+      if (!small) { g.textAlign = 'right'; g.fillStyle = SOFT; g.font = `440 11.5px ${MONO}`; g.fillText(`${q.kind === 'min' ? '≥' : '≤'} ${this.limit(q)}`, this.gut - 14, y); g.textAlign = 'left'; }
     });
   },
   // Everything of this run for a waveform viewer: the wires, and each rule's verdict (0 none, 1 pass, 2 violation, 3 can't tell)
@@ -1194,7 +1160,7 @@ const stage = {
 
 const die = {
   head: 0, playing: false, only: -1,
-  names: { edges: ['Edge time stamps', 'notes the clock tick of every edge'], snapshot: ['Snapshot', 'freezes those times at one instant'], verdict: ['Verdict', 'compares an interval with its limit'], counters: ['Counters', 'pass, violation and can’t tell, for 16 rules'], referee: ['Referee engine', 'runs the judging program'], player: ['Player engine', 'runs the talking program'], host: ['Serial port and pins', 'loads programs, reads verdicts'] },
+  names: { edges: ['Edge timestamps', 'the cycle of the last rise and fall on each line'], snapshot: ['Snapshot', 'a consistent copy of the timestamps'], verdict: ['Verdict', 'compares an interval with its limits'], counters: ['Counters', 'pass, violation and can’t tell for 16 rules'], referee: ['Referee engine', 'runs the checking program'], player: ['Player engine', 'runs the protocol program'], host: ['UART and I/O', 'loads programs, reads results'] },
   async start(d) {
     this.img = new Image(); this.img.src = 'data:image/webp;base64,' + $('x-dieimg').textContent; await this.img.decode();
     const count = d.blocks.map((_, i) => [...d.block].filter(c => +c === i).length);
@@ -1264,9 +1230,9 @@ const die = {
     for (const e of ['referee', 'player']) {
       const [px, py, w, h] = box(...d.sram[e], 236.8, 191.34);
       g.strokeStyle = 'rgb(255 255 255 / 55%)'; g.lineWidth = 1; g.strokeRect(px + .5, py + .5, w - 1, h - 1);
-      const own = e === 'referee' ? 'Referee’s' : 'Player’s', thin = w < 140 && small;
-      label(thin ? own : own + ' program', px + 9, py + (small ? 18 : 24), w < 140 ? 12 : 15);
-      if (thin) label('program', px + 9, py + 33, 12);
+      const own = e === 'referee' ? 'Referee' : 'Player', thin = w < 140 && small;
+      label(thin ? own : own + ' SRAM', px + 9, py + (small ? 18 : 23), w < 140 ? 12 : 14);
+      if (thin) label('SRAM', px + 9, py + 33, 12);
       if (!r || small) continue;
       const n = e === 'referee' ? 0 : 1, pc = r.pcs[t] >>> 16 * n & 0x7fff, ln = this.s.lines[n][pc], txt = this.s.text[n];
       g.save(); g.beginPath(); g.rect(px, py, w - 6, h); g.clip();
@@ -1291,16 +1257,19 @@ const die = {
       }
       g.globalAlpha = 1;
     }
-    // names on the silicon; the verdict block says what it has just decided
+    // block names, each on a dark ground; what the verdict block has just decided stands beside the Play button
     d.blocks.forEach((b, i) => {
       if (this.only >= 0 ? i !== this.only : small && !['verdict', 'player', 'counters', 'edges'].includes(b)) return;
-      const [x, y] = box(...this.mid[i], 0, 0), said = v && b === 'verdict', size = said ? (small ? 17 : 24) : small ? 12.5 : 15, text = said ? WORD[v.verdict] : this.names[b][0];
-      g.font = `640 ${size}px Archivo`;
-      const w = g.measureText(text).width, lx = clamp(x - w / 2, 8, W - w - 8), ly = clamp(y, 24, H - 10);
-      if (said) { g.fillStyle = COLOR[v.verdict]; g.fillRect(lx - 9, ly - size + 1, w + 18, size + 9); g.fillStyle = INK; g.fillText(text, lx, ly + 2); } else label(text, lx, ly, size);
+      const [x, y] = box(...this.mid[i], 0, 0), size = small ? 12 : 14, text = this.names[b][0];
+      g.font = `560 ${size}px Archivo`;
+      const w = g.measureText(text).width, lx = clamp(x - w / 2, 14, W - w - 14), ly = clamp(y, 26, H - 14);
+      g.fillStyle = 'rgb(12 14 18 / 86%)'; g.beginPath(); g.roundRect(lx - 9, ly - size - 4, w + 18, size + 13, 5); g.fill();
+      g.strokeStyle = 'rgb(255 255 255 / 28%)'; g.lineWidth = 1; g.stroke();
+      g.fillStyle = '#fff'; g.fillText(text, lx, ly + 1);
     });
+    if (r && v !== this.shown) { this.shown = v; badge($('dverdict'), v && v.verdict); }
     if (!r) return;
-    $('dclock').textContent = this.only >= 0 ? `${this.count[this.only]} one-bit memories: ${this.names[d.blocks[this.only]][1]}` : `${this.s.name}, ${stage.time(t)}. Slowed down ${num(Math.round(60e3 / this.rate))},000 times.`;
+    $('dclock').textContent = this.only >= 0 ? `${this.count[this.only]} flip-flops: ${this.names[d.blocks[this.only]][1]}` : `${this.s.name}, ${stage.time(t)}. ${num(Math.round(60e3 / this.rate))},000× slower than real time.`;
   },
 };
 
@@ -1309,7 +1278,6 @@ const die = {
 (async () => {
   try {
     chip.start();
-    document.fonts.load('860 100px Archivo').then(() => call.fitWord());
     const text = new TextDecoder(), [wasm, boot, data, layout] = await Promise.all(['x-wasm', 'x-boot', 'x-data', 'x-die'].map(unzip));
     const d = JSON.parse(text.decode(data));
     await chip.ask('boot', { wasm, boot, data: d });

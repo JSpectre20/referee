@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Referee: the chip that won’t guess</title>
-<meta name="description" content="Referee is one small chip design that speaks 24 wire protocols from firmware, some in one role or direction only, and judges their timing. When a measurement, with its safety margin, cannot settle it, the chip says CAN’T TELL. Its real design runs in this page.">
-<meta name="theme-color" content="#eef0f1">
+<title>Referee: a protocol emulator that checks timing</title>
+<meta name="description" content="Referee is a programmable protocol emulator and timing checker on one Tiny Tapeout chip: 24 protocols from firmware (some in one role or direction only) and three-valued timing verdicts. Its Verilog, compiled to WebAssembly, runs in this page.">
+<meta name="theme-color" content="#f6f7f9">
 <style>{{CSS}}</style>
-<noscript><style>.reading dl, .strip, .stage, .race, .swipe { display: none !important; }</style></noscript>
+<noscript><style>.panel, .stage, .race, .swipe { display: none !important; }</style></noscript>
 </head>
 <body>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -18,68 +18,67 @@
   <header class="bar">
     <a class="mark" href="#call">Referee</a>
     <nav aria-label="Sections">
-      <a href="#why">Why it won’t guess</a>
+      <a href="#why">Why three values</a>
       <a href="#speak">24 protocols</a>
-      <a href="#die">Inside</a>
-      <a href="#proof">What’s proved</a>
+      <a href="#die">Die view</a>
+      <a href="#proof">Verification</a>
       <a href="https://github.com/JSpectre20/referee">GitHub</a>
     </nav>
   </header>
   <div class="lead">
-    <h1>A chip that judges timing on a wire, and won’t guess.</h1>
-    <p class="word" id="word"></p>
-    <noscript><p class="nojs">This page runs the chip’s design in your browser, so it needs JavaScript. Without it there are no answers here; the evidence is <a href="https://github.com/JSpectre20/referee">in the repository</a>.</p></noscript>
+    <p class="spec"><span>Tiny Tapeout</span> <span>IHP 130 nm</span> <span>8×4 tiles</span> <span>60 MHz</span> <span>RTL {{RTL}} running here in WebAssembly</span></p>
+    <h1>A programmable protocol emulator and timing checker that never guesses.</h1>
+    <p class="intro">Two small engines share one chip. The Player speaks 24 protocols from firmware. The Referee times the same wires and answers Pass, Violation or Can’t tell. This page runs the chip’s own Verilog.</p>
+    <noscript><p class="nojs">This page simulates the chip in your browser, so it needs JavaScript. Without it there are no verdicts here; the evidence is <a href="https://github.com/JSpectre20/referee">in the repository</a>.</p></noscript>
   </div>
-  <section class="strip" aria-label="One pulse on a wire">
-    <svg id="wire" role="group" aria-label="A pulse and the shortest it may be"></svg>
-  </section>
-  <div class="reading">
-    <p class="ask"><span id="dare"><b>Drag the end of the pulse.</b> The rule: high for at least <span id="rule">250</span> ns, and you can drag that too.</span><br>One small chip design that speaks 24 protocols from firmware and judges their timing. Finished, not yet made: this page runs it.</p>
-    <dl>
-      <div><dt>Referee</dt><dd id="says">Starting the chip…</dd></div>
-      <div><dt>A yes-or-no checker</dt><dd id="other"></dd></div>
-      <div><dt>The truth</dt><dd id="truth"></dd></div>
+  <section class="panel" aria-label="One pulse, checked live">
+    <dl class="readout">
+      <div><dt>Referee</dt><dd><span class="badge" id="word"></span></dd><dd class="sub" id="says">Starting the simulator…</dd></div>
+      <div><dt>Binary checker</dt><dd id="other"></dd><dd class="sub" id="othersub"></dd></div>
+      <div><dt>Actual pulse</dt><dd id="truth"></dd><dd class="sub" id="truthsub"></dd></div>
     </dl>
-  </div>
+    <div class="strip"><svg id="wire" role="group" aria-label="A pulse and its minimum width"></svg></div>
+    <p class="ask" id="dare">Drag the end of the pulse, or drag the limit.</p>
+  </section>
 </div>
 
 <section id="why" class="why">
   <div class="head">
-    <h2>Two different pulses. The chip sees the same thing.</h2>
-    <p>Chips talk by pulling wires high and low, and a datasheet says how long each level must last. To check, a digital chip looks at the wire once per clock tick, here every 16.7&nbsp;ns. What happens between two looks is invisible.</p>
+    <h2>Two different pulses, identical samples</h2>
+    <p>A synchronous chip samples its inputs once per clock cycle, here every 16.7&nbsp;ns. What a wire does between two samples cannot be observed.</p>
   </div>
-  <svg id="twins" role="group" aria-label="Two pulses and the clock ticks that sample them"></svg>
+  <svg id="twins" role="group" aria-label="Two pulses and the clock edges that sample them"></svg>
   <p class="after" id="twinsay" aria-live="polite"></p>
 
   <div class="head second">
-    <h2>So let both of them make a thousand calls.</h2>
-    <p>Random lengths, at random moments, on wires as rough as the rule allows: slow edges, and looks taken in mid-change that can go either way. The yes-or-no checker counts how often it saw the wire high and says yes from a number that you may choose. The chip gets the same looks.</p>
+    <h2>1,000 random pulses: Referee against a binary checker</h2>
+    <p>Random widths and phases on a wire with slow edges, where a sample taken during a transition can resolve either way. Both checkers get the same samples. The binary checker counts high samples and passes a pulse from a threshold that you can set.</p>
   </div>
   <div class="race">
-    <canvas id="race" role="img" aria-label="Answers by true pulse length"></canvas>
+    <canvas id="race" role="img" aria-label="Verdicts by true pulse width"></canvas>
     <div class="tally">
       <p id="tallychip"></p>
       <p id="tallyother"></p>
     </div>
     <div class="acts">
-      <button id="more" class="go">Judge 1,000 more</button>
-      <button id="lots">10,000 more</button>
+      <button id="more" class="go">Run 1,000 more</button>
+      <button id="lots">Run 10,000 more</button>
       <span id="total" class="note"></span>
-      <span class="group right" id="tune"><button id="fewer" aria-label="Say yes from one look fewer">−</button><span aria-live="polite">Yes from <b id="needs">15</b> looks</span><button id="greater" aria-label="Say yes from one look more">+</button></span>
-      <span id="tuned" class="note" aria-live="polite">15 looks of 16.7 ns are the 250 ns of the rule.</span>
+      <span class="group right" id="tune"><button id="fewer" aria-label="Lower the pass threshold by one sample">−</button><span aria-live="polite">Pass at ≥ <b id="needs">15</b> samples</span><button id="greater" aria-label="Raise the pass threshold by one sample">+</button></span>
+      <span id="tuned" class="note" aria-live="polite"></span>
     </div>
     <p class="quiet" id="told" role="status"></p>
-    <p class="key"><b>Black is a wrong answer</b>: a fault let through, or a good pulse blamed. Try a stricter checker: a guard band stops the faults, and then blames good pulses instead. A faster clock makes the doubtful zone narrower, it never removes it.</p>
-    <p class="key">Yellow is the price this chip pays for its 0: two ticks of margin, because for its way of measuring one is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably not enough</a>, and room for slow edges. On this wire that is about 100 ns, however long the rule: much for 250 ns, little for the 8,680 ns bit of a serial port.</p>
+    <p class="key"><b>Black bars are wrong verdicts</b>: a violation passed, or a valid pulse failed. Raising the threshold removes the false passes and creates false fails. A faster clock narrows the ambiguous range but does not remove it.</p>
+    <p class="key">Yellow is what zero wrong verdicts costs on this chip: a guard band of two clock cycles, since one is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably not enough</a> for the way it measures, plus margin for slow edges. On this wire that is about 100 ns for any limit: a lot against 250 ns, little against the 8,680 ns bit of a UART.</p>
   </div>
 </section>
 
 <section id="speak" class="speak">
   <div class="head">
-    <h2>One half of the chip talks. The other half judges it.</h2>
-    <p>The Player runs a small program that speaks a protocol. The Referee watches the same wires and applies timing rules, from a datasheet or standard where there is one. Load another program and the same chip speaks something else: 24 protocols so far, some in one role or direction only. Pick one, then <b>pull an edge out of place</b>: now you are the faulty device.</p>
+    <h2>24 protocols on one chip</h2>
+    <p>The Player generates the bus traffic from a program in its SRAM. The Referee checks the same pins against timing limits, from a datasheet or standard where one exists. Loading another program changes the protocol; the hardware stays the same. Some protocols are implemented in one role or direction only. Pick one, then drag an edge or inject a fault.</p>
   </div>
-  <p class="swipe note">Swipe the row for all 25 runs.</p>
+  <p class="swipe note">Swipe the row to see all 25 runs.</p>
   <div class="stage">
     <div class="list" id="list" role="listbox" aria-label="Protocols" tabindex="0"></div>
     <div class="play">
@@ -93,26 +92,26 @@
         <canvas id="map" aria-hidden="true"></canvas>
       </div>
       <div class="tools">
-        <button id="break" class="go">Break one for me</button>
-        <button id="undo" class="go" hidden>Put the wires back</button>
+        <button id="break" class="go">Inject fault</button>
+        <button id="undo" class="go" hidden>Reset edges</button>
         <button id="run">Play</button>
         <span class="group" id="steps"><button id="prev" aria-label="Previous edge">‹</button><span>Edge</span><button id="next" aria-label="Next edge">›</button></span>
-        <span class="group" id="pulls" hidden><button id="early" aria-label="Pull this edge earlier">‹</button><span>Pull</span><button id="late" aria-label="Pull this edge later">›</button></span>
-        <span class="group right"><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="fit">Whole run</button></span>
+        <span class="group" id="pulls" hidden><button id="early" aria-label="Shift this edge earlier">‹</button><span>Shift</span><button id="late" aria-label="Shift this edge later">›</button></span>
+        <span class="group right"><button id="out" aria-label="Zoom out">−</button><button id="in" aria-label="Zoom in">+</button><button id="fit">Full trace</button></span>
       </div>
       <div class="ruling" id="ruling" hidden aria-live="polite">
-        <p id="rdec"><small>An ordinary decoder</small><span></span></p>
-        <p id="rref"><small>Referee</small><span></span></p>
+        <p id="rdec"><small>Protocol decoder</small><span></span></p>
+        <p id="rref"><small>Referee</small><span><b class="badge" id="rbadge"></b> <span id="rsay"></span></span></p>
       </div>
       <p class="line" id="line" aria-live="polite"></p>
       <p class="note limits"><span id="source"></span> <span id="skips"></span></p>
       <details class="code" id="code">
-        <summary>The two programs, at the cursor</summary>
+        <summary>Engine instructions at the cursor</summary>
         <div class="panes">
           <div><h3>Player <span id="pfile"></span></h3><pre id="pcode"></pre></div>
           <div><h3>Referee <span id="rfile"></span></h3><pre id="rcode"></pre></div>
         </div>
-        <p class="note">The highlighted line is the instruction each engine runs at the cursor. <button id="vcd" class="text">Save this run as a VCD file</button></p>
+        <p class="note">The highlighted line is the instruction each engine executes at the cursor. <button id="vcd" class="text">Export VCD</button></p>
       </details>
     </div>
   </div>
@@ -120,47 +119,44 @@
 
 <section id="die" class="die">
   <div class="head">
-    <h2>The run you just watched, on the real layout.</h2>
-    <p>Every signal wire of the finished layout: 1.54 metres of it, on 1.72 × 0.71 mm. The marks are its one-bit memories, nearly all 3,782, where they really sit. One lights up when it changes in your run, and takes the verdict’s colour when the chip decides.</p>
+    <h2>Register activity on the routed layout</h2>
+    <p>The post-route layout: 1.72 × 0.71 mm, 1.54 m of signal wire. Each mark is a placed flip-flop (3,721 of 3,782 are shown). It lights up when it toggles in the run above, and takes the verdict’s color when the Referee decides.</p>
   </div>
   <div class="plate"><canvas id="layout" role="img" aria-label="The chip’s layout with its flip-flops lighting up"></canvas></div>
   <div class="under">
     <div class="tools">
       <button id="drun" class="go">Play</button>
+      <span class="badge" id="dverdict"></span>
       <span id="dclock" class="note"></span>
     </div>
-    <div id="blocks" class="blocks" role="group" aria-label="Show one part"></div>
+    <div id="blocks" class="blocks" role="group" aria-label="Show one block"></div>
   </div>
 </section>
 
 <section id="proof" class="proof">
   <div class="head">
-    <h2>What is proved, what is tested, what isn’t done.</h2>
-    <p>The page is a demonstration, not the evidence. The evidence is in the repository, with the command that repeats each check.</p>
+    <h2>Verification status</h2>
+    <p>This page is a demonstration, not the evidence. The evidence is in the repository, with the command that repeats each check.</p>
   </div>
   <table>
     <tbody>
-      <tr class="first"><th scope="rowgroup" rowspan="3">Proved</th><td><p class="big">When Referee says pass or violation, it is never wrong about the time between the two moments its input pins switched.</p><p>A formal proof on the chip’s own Verilog, for any two edges of one snapshot, in runs of any length. It assumes levels of at least 75 ns, among other written limits, and a written argument joins its three parts. Real wires have slow edges: the extra margin for those is modelled and tested, not proved. <a href="https://github.com/JSpectre20/referee/blob/main/docs/verdict.md">The rule, the proof and its assumptions</a></p></td></tr>
-      <tr><td><p>With one tick of margin instead of two, the same proof fails. The counterexample is kept. <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">See it</a></p></td></tr>
-      <tr><td><p>A Referee program that only watches cannot change what the Player does: same pins, same state, on every clock. And the verdict block and the edge timer, written a second time in Hardcaml, are equivalent to the Verilog. <a href="https://github.com/JSpectre20/referee#claim-ledger">Both in the claim ledger, with their conditions</a></p></td></tr>
-      <tr class="first"><th scope="rowgroup" rowspan="2">Tested</th><td><p>That each program picks the right two edges for its rule: checked against an independent judge, on the chip’s Verilog. 24 protocols, some in one role or direction only, and 31 sets of timing rules. <a href="https://github.com/JSpectre20/referee/blob/main/docs/protocols.md">Each protocol added since UART, SPI and I²C, and what it cannot judge</a></p></td></tr>
-      <tr><td><p>The finished layout meets 60 MHz at the slowest corner with 2.1 ns to spare. Its gates pass the gate-level part of the chip tests from five different power-up states. <a href="https://github.com/JSpectre20/referee#claim-ledger">The claim ledger</a></p></td></tr>
-      <tr class="first"><th scope="row">Not done</th><td><p>There is no chip yet. Referee is an entry for the Jane Street protocol emulator competition on Tiny Tapeout. An earlier version has run once on an FPGA board, with no other device on the bus.</p><p>Protocols that nobody planned for: from 5 January a public random draw names eight, to be written for the finished design.</p></td></tr>
-      <tr class="first"><th scope="row">This page</th><td><p>Runs the chip’s Verilog, unchanged (revision {{RTL}}), compiled to WebAssembly with Verilator. The two memory blocks are layouts, not Verilog, so a behavioural model stands in for them. The page opens with the chip as it is after its first program went in; every later program goes in through the chip’s serial port, as from a computer. A verdict is whichever of the chip’s own counters moved.</p><p>Except in the thousand calls, the wires are ideal: square edges and an exact clock. The memory on I²C and the device on SMBus are small live models. The other devices, such as the CAN node that acknowledges, were recorded from the project’s tests: they are played back and do not react when you pull an edge.</p></td></tr>
+      <tr class="first"><th scope="rowgroup" rowspan="4">Formally proved</th><td><p><b>A Pass or Violation is never wrong about the time between the two input transitions it measured.</b> Proved on the chip’s Verilog for any two edges of one snapshot, in runs of any length. It assumes levels of at least 75 ns, among other stated limits, and a written argument joins its three parts. The extra margin for slow edges on a real wire is modeled and tested, not proved. <a href="https://github.com/JSpectre20/referee/blob/main/docs/verdict.md">Rule, proof and assumptions</a></p></td></tr>
+      <tr><td><p><b>A guard band of one cycle instead of two fails the same proof.</b> <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">The counterexample</a></p></td></tr>
+      <tr><td><p><b>The hardened gate-level netlist is equivalent to the RTL</b> on every output pin and every SRAM pin, in every cycle after reset, for any input sequence, with storage that has no reset starting at 0. A Yosys miter reduced by ABC, with separate clock and reset checks and six planted faults. <a href="https://github.com/JSpectre20/referee/blob/main/formal/netlist_eq/README.md">Method and limits</a></p></td></tr>
+      <tr><td><p><b>A Referee program that only watches cannot disturb the Player:</b> same pins and same state on every clock. The verdict block and the timestamp unit, written a second time in Hardcaml, are equivalent to the Verilog. <a href="https://github.com/JSpectre20/referee#claim-ledger">Claim ledger, with the conditions</a></p></td></tr>
+      <tr class="first"><th scope="rowgroup" rowspan="2">Simulated and tested</th><td><p><b>24 protocols and 31 sets of timing rules.</b> Each Referee program is compared with an independent judge on the chip’s Verilog. <a href="https://github.com/JSpectre20/referee/blob/main/docs/protocols.md">Every protocol added since UART, SPI and I²C, with the rules it cannot check</a></p></td></tr>
+      <tr><td><p><b>60 MHz with 2.1 ns of slack at the slow corner,</b> after place and route. The gate-level tests pass from five power-up states. <a href="https://github.com/JSpectre20/referee#claim-ledger">Claim ledger</a></p></td></tr>
+      <tr class="first"><th scope="row">Not done yet</th><td><p><b>No silicon.</b> Referee is an entry for the Jane Street protocol emulator competition on Tiny Tapeout and has not been fabricated.</p><p><b>No real device on the bus.</b> An earlier version has run on an FPGA board by itself; a run with an I²C EEPROM comes next.</p><p><b>Held-out protocols.</b> On January 5, 2027 a public random draw picks eight protocols, to be written for the frozen chip.</p></td></tr>
+      <tr class="first"><th scope="row">This demo</th><td><p>It runs the chip’s Verilog, unchanged (revision {{RTL}}), compiled with Verilator. The two SRAM macros are layouts, so a behavioral model replaces them. The page starts from the state after the first program load; later programs go in over the chip’s UART. Each verdict is read from the chip’s own counters.</p><p>Except in the random-pulse test, wires are ideal: square edges and an exact clock. The I²C memory and the SMBus device are small live models. Other devices, such as the CAN node that acknowledges, are recordings from the project’s tests and do not react to a moved edge.</p></td></tr>
     </tbody>
   </table>
-</section>
-
-<section class="end">
-  <p>When it isn’t sure, it says so.</p>
-  <a class="btn" href="https://github.com/JSpectre20/referee">Read the design on GitHub</a>
 </section>
 </main>
 
 <footer>
-  <p>Referee is open source, Apache 2.0. <a href="https://github.com/JSpectre20/referee">github.com/JSpectre20/referee</a></p>
-  <p>Set in Archivo and Martian Mono, both under the SIL Open Font License. Simulator by <a href="https://verilator.org">Verilator</a>.</p>
-  <details class="licences"><summary>Licences of what is inside this file</summary><pre tabindex="0">{{LICENCES}}</pre></details>
+  <p><b>Referee</b> · Apache 2.0 · Simulated with <a href="https://verilator.org">Verilator</a> · Set in Archivo and Martian Mono</p>
+  <a class="btn" href="https://github.com/JSpectre20/referee">Repository and reproduction guide</a>
+  <details class="licenses"><summary>Licenses of the software and fonts in this file</summary><pre tabindex="0">{{LICENSES}}</pre></details>
 </footer>
 <div id="fail" class="fail" hidden></div>
 

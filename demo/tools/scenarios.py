@@ -170,7 +170,7 @@ class Scenario:
         rel = lambda p: str(p.relative_to(ROOT))  # noqa: E731
         return {"id": self.s["id"], "name": self.s["name"], "rate": self.s["rate"], "what": self.s["what"], "sent": self.s["sent"],
                 "decode": self.s.get("decode"), "contract": f"contracts/{self.s['contract']}.yaml", "contractName": self.prog.c.name,
-                "source": yaml.safe_load((ROOT / "contracts" / f"{self.s['contract']}.yaml").read_text())["source"], "skips": skips(self.s, self.prog),
+                "source": SOURCES.get(self.s["contract"]) or yaml.safe_load((ROOT / "contracts" / f"{self.s['contract']}.yaml").read_text())["source"], "skips": skips(self.s, self.prog),
                 "note": self.s.get("note", ""), "replay": bool(self.ext),
                 "program": rel(self.s["program"]), "glob": self.glob, "imgs": [rle(i) for i in self.imgs], "words": self.words,
                 "text": [t.split("\n") for t in self.source], "lines": [runs(x) for x in self.listing],
@@ -204,7 +204,12 @@ NAMES = {
 
 
 # The three pairs that are older than protocols.yaml.
-SKIPS = {"uart": ["whether a longer level ends on a bit boundary", "the bytes"], "spi": ["clock period", "the bytes"], "i2c": ["clock period", "the bytes and acknowledges"]}
+SKIPS = {"uart": ["bit boundaries inside a longer level", "byte contents"], "spi": ["clock period", "byte contents"], "i2c": ["clock period", "byte contents and acknowledges"]}
+# Where a limit is this project's own, the page says so in these words.
+SOURCES = {"uart": "8N1 framing, with a 2% bit tolerance chosen by this project", "spi": "example values in the range of a 2 MHz SPI EEPROM data sheet",
+           "can_500k": "Bosch CAN Specification 2.0, part A, with a 7% tolerance chosen by this project",
+           "dshot": "nominal times from the Betaflight DSHOT guide, tolerances chosen by this project",
+           "sent": "Freescale AN4852 Rev. 0, section 2.1, and this project's own transmitter profile"}
 
 
 def skips(s, prog):
@@ -263,6 +268,18 @@ def start_player_first(x):
     x.do("wait", SETTLE + 400)
     x.do("run", 0)
     x.do("wait", SETTLE)
+    x.do("trace")
+    x.do("wait", 300)
+
+
+def start_uart(x):
+    """The UART sends one byte (a line feed) before the trace starts, so that the Referee knows every edge the page shows."""
+    x.do("run", 1)
+    x.do("wait", SETTLE + 400)
+    x.do("run", 0)
+    x.do("wait", SETTLE)
+    x.do("push", 0x0A)
+    x.do("wait", 5210 + 600)
     x.do("trace")
     x.do("wait", 300)
 
@@ -506,76 +523,76 @@ def specs():
     dmx = [0x55, 0xAA, 0, 255]
     J = j1850
     return [
-        dict(id="uart", name="UART", rate="115.2 kbit/s", what="The serial port on almost every board", sent="Hi!", program=ENG / "uart_tx.s",
-             contract="uart", pins="0:pp", mux="0:uio0", nets={"TX": (0, 1)}, decode={"kind": "uart", "net": "TX", "bit": 521, "ascii": 1},
+        dict(id="uart", name="UART", rate="115.2 kbit/s", what="Asynchronous serial, 8N1, transmit", sent="Hi!", program=ENG / "uart_tx.s",
+             contract="uart", pins="0:pp", mux="0:uio0", nets={"TX": (0, 1)}, decode={"kind": "uart", "net": "TX", "bit": 521, "ascii": 1}, start=start_uart,
              **both(send(b"Hi!", 0, 3 * 5210 + 1200), bytes_are("TX", b"Hi!", 521))),
-        dict(id="i2c", name="I²C", rate="392 kbit/s", what="Two wires to sensors, clocks and memories", sent="Write 3C to register 10 of the EEPROM at address 50",
+        dict(id="i2c", name="I²C", rate="392 kbit/s", what="Fast-mode controller writing to an EEPROM", sent="Write 3C to register 10 of the EEPROM at address 50",
              program=ENG / "i2c_controller.s", contract="i2c_fast", pins="2:od,3:od", mux="0:uio3,1:uio2", nets={"SDA": (3, 1), "SCL": (2, 1)},
              target=[3, 2, 0x50], decode={"kind": "i2c", "sda": "SDA", "scl": "SCL"},
-             note="Here the Player holds the clock low for 1.35 µs where 1.3 µs is the least: right, but inside the margin, so the chip will not call it a pass.",
+             note="The Player’s SCL low time is 1.35 µs against a 1.3 µs minimum: in spec, but inside the guard band, so the Referee does not pass it.",
              act=lambda x: (i2c_write(x, 0x50, [0x10, 0x3C]), x.do("wait", 400)),
              check=lambda x: same(i2c_bytes(x.waves["SDA"], x.waves["SCL"]), [[(0xA0, True), (0x10, True), (0x3C, True)]])),
-        dict(id="spi", name="SPI", rate="1 MHz", what="The fast lane to flash chips and displays", sent="06, then 9F 35 C2", program=ENG / "spi_cpha0.s",
+        dict(id="spi", name="SPI", rate="1 MHz", what="Mode 0 controller, MSB first", sent="06, then 9F 35 C2", program=ENG / "spi_cpha0.s",
              contract="spi", pins="4:pp,5:pp,6:pp", mux="0:uio6,1:uio4,2:uio5", nets={"CS": (6, 1), "SCK": (4, 0), "MOSI": (5, 0)},
              decode={"kind": "spi", "cs": "CS", "sck": "SCK", "data": "MOSI"}, **both(spi_act, spi_check)),
-        dict(id="ws2812", name="WS2812", rate="800 kbit/s", what="Addressable colour LEDs", sent="Two pixels", program=fw["ws2812_tx"], contract="ws2812",
+        dict(id="ws2812", name="WS2812", rate="800 kbit/s", what="Addressable LED data line, transmit", sent="two pixels", program=fw["ws2812_tx"], contract="ws2812",
              pins="0:pp", mux="0:uio0", nets={"DIN": (0, 0)}, decode={"kind": "pulse", "net": "DIN", "split": 36, "bits": 8, "pixels": 1}, act=ws, check=lambda x: same(pulse_bytes(x.waves["DIN"], 36), [0x30, 0xFF, 0x10, 0x20, 0x00, 0xFF])),
-        dict(id="can", name="CAN", rate="500 kbit/s", what="How the parts of a car talk", sent="ID 123, data 11 22 33", program=fw["can_tx"], contract="can_500k",
+        dict(id="can", name="CAN", rate="500 kbit/s", what="Classical CAN, transmit", sent="ID 123, data 11 22 33", program=fw["can_tx"], contract="can_500k",
              pins="0:od,1:pp", mux="0:uio0", nets={"can": (0, 1), "s": (1, 1)}, label={"can": "CAN"}, hide=["s"], devices=[can_node],
              act=send(can.host_bytes(0x123, [0x11, 0x22, 0x33]), 1, 12 * can.BIT), check=can_check),
-        dict(id="can-rx", name="CAN, receiving", rate="500 kbit/s", what="The other end: read a frame and acknowledge it", sent="ID 123, from a simulated node",
+        dict(id="can-rx", name="CAN, receiving", rate="500 kbit/s", what="Classical CAN, receive and acknowledge", sent="ID 123, from a simulated node",
              program=fw["can_rx"], contract="can_500k", pins="0:od", mux="0:uio0", nets={"can": (0, 1)}, label={"can": "CAN"}, devices=[source], start=rx_start, act=rx_act),
-        dict(id="usb_ls", name="USB low speed", rate="1.5 Mbit/s", what="Keyboards and mice, digital side", sent="DATA0 packet with one byte, 52", program=fw["usb_ls_tx"],
+        dict(id="usb_ls", name="USB low speed", rate="1.5 Mbit/s", what="Low-speed packet, transmit, digital side only", sent="DATA0 packet with one byte, 52", program=fw["usb_ls_tx"],
              contract="usb_ls", pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"D+": (0, 0), "D-": (1, 1)}, **both(send([len(usb_packet), *usb_packet], 1, 300), usb_check)),
-        dict(id="onewire", name="1-Wire", rate="14.3 kbit/s", what="A thermometer on a single wire", sent="33, the command that asks for its serial number", program=fw["onewire_master"],
+        dict(id="onewire", name="1-Wire", rate="14.3 kbit/s", what="Standard-speed master", sent="33, the Read ROM command", program=fw["onewire_master"],
              contract="onewire", pins="0:od", mux="0:uio0", nets={"dq": (0, 1)}, label={"dq": "DQ"}, devices=[ow], start=ow_start, act=ow_act, check=lambda x: same(ow.written, onewire.bits([0x33]))),
-        dict(id="ps2", name="PS/2", rate="13.7 kbit/s", what="The round keyboard plug", sent="Q pressed and let go: 15, F0 15", program=fw["ps2_device"], contract="ps2",
+        dict(id="ps2", name="PS/2", rate="13.7 kbit/s", what="Keyboard side of the link", sent="key Q make and break: 15, F0 15", program=fw["ps2_device"], contract="ps2",
              pins="0:od,1:od", mux="0:uio0,1:uio1", nets={"CLK": (0, 1), "DATA": (1, 1)},
              start=lambda x: (x.do("run", 0), x.do("run", 1), x.do("wait", SETTLE), x.do("trace")), act=ps2_act,
              check=lambda x: ps2.check_tx([1, *x.waves["CLK"]], [1, *x.waves["DATA"]], PS2_KEYS)),
-        dict(id="dht22", name="DHT22", rate="about 10 kbit/s", what="The hobby humidity sensor", sent="65.8 %, −12.3 °C", program=fw["dht22"], contract="dht22",
+        dict(id="dht22", name="DHT22", rate="about 10 kbit/s", what="Humidity sensor link, sensor side", sent="65.8 %, −12.3 °C", program=fw["dht22"], contract="dht22",
              pins="0:od", mux="0:uio0", nets={"dq": (0, 1)}, label={"dq": "DATA"}, devices=[dht_peer], start=dht_start, act=dht_act),
-        dict(id="sent", name="SENT", rate="3 µs ticks", what="Pressure and position sensors in engines", sent="Nibbles 1 2 3 4 5 6", program=fw["sent_tx"],
+        dict(id="sent", name="SENT", rate="3 µs ticks", what="Automotive sensor link, fast channel, transmit", sent="Nibbles 1 2 3 4 5 6", program=fw["sent_tx"],
              contract="sent", pins="0:pp", mux="0:uio0", nets={"SENT": (0, 1)}, act=send(snib, 1, 200),
              check=lambda x: (lambda got: None)(sent.decode(x.waves["SENT"]) == sframes or 1 / 0)),
-        dict(id="smbus", name="SMBus", rate="99 kbit/s", what="Batteries and fans in laptops", sent="Write A5 to register 10, with its checksum",
+        dict(id="smbus", name="SMBus", rate="99 kbit/s", what="Controller, Write Byte with PEC", sent="Write A5 to register 10, with its checksum",
              program=ENG / "i2c_controller.s", equ=smbus.TIMING, contract="smbus", pins="2:od,3:od", mux="0:uio3,1:uio2", nets={"sda": (3, 1), "scl": (2, 1)},
              label={"sda": "SMBDAT", "scl": "SMBCLK"}, target=[3, 2, 0x2C], decode={"kind": "i2c", "sda": "sda", "scl": "scl"}, act=smb_act, check=smb_check),
-        dict(id="midi", name="MIDI", rate="31.25 kbit/s", what="Keyboards that play music", sent="Note on: middle C, velocity 100", program=fw["midi_tx"],
+        dict(id="midi", name="MIDI", rate="31.25 kbit/s", what="MIDI 1.0 DIN, transmit", sent="Note on: middle C, velocity 100", program=fw["midi_tx"],
              contract="midi", pins="0:pp", mux="0:uio0", nets={"TX": (0, 1)}, decode={"kind": "uart", "net": "TX", "bit": 1920},
              **both(send(midi, 0, 3 * 19200 + 1200), bytes_are("TX", midi, 1920))),
-        dict(id="dmx512", name="DMX512", rate="250 kbit/s", what="Stage lighting", sent="24 channels: 55 AA 00 FF, six times", program=fw["dmx512_tx"], contract="dmx512",
+        dict(id="dmx512", name="DMX512", rate="250 kbit/s", what="Stage lighting control, transmit", sent="24 channels: 55 AA 00 FF, six times", program=fw["dmx512_tx"], contract="dmx512",
              pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"DMX": (0, 1), "tag": (1, 0)}, act=send([0] + dmx * 6, 1, 200),
              check=lambda x: dmx512.inspect(x.waves["DMX"], x.waves["tag"], dmx * 6)),
-        dict(id="lin", name="LIN", rate="19.2 kbit/s", what="Windows, seats and mirrors in a car", sent="Header 12, one byte", program=fw["lin_master"], contract="lin",
+        dict(id="lin", name="LIN", rate="19.2 kbit/s", what="LIN 2.2A master", sent="Header 12, one byte", program=fw["lin_master"], contract="lin",
              pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"LIN": (0, 1), "tag": (1, 0)}, act=send(lin_data, 1, 200),
              check=lambda x: lin.inspect(x.waves["LIN"], x.waves["tag"], lin.prepare(0x12, [1]))),
-        dict(id="modbus", name="Modbus RTU", rate="19.2 kbit/s", what="Factory machines and meters", sent="Read two registers of device 1", program=fw["modbus_tx"],
+        dict(id="modbus", name="Modbus RTU", rate="19.2 kbit/s", what="RTU over a serial line, request", sent="Read two registers of device 1", program=fw["modbus_tx"],
              contract="modbus", pins="0:pp,1:pp", mux="0:uio0", nets={"TX": (0, 1), "DE": (1, 0)}, act=send(list(modb.host(modbus)), 1, 200),
              check=lambda x: modb.inspect(x.waves["TX"], x.waves["DE"], [modbus])),
-        dict(id="dshot", name="DShot300", rate="300 kbit/s", what="Drone motor commands", sent="Throttle 1046, then 48", program=fw["dshot_tx"], contract="dshot",
+        dict(id="dshot", name="DShot300", rate="300 kbit/s", what="Motor controller commands, transmit", sent="Throttle 1046, then 48", program=fw["dshot_tx"], contract="dshot",
              pins="0:pp", mux="0:uio0", nets={"DSHOT": (0, 0)}, act=send(dbytes, 2, 500),
              check=lambda x: None if dshot.decode(x.waves["DSHOT"]) == dframes else 1 / 0),
-        dict(id="arinc429", name="ARINC 429", rate="100 kbit/s", what="Airliner instruments", sent="Labels 310 and 205", program=fw["arinc429_tx"], contract="arinc429",
+        dict(id="arinc429", name="ARINC 429", rate="100 kbit/s", what="Avionics data bus, high speed, transmit", sent="Labels 310 and 205", program=fw["arinc429_tx"], contract="arinc429",
              pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"A": (0, 0), "B": (1, 0)}, act=send([b for w in ar_words for b in arinc.host(w)], 2, 300),
              check=lambda x: None if arinc.decode(x.waves["A"], x.waves["B"]) == ar_words else 1 / 0),
-        dict(id="j1850vpw", name="J1850 VPW", rate="10.4 kbit/s", what="Older American cars", sent="F2 01 83", program=fw["j1850vpw_tx"], contract="j1850vpw",
+        dict(id="j1850vpw", name="J1850 VPW", rate="10.4 kbit/s", what="Automotive bus, variable pulse width, transmit", sent="F2 01 83", program=fw["j1850vpw_tx"], contract="j1850vpw",
              pins="0:pp,1:pp", mux="0:uio0", nets={"J1850": (0, 0), "tag": (1, 0)}, act=send(list(J.host(j_frame)), 1, 300),
              check=lambda x: None if J.decode(x.waves["J1850"]) == [j_frame + bytes([J.crc8(j_frame)])] else 1 / 0),
-        dict(id="irda_sir", name="IrDA SIR", rate="115.2 kbit/s", what="Infrared between old phones", sent="Start of an IrLAP frame", program=fw["irda_sir_tx"], contract="irda_sir",
+        dict(id="irda_sir", name="IrDA SIR", rate="115.2 kbit/s", what="Infrared serial, LED drive, transmit", sent="Start of an IrLAP frame", program=fw["irda_sir_tx"], contract="irda_sir",
              pins="0:pp", mux="0:uio0", nets={"LED": (0, 0)}, act=irda_act, check=lambda x: same(irda.uart(x.waves["LED"]), list(ir_wire))),
-        dict(id="qspi", name="Quad SPI", rate="4 lanes", what="Flash memory, four bits at a time (writes only)", sent="Page program at 000100", program=fw["qspi_tx"], contract="qspi",
+        dict(id="qspi", name="Quad SPI", rate="4 lanes", what="Flash page program on four data lines, write only", sent="Page program at 000100", program=fw["qspi_tx"], contract="qspi",
              pins="0:pp,1:pp,2:pp,3:pp,4:pp,5:pp", mux="0:uio0,1:uio1,2:uio2,3:uio3", nets={n: (k, 0) for k, n in enumerate(qspi.NETS)},
              label={n: n.upper() for n in qspi.NETS}, **both(qspi_act, qspi_check)),
-        dict(id="hdlc", name="HDLC", rate="100 kbit/s", what="Leased lines and routers", sent="One PPP frame: FF 03 C0 21 01 7E FF 00", program=fw["hdlc_tx"], contract="hdlc",
+        dict(id="hdlc", name="HDLC", rate="100 kbit/s", what="Synchronous HDLC for PPP (RFC 1662), line driver", sent="One PPP frame: FF 03 C0 21 01 7E FF 00", program=fw["hdlc_tx"], contract="hdlc",
              pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"CLK": (0, 0), "DATA": (1, 0)}, act=hdlc_act,
              check=lambda x: same(hdlc.decode(x.waves["CLK"], x.waves["DATA"]), ([bytes.fromhex("FF03C021017EFF00")], 0))),
-        dict(id="dynamixel", name="DYNAMIXEL", rate="57.6 kbit/s", what="Robot joints", sent="Ping servo 1 and read its answer", program=fw["dynamixel"], contract="dynamixel",
+        dict(id="dynamixel", name="DYNAMIXEL", rate="57.6 kbit/s", what="Protocol 2.0 servo bus, controller", sent="Ping servo 1 and read its answer", program=fw["dynamixel"], contract="dynamixel",
              pins="0:pp,1:pp", mux="0:uio4,1:uio1", nets={"tx": (0, 1), "dir": (1, 0), "bus": (4, 1)}, label={"tx": "TX", "dir": "DIR", "bus": "BUS"},
              devices=[dxl.Buffer(), servo], act=dxl_act),
-        dict(id="flexray", name="FlexRay", rate="2.5 Mbit/s", what="Steering and brakes by wire", sent="Two static frames", program=fw["flexray_tx"], contract="flexray",
+        dict(id="flexray", name="FlexRay", rate="2.5 Mbit/s", what="Static frame, transmit", sent="Two static frames", program=fw["flexray_tx"], contract="flexray",
              pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"TxD": (0, 1), "TxEN": (1, 1)}, act=fr_act, check=lambda x: same(flexray.decode(x.waves["TxD"], x.waves["TxEN"]), [((3, 0, 7, 0, 0), [])] * 2)),
-        dict(id="vga_sync", name="VGA sync", rate="800 × 600", what="The sync pulses of a monitor (no picture)", sent="14 lines of a shortened frame", program=fw["vga_sync"], equ=vga.SHORT,
+        dict(id="vga_sync", name="VGA sync", rate="800 × 600", what="800 × 600 at 60 Hz, sync timing only", sent="14 lines of a shortened frame", program=fw["vga_sync"], equ=vga.SHORT,
              contract="vga_hsync", pins="0:pp,1:pp", mux="0:uio0", nets={"HSYNC": (0, 0), "VSYNC": (1, 0)}, act=vga_act, check=vga_check),
     ]
 

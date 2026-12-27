@@ -22,7 +22,7 @@ async function open(width, height, extra = {}, hash = '') {
   p.shot = async n => shots && p.screenshot({ path: `${shots}/${n}.png` });
   return p;
 }
-const text = (p, q) => p.locator(q).innerText(), colour = (p, q) => p.evaluate(q => getComputedStyle(document.querySelector(q)).backgroundColor, q);
+const text = (p, q) => p.locator(q).innerText(), color = (p, q) => p.evaluate(q => getComputedStyle(document.querySelector(q)).backgroundColor, q);
 const word = p => p.evaluate(() => document.getElementById('word').innerText.replace(/\s+/g, ' ').toUpperCase());
 async function drag(p, q, dx) {
   const b = await p.locator(q).boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2;
@@ -33,16 +33,16 @@ async function drag(p, q, dx) {
 
 part('call', async () => {
   const p = await open(1440, 900, { reducedMotion: 'reduce' });
-  check(await word(p) === 'CAN’T TELL' && /Wrong/.test(await text(p, '#other')), 'opens on 247 ns: the chip can’t tell, the other checker is wrong');
+  check(await word(p) === 'CAN’T TELL' && /wrong/.test(await text(p, '#other')), 'opens on 247 ns: the chip can’t tell, the other checker is wrong');
   await drag(p, '#wire .grab[aria-label^=End] .ring', 300); await p.shot('pass');
-  check(await word(p) === 'PASS' && /long enough/i.test(await text(p, '#says')) && /^Long enough by/.test(await text(p, '#truth')) && await colour(p, '#call') === 'rgb(22, 195, 160)', 'pulled long: PASS, in its words and its colour');
+  check(await word(p) === 'PASS' && /Certain: at least 250/.test(await text(p, '#says')) && /in spec/.test(await text(p, '#truth')) && /over the 250/.test(await text(p, '#truthsub')) && await color(p, '#word') === 'rgb(22, 195, 160)', 'pulled long: PASS, in its words and its color');
   await p.waitForFunction(() => location.hash.startsWith('#pulse='), null, { timeout: 3000 }).catch(() => {}); check(p.url().includes('#pulse='), 'the address holds the state');
   const url = p.url();
   await drag(p, '#wire .grab[aria-label^=End] .ring', -440); await p.shot('violation');
-  check(await word(p) === 'VIOLATION' && /too short/i.test(await text(p, '#says')) && /^Too short by/.test(await text(p, '#truth')) && await colour(p, '#call') === 'rgb(255, 80, 56)', 'pulled short: VIOLATION, in its words and its colour');
-  await drag(p, '#wire .grab[aria-label^=Short] .ring', -170);
+  check(await word(p) === 'VIOLATION' && /Certain: under 250/.test(await text(p, '#says')) && /too short/.test(await text(p, '#truth')) && /under the 250/.test(await text(p, '#truthsub')) && await color(p, '#word') === 'rgb(255, 80, 56)', 'pulled short: VIOLATION, in its words and its color');
+  await drag(p, '#wire .grab[aria-label^=Minimum] .ring', -170);
   const lim = await p.evaluate(() => call.limit); check(await word(p) !== 'VIOLATION' && lim < 250, 'an easier rule changes the answer: ' + await word(p) + ' at ' + lim + ' ns');
-  check(/catch it out/.test(await text(p, '#dare')) && /Referee 0/.test(await text(p, '#dare')), await text(p, '#dare'));
+  check(/pulses tried/.test(await text(p, '#dare')) && /Referee 0/.test(await text(p, '#dare')), await text(p, '#dare'));
   await p.locator('#wire .grab[aria-label^=End]').focus();
   for (let k = 0; k < 12; k++) await p.keyboard.press('PageUp');
   await p.waitForTimeout(300); check(await word(p) === 'PASS', 'the keyboard does the same');
@@ -56,11 +56,11 @@ part('call', async () => {
       if (n % 2) { call.setLimit(ns); call.v = null; call.set(w); } else { call.setLimit(ns === 500 ? 300 : ns + 5); call.v = null; call.set(w); await answer(); call.v = null; call.setLimit(ns); }  // (by the pulse, or by the rule)
       await answer();
       const q = await chip.ask('pulse', { limit: call.data.limits.findIndex(l => l.ns === ns), rise: .25, fall: .25 + w / NS }); n++;
-      if (call.v !== q.verdict || !document.querySelector('#wire').textContent.includes(`at least ${ns} ns`)) bad.push([ns, w]); }
+      if (call.v !== q.verdict || !document.querySelector('#wire').textContent.includes(`min ${ns} ns`)) bad.push([ns, w]); }
     call.setLimit(was[1]); call.set(was[0]); await new Promise(q => setTimeout(q, 500)); return { n, bad }; });
   check(!told.bad.length, `${told.n} pulses at four rules: the word is the chip's word for the rule that stands there ${told.bad.slice(0, 5).join(' ')}`);
-  // the strip under the pulse: at every length the colour that is drawn there is the answer the chip gives there
-  const strip = await p.evaluate(async () => { const box = [...document.querySelectorAll('#wire rect')].filter(q => q.getAttribute('height') === '38'), bad = [], seen = new Set(); let n = 0;
+  // the strip under the pulse: at every length the color that is drawn there is the answer the chip gives there
+  const strip = await p.evaluate(async () => { const box = [...document.querySelectorAll('#wire rect')].filter(q => q.getAttribute('height') === '30'), bad = [], seen = new Set(); let n = 0;
     for (let w = 40; w < 560; w += 4) { const q = await chip.ask('pulse', { limit: call.i, rise: .25, fall: .25 + w / NS }), x = call.x(w), at = box.find(b => x >= +b.getAttribute('x') && x < +b.getAttribute('x') + +b.getAttribute('width'));
       n++; seen.add(q.verdict); const near = box.some(b => Math.abs(x - +b.getAttribute('x')) < 3 * call.k); if (!near && (!at || at.getAttribute('fill') !== ['#ffcb05', '#16c3a0', '#ff5038'][q.verdict])) bad.push(w); }
     return { n, bad, kinds: seen.size }; });
@@ -72,10 +72,10 @@ part('call', async () => {
 part('why', async () => {
   const p = await open(1440, 900, { reducedMotion: 'reduce' });
   await p.locator('#twins').scrollIntoViewIfNeeded(); await p.waitForTimeout(300);
-  check(/third answer/.test(await text(p, '#twinsay')), 'the twins agree');
-  const names = await p.evaluate(() => [...document.querySelectorAll('#twins text')].map(t => t.textContent).join('|')); check(names.includes('A: 241.7 ns, too short|High at 15 looks|Can’t tell') && names.includes('B: 258.3 ns, long enough|High at 15 looks|Can’t tell'), 'and each says what is true of it');
+  check(/third verdict/.test(await text(p, '#twinsay')), 'the twins agree');
+  const names = await p.evaluate(() => [...document.querySelectorAll('#twins text')].map(t => t.textContent).join('|')); check(names.includes('Pulse A: 241.7 ns, too short|15 high samples|Can’t tell') && names.includes('Pulse B: 258.3 ns, in spec|15 high samples|Can’t tell'), 'and each says what is true of it');
   await drag(p, '#twins .grab[aria-label="End of pulse B"] .ring', 60);
-  check(/against 16/.test(await text(p, '#twinsay')) && /inside its margin/.test(await text(p, '#twinsay')), 'one look more: ' + await text(p, '#twinsay'));
+  check(/against 16/.test(await text(p, '#twinsay')) && /inside the guard band/.test(await text(p, '#twinsay')), 'one look more: ' + await text(p, '#twinsay'));
   await drag(p, '#twins .grab[aria-label="End of pulse A"] .ring', -300);
   check(/certain/.test(await text(p, '#twinsay')), 'far enough: ' + await text(p, '#twinsay'));
   await p.locator('#lots').scrollIntoViewIfNeeded(); await p.waitForTimeout(1200);
@@ -88,7 +88,7 @@ part('stage', async () => {
   const p = await open(1440, 900, { reducedMotion: 'reduce' });
   const settle = async id => { await p.waitForFunction(i => stage.r && stage.r.id === i && !stage.fresh && !stage.waiting, id, { timeout: 20000 }); };
   await p.locator('.stage').scrollIntoViewIfNeeded(); await settle('uart');
-  check(/^\s*24 pass\s+1 can’t tell/.test(await text(p, '#line')) && await p.evaluate(() => ['≥ 8.507 µs', '≤ 8.854 µs', 'every level', 'a single low bit'].every(q => WRITTEN.has(q)) && !WRITTEN.has('≤ 8.507 µs')), 'the summary and the limits, as in the contract: ' + (await text(p, '#line')).slice(0, 60).replace(/\s+/g, ' '));
+  check(/^\s*25 pass\./.test(await text(p, '#line')) && await p.evaluate(() => ['≥ 8.507 µs', '≤ 8.854 µs', 'every level', 'a single low bit'].every(q => WRITTEN.has(q)) && !WRITTEN.has('≤ 8.507 µs')), 'the summary and the limits, as in the contract: ' + (await text(p, '#line')).slice(0, 60).replace(/\s+/g, ' '));
   await p.fill('#says-in', 'Referee'); await p.waitForTimeout(700);
   check((await p.evaluate(() => stage.text.map(t => String.fromCharCode(t[4])).join(''))) === 'Referee', 'typed text comes out of the wire');
   // cut the second stop bit short with the mouse
@@ -98,7 +98,7 @@ part('stage', async () => {
   await p.mouse.up(); await p.waitForTimeout(500); await p.shot('pulled');
   const viol = await p.evaluate(() => stage.r.judged.filter(j => j.verdict === 2).length);
   check(at.before === 0 && viol > 0, `an edge pulled by hand: ${viol} violation(s)`);
-  check(/“Referee”, as sent/.test(await text(p, '#rdec')) && /Violation: .* too short/.test(await text(p, '#rref')) && await p.evaluate(() => document.getElementById('speak').dataset.verdict === '2'), `the ruling: ${(await text(p, '#rdec')).replace('\n', ': ')} | ${(await text(p, '#rref')).replace('\n', ': ')}`);
+  check(/“Referee”, as sent/.test(await text(p, '#rdec')) && /Violation\s+.* too short/.test(await text(p, '#rref')) && await p.evaluate(() => document.getElementById('ruling').dataset.verdict === '2'), `the ruling: ${(await text(p, '#rdec')).replace('\n', ': ')} | ${(await text(p, '#rref')).replace('\n', ': ')}`);
   const shared = p.url().slice(p.url().indexOf('#'));
   { const q = await open(1440, 900, { reducedMotion: 'reduce' }, shared); await q.waitForFunction(() => stage.r && !stage.fresh && !document.getElementById('ruling').hidden, null, { timeout: 15000 });
     check(await q.evaluate(() => stage.r.judged.some(j => j.verdict === 2) && stage.word() === 'Referee'), 'the address brings back the text and the pulled edge: ' + shared); await q.context().close(); }
@@ -106,7 +106,7 @@ part('stage', async () => {
     const say = c => (v.match(new RegExp(`^b${c} `, 'gm')) || []).length, sum = await p.evaluate(() => stage.r.judged.reduce((c, j) => (c[j.verdict]++, c), [0, 0, 0]));
     check(/\$enddefinitions/.test(v) && say('01') === sum[1] && say('10') === sum[2] && say('11') === sum[0] && sum[2] > 0, `${d.suggestedFilename()}: ${sum[1]} pass, ${sum[2]} violation(s), ${sum[0]} can’t tell in it, as on the page`); }
   await p.click('#undo'); await p.waitForTimeout(400);
-  check(await p.evaluate(() => !document.getElementById('speak').dataset.verdict), 'the colour goes with it');
+  check(await p.evaluate(() => document.getElementById('ruling').hidden), 'the ruling goes with it');
   check(await p.evaluate(() => !stage.r.judged.some(j => j.verdict === 2)), 'put back: no violation');
   await p.click('#break'); await p.waitForFunction(() => stage.patches.length && !stage.drag); await p.waitForTimeout(500); await p.shot('broken');
   check(await p.evaluate(() => stage.r.judged.some(j => j.verdict === 2)), 'one click breaks an edge: ' + (await text(p, '#rref')).replace('\n', ': ') + ', decoder: ' + (await text(p, '#rdec')).split('\n')[1]);
@@ -138,15 +138,15 @@ part('tester', async () => {  // what a tester found on 27 December: each stays 
     await p.click('#break'); await p.waitForFunction(() => stage.patches.length, null, { timeout: 5000 }); await p.waitForTimeout(150);
     if (then === '#says-in') await p.fill(then, 'Hello'); else await p.click(then);
     await p.waitForTimeout(900); await settle();
-    check(await p.evaluate(() => !stage.drag && !stage.patches.length && !document.getElementById('speak').dataset.verdict), `${then} in the middle of a break leaves a clean stage`);
+    check(await p.evaluate(() => !stage.drag && !stage.patches.length && document.getElementById('ruling').hidden), `${then} in the middle of a break leaves a clean stage`);
   }
   check(!p.errors.length, 'no errors ' + p.errors);
   const at = async (hash, w = 1440, h = 900, more = {}) => { const q = await open(w, h, { reducedMotion: 'reduce', ...more }, hash); await q.waitForFunction(() => stage.r && !stage.fresh, null, { timeout: 15000 }); await q.waitForTimeout(500); return q; };
   let q = await at('#can?pull=can.16242.16479');
-  check(await q.evaluate(() => document.getElementById('ruling').dataset.verdict === 'none' && !document.getElementById('speak').dataset.verdict && !stage.r.judged.some(j => j.verdict !== 1)), 'fewer intervals to judge is not called a verdict: ' + (await text(q, '#rref')).split('\n').pop());
+  check(await q.evaluate(() => document.getElementById('ruling').dataset.verdict === 'none' && /No verdict/.test(document.getElementById('rref').innerText) && !stage.r.judged.some(j => j.verdict !== 1)), 'fewer intervals to judge is not called a verdict: ' + (await text(q, '#rref')).split('\n').pop());
   q = await at('#usb_ls?pull=D%2B.7374.7450'); check(await q.evaluate(() => stage.patches.length === 1 && location.hash.includes('usb_ls')), 'a USB link keeps its pull');
-  q = await at('#uart?pull=TX.5742.6162_TX.5221.6092'); check(await q.evaluate(() => stage.edges.TX.includes(6162) && stage.edges.TX.includes(6092) && location.hash.endsWith('TX.5742.6162_TX.5221.6092')), 'two pulls in an address: both edges exactly where it says');
-  q = await at('#ws2812?say=FFFFFF-000000'); check(await q.evaluate(() => /LED 1: red FF, green FF, blue FF/.test(stage.text.map(t => t[2]).join()) && stage.typed === 'ffffff-000000'), 'colours come with the address');
+  q = await at('#uart?pull=TX.5751.6171_TX.5230.6101'); check(await q.evaluate(() => stage.edges.TX.includes(6171) && stage.edges.TX.includes(6101) && location.hash.endsWith('TX.5751.6171_TX.5230.6101')), 'two pulls in an address: both edges exactly where it says');
+  q = await at('#ws2812?say=FFFFFF-000000'); check(await q.evaluate(() => /LED 1: red FF, green FF, blue FF/.test(stage.text.map(t => t[2]).join()) && stage.typed === 'ffffff-000000'), 'colors come with the address');
   for (const bad of ['#pulse=1.2.3,250', '#pulse=abc', '#pulse=300,99999', '#uart?say=%F0%9F%98%80&pull=TX.1.99999999_X.2.3_TX.x.y', '#i2c?say=zz', '#uart?say=' + 'a'.repeat(5000), '#%00<img src=x onerror=alert(1)>']) {
     q = await at(bad); check(!q.errors.length && await q.evaluate(() => !document.body.innerText.includes('NaN') && call.i >= 14 && call.i <= 80 && call.w >= 30 && call.w <= 575 && !document.querySelector('img')), 'a bad address does no harm: ' + bad.slice(0, 60) + ' ' + q.errors); await q.context().close();
   }
@@ -181,12 +181,12 @@ for (const third of [0, 1, 2]) part(`protocols ${third + 1}`, async () => {  // 
     const r = await p.evaluate(() => ({ v: stage.r.judged.reduce((a, j) => (a[j.verdict]++, a), [0, 0, 0]), stuck: stage.r.stuck, lost: stage.r.lost, line: document.getElementById('line').innerText, code: stage.lit.every(n => n > 0), same: JSON.stringify(stage.r.counts) === JSON.stringify(stage.s.expect.counts) || !!stage.custom }));
     check(r.v[1] && !r.v[2] && !r.stuck && !r.lost && r.code && r.same, `${id}: ${r.v[1]} pass, ${r.v[0]} can’t tell`);
     await p.click('#break');
-    await p.waitForFunction(() => stage.r.judged.some(j => j.verdict === 2) || /never accuse/.test(document.getElementById('line').innerText), null, { timeout: 15000 });
+    await p.waitForFunction(() => stage.r.judged.some(j => j.verdict === 2) || /never report a violation/.test(document.getElementById('line').innerText), null, { timeout: 15000 });
     const b = await p.evaluate(() => stage.r.judged.filter(j => j.verdict === 2).length);
     check(id === 'qspi' ? !b : b, `${id}: broken on request, ${b} violation(s)`);
-    if (b) check(await p.evaluate(() => {  // the headline, the sentence and the colour tell the same story
+    if (b) check(await p.evaluate(() => {  // the headline, the sentence and the color tell the same story
       const j = stage.ruled, q = stage.rules[j.row], off = Math.abs((j.y - j.x) * NS - q.ns), line = document.getElementById('line').innerText, head = document.getElementById('rref').innerText;
-      return head.includes(stage.span(+off.toPrecision(2))) && line.includes(stage.limit(q)) && line.includes(stage.time(j.y - j.x)) && document.getElementById('speak').dataset.verdict === '2';
+      return head.includes(stage.span(+off.toPrecision(2))) && line.includes(stage.limit(q)) && line.includes(stage.time(j.y - j.x)) && document.getElementById('ruling').dataset.verdict === '2';
     }), `${id}: ${(await text(p, '#rref')).split('\n').pop()}`);
     await p.click(b ? '#undo' : '#fit'); await p.waitForFunction(() => !stage.waiting);
     if (['i2c', 'ws2812', 'qspi', 'dynamixel', 'can'].includes(id)) await p.shot('p-' + id);
@@ -195,15 +195,15 @@ for (const third of [0, 1, 2]) part(`protocols ${third + 1}`, async () => {  // 
 });
 part('ruling', async () => {  // green is only for an edge that every rule passes; each of these was once called "inside the rules"
   const q = async h => { const p = await open(1440, 900, { reducedMotion: 'reduce' }, h); await p.waitForFunction(() => stage.r && !stage.fresh && !stage.waiting, null, { timeout: 15000 });
-    const o = await p.evaluate(() => ({ v: document.getElementById('ruling').dataset.verdict, flood: document.getElementById('speak').dataset.verdict, ref: document.getElementById('rref').innerText, dec: document.getElementById('rdec').innerText, line: document.getElementById('line').innerText, n: stage.patches.length, viol: stage.r.judged.filter(j => j.verdict === 2).length, lost: stage.r.lost })); await p.context().close(); return o; };
+    const o = await p.evaluate(() => ({ v: document.getElementById('ruling').dataset.verdict, shown: document.getElementById('rbadge').innerText, tint: getComputedStyle(document.getElementById('speak')).backgroundColor, ref: document.getElementById('rref').innerText, dec: document.getElementById('rdec').innerText, line: document.getElementById('line').innerText, n: stage.patches.length, viol: stage.r.judged.filter(j => j.verdict === 2).length, lost: stage.r.lost })); await p.context().close(); return o; };
   for (const [h, v, dec, line, lost] of [
-    ['#spi?pull=CS.2304.2357', '0', /same bytes/, /before the Referee was watching/], ['#spi?pull=CS.2304.2913', '0', /something else/, /./],
-    ['#i2c?pull=SDA.3819.3896', 'none', /same bytes/, /too near/], ['#i2c?pull=SDA.19503.19194', 'none', /./, /./], ['#smbus?pull=scl.28243.28249', 'none', /./, /too near/], ['#smbus?pull=scl.4723.4729', 'none', /./, /./],
-    ['#uart?pull=TX.1574.1674', '0', /as sent/, /before the Referee was watching/], ['#uart?pull=TX.3658.3033', '1', /Reads “Li!”/, /at least 8.507/], ['#can?pull=can.10002.10062', '1', /^/, /recording/],
-    ['#smbus?pull=sda.28851.28250', '0', /./, /./, 'lost'], ['#smbus?pull=scl.27340.27498', '1', /same bytes/, /./], ['#uart?pull=TX.5742.5400', '2', /Reads/, /must be at least/],
+    ['#spi?pull=CS.2304.2357', '0', /Same bytes/, /before the Referee started/], ['#spi?pull=CS.2304.2913', '0', /Different bytes/, /./],
+    ['#i2c?pull=SDA.3819.3896', 'none', /Same bytes/, /within 200 ns/], ['#i2c?pull=SDA.19503.19194', 'none', /./, /./], ['#smbus?pull=scl.28243.28249', 'none', /./, /within 200 ns/], ['#smbus?pull=scl.4723.4729', 'none', /./, /./],
+    ['#uart?pull=TX.1583.1683', '1', /as sent/, /minimum 8.507/], ['#uart?pull=TX.3667.3042', '1', /“Li!”, not as sent/, /minimum 8.507/], ['#can?pull=can.10002.10062', '1', /^/, /recording/],
+    ['#smbus?pull=sda.28851.28250', '0', /./, /./, 'lost'], ['#smbus?pull=scl.27340.27498', '1', /Same bytes/, /./], ['#uart?pull=TX.5751.5409', '2', /not as sent/, /minimum 8.507/],
   ]) {
     const o = await q(h);
-    check(o.n === 1 && o.v === v && dec.test(o.dec) && line.test(o.line) && (v === '2' || v === '0' ? o.flood === v : !o.flood) && (v === '2') === o.viol > 0 && !!lost === o.lost > 0 && !/inside the rules|nothing wrong/i.test(o.ref + o.dec), `${h}: ${(o.ref + ' | ' + o.dec).replace(/\n/g, ': ')}`);
+    check(o.n === 1 && o.v === v && dec.test(o.dec) && line.test(o.line) && o.shown === { 0: 'Can’t tell', 1: 'Pass', 2: 'Violation', none: 'No verdict' }[v] && o.tint === 'rgb(246, 247, 249)' && (v === '2') === o.viol > 0 && !!lost === o.lost > 0 && !/inside the rules|nothing wrong/i.test(o.ref + o.dec), `${h}: ${(o.ref + ' | ' + o.dec).replace(/\n/g, ': ')}`);
   }
 });
 part('drags', async () => {  // an edge ends where the hand lets go, however fast it was
@@ -247,7 +247,7 @@ part('links', async () => {  // the same address is the same experiment on every
     check(got.every(g => g === JSON.stringify(want)) && inside.every(Boolean), `${h}: ${[...new Set(got)].join(' and ')} on ${got.length} screens, handles in reach`);
   }
   const p = await open(1440, 900, { reducedMotion: 'reduce' });
-  await p.locator('#wire .grab[aria-label^=End]').focus(); await p.keyboard.press('End'); await p.locator('#wire .grab[aria-label^=Short]').focus(); await p.keyboard.press('End');
+  await p.locator('#wire .grab[aria-label^=End]').focus(); await p.keyboard.press('End'); await p.locator('#wire .grab[aria-label^=Minimum]').focus(); await p.keyboard.press('End');
   await p.waitForFunction(() => location.hash === '#pulse=575,500'); const before = await word(p); await p.reload(); await p.waitForFunction(() => document.documentElement.dataset.ready); await p.waitForTimeout(200);
   check(before === await word(p) && before === 'PASS', 'both handles at their ends: the same after a reload: ' + before);
   await p.click('nav a[href="#proof"]'); await p.locator('#more').scrollIntoViewIfNeeded(); await p.waitForFunction(() => race.n >= 1000 && !race.busy); await p.goBack(); await p.waitForTimeout(500);
@@ -256,7 +256,7 @@ part('links', async () => {  // the same address is the same experiment on every
 part('input', async () => {
   const p = await open(1440, 900, { reducedMotion: 'reduce' }, '#spi'), settle = async () => { await p.waitForTimeout(60); await p.waitForFunction(() => stage.r && !stage.fresh && !stage.waiting && !stage.trying && !stage.drag, null, { timeout: 15000 }); }, bytes = () => p.evaluate(() => stage.text.filter(t => /^[0-9A-F]{2}$/.test(t[2])).map(t => t[2]).join(' '));
   await settle();
-  for (const [v, wire, say] of [['0102030405060708', '01 02 03 04 05 06 07 08', ''], ['01 02 03 04 05 06 07 08 09', '01 02 03 04 05 06 07 08', 'At most 8 bytes'], ['ZZ', '01 02 03 04 05 06 07 08', 'Hex bytes only'], ['123', '01 02 03 04 05 06 07 08', 'Two digits'], ['06, 9F', '06 9F', '']]) {
+  for (const [v, wire, say] of [['0102030405060708', '01 02 03 04 05 06 07 08', ''], ['01 02 03 04 05 06 07 08 09', '01 02 03 04 05 06 07 08', 'At most 8 bytes'], ['ZZ', '01 02 03 04 05 06 07 08', 'Hex bytes only'], ['123', '01 02 03 04 05 06 07 08', 'Use two digits'], ['06, 9F', '06 9F', '']]) {
     await p.fill('#says-in', v); await settle();
     check(await bytes() === wire && (say ? (await text(p, '#line')).startsWith(say) : await p.getAttribute('#says-in', 'aria-invalid') === 'false'), `“${v}”: ${wire} on the wire${say ? ', and it says why' : ''}`);
   }
@@ -270,11 +270,11 @@ part('spoken', async () => {  // the keyboard, and what is read out
   check(await p.getAttribute('#word', 'aria-live') === null, 'the entrance is not read out');
   await p.locator('#more').scrollIntoViewIfNeeded(); await p.waitForFunction(() => race.n >= 1000 && !race.busy, null, { timeout: 15000 });
   await p.focus('#more'); for (const n of [2000, 3000]) { await p.keyboard.press('Enter'); await p.waitForFunction(n => race.n >= n && !race.busy, n, { timeout: 8000 }); }
-  check(/3,000 pulses judged. Referee: 0 wrong/.test(await p.evaluate(() => document.getElementById('told').textContent)) && await p.evaluate(() => document.activeElement.id === 'more'), 'Enter twice on “1,000 more”: the place is kept, the result is told');
+  check(/3,000 pulses checked. Referee: 0 wrong/.test(await p.evaluate(() => document.getElementById('told').textContent)) && await p.evaluate(() => document.activeElement.id === 'more'), 'Enter twice on “1,000 more”: the place is kept, the result is told');
   await p.click('#p-uart'); await p.locator('#scope').scrollIntoViewIfNeeded(); await p.waitForTimeout(300); await p.evaluate(() => stage.stop());
   await p.evaluate(() => { window.L = []; new MutationObserver(() => L.push(document.getElementById('line').innerText)).observe(document.getElementById('line'), { childList: true, characterData: true, subtree: true }); });
   await p.click('#break'); await p.waitForFunction(() => stage.patches.length && !stage.drag && !stage.waiting); await p.waitForTimeout(300);
-  const said = await p.evaluate(() => L); check(said.length <= 2 && !said.some(s => /No rule judged/.test(s)), `one break, ${said.length} sentence(s), none of them false`);
+  const said = await p.evaluate(() => L); check(said.length <= 2 && !said.some(s => /No rule judges/.test(s)), `one break, ${said.length} sentence(s), none of them false`);
   await p.evaluate(() => document.getElementById('undo').click()); await p.waitForTimeout(400);
   for (const stop of ['#prev', '#run']) {
     await p.click('#break'); await p.waitForFunction(() => stage.anim && stage.patches.length); await p.waitForTimeout(200); await p.click(stop); await p.waitForFunction(() => !stage.waiting && !stage.anim); await p.waitForTimeout(100);
@@ -286,11 +286,11 @@ part('spoken', async () => {  // the keyboard, and what is read out
 });
 part('no chip', async () => {  // without a chip there are no answers, and the page says so
   const raw = async (init, js = true, wait = 1500) => { const c = await browser.newContext({ viewport: { width: 1440, height: 900 }, javaScriptEnabled: js }), p = await c.newPage(); if (init) await p.addInitScript(init); await p.goto(page); await p.waitForTimeout(wait); return p; };
-  const state = p => p.evaluate(() => ({ ready: document.documentElement.dataset.ready, word: document.getElementById('word').innerText, v: document.getElementById('call').dataset.verdict, fail: document.getElementById('fail').hidden ? '' : document.getElementById('fail').innerText, says: document.getElementById('says').innerText }));
+  const state = p => p.evaluate(() => ({ ready: document.documentElement.dataset.ready, word: document.getElementById('word').innerText, v: document.getElementById('word').dataset.verdict, fail: document.getElementById('fail').hidden ? '' : document.getElementById('fail').innerText, says: document.getElementById('says').innerText }));
   let s = await state(await raw('window.Worker = class { constructor() { setTimeout(() => this.onerror(new Event("error")), 40); } postMessage() {} terminate() {} }', true, 3000)); check(s.ready && s.v === '0' && !s.fail, 'a worker that the browser refuses: the chip runs on the page instead');
   s = await state(await raw('window.Worker = undefined', true, 3000)); check(s.ready && s.v === '0', 'no workers at all: the same');
-  s = await state(await raw('window.Worker = undefined; delete window.WebAssembly')); check(!s.ready && !s.word && s.v === undefined && /did not start/.test(s.fail) && /No answer/.test(s.says), 'no WebAssembly: no verdict, and a reason');
-  s = await state(await raw('window.Worker = class { postMessage() {} terminate() {} }', true, 10800)); check(!s.word && s.v === undefined && /Still starting/.test(s.fail), 'a chip that never answers: no verdict, and it says so');
+  s = await state(await raw('window.Worker = undefined; delete window.WebAssembly')); check(!s.ready && !s.word && s.v === undefined && /did not start/.test(s.fail) && /No verdict/.test(s.says), 'no WebAssembly: no verdict, and a reason');
+  s = await state(await raw('window.Worker = class { postMessage() {} terminate() {} }', true, 10800)); check(!s.word && s.v === undefined && /still starting/.test(s.fail), 'a chip that never answers: no verdict, and it says so');
   const p = await raw(null, false, 300); check(/needs JavaScript/.test(await p.locator('noscript p').innerText()) && !(await p.locator('#word').innerText()), 'no JavaScript: no verdict, and a reason');
 });
 part('checker', async () => {  // the yes-or-no checker, recomputed here from the page's own tallies, at every setting
@@ -300,10 +300,10 @@ part('checker', async () => {  // the yes-or-no checker, recomputed here from th
   for (let need = 12; need <= 19; need++) {
     const o = await p.evaluate(need => { let a = 0, b = 0; for (const q of race.b) for (const [n, [short, long]] of q.looks) { if (n >= need) a += short; if (n < need) b += long; } return { a, b, shown: document.getElementById('tallyother').innerText, needs: race.needs, zero: document.getElementById('tallychip').innerText }; }, need);
     const n = v => v.toLocaleString('en-US');
-    if (o.needs !== need || !o.shown.startsWith(n(o.a + o.b)) || !o.shown.includes(`${n(o.a)} fault`) || !o.shown.includes(`${n(o.b)} good`) || !o.zero.startsWith('0')) check(false, `from ${need} looks: ${JSON.stringify(o)}`);
+    if (o.needs !== need || !o.shown.startsWith(n(o.a + o.b)) || !o.shown.includes(`${n(o.a)} false pass`) || !o.shown.includes(`${n(o.b)} false fail`) || !o.zero.startsWith('0')) check(false, `from ${need} samples: ${JSON.stringify(o)}`);
     seen.push([o.a, o.b]); if (need < 19) await p.click('#greater');
   }
-  check(seen.every(([a, b], k) => a + b > 0 && (!k || a <= seen[k - 1][0] && b >= seen[k - 1][1])), 'faults let through / good pulses blamed, from 12 to 19 looks: ' + seen.map(s => s.join('/')).join('  ') + ': none is free of mistakes');
+  check(seen.every(([a, b], k) => a + b > 0 && (!k || a <= seen[k - 1][0] && b >= seen[k - 1][1])), 'false passes / false fails, from 12 to 19 samples: ' + seen.map(s => s.join('/')).join('  ') + ': none is free of mistakes');
   check(!p.errors.length, 'no errors ' + p.errors);
 });
 part('fresh', async () => {  // the finished file was made from the files beside it
@@ -318,7 +318,7 @@ part('still', async () => {  // a button that is pressed again and again stays u
     await p.locator('#race').scrollIntoViewIfNeeded(); await p.waitForFunction(() => race.n >= 1000 && !race.busy); await p.locator('#tune').scrollIntoViewIfNeeded();
     const seen = new Set(), below = new Set(), look = async () => { seen.add(await at('#fewer') + ' ' + await at('#greater')); below.add(await at('.key')); };
     await look(); for (let k = 0; k < 3; k++) { await p.click('#fewer'); await look(); } for (let k = 0; k < 7; k++) { await p.click('#greater'); await look(); }
-    check(seen.size === 1 && below.size === 1, `${w} x ${h}: from 12 to 19 looks, − and + and the text below stay where they are (${seen.size}, ${below.size})`);
+    check(seen.size === 1 && below.size === 1, `${w} x ${h}: from 12 to 19 samples, − and + and the text below stay where they are (${seen.size}, ${below.size})`);
     if (w > 760) {
       await p.waitForFunction(() => stage.r && !stage.fresh && !stage.waiting); const before = [await at('#break'), await at('#run'), await at('#steps'), await at('#fit')].join(' ');
       await p.click('#break'); await p.waitForFunction(() => stage.patches.length && !stage.waiting && !stage.drag); check(before === [await at('#undo'), await at('#run'), await at('#steps'), await at('#fit')].join(' '), `${w} x ${h}: breaking an edge moves no button`);
@@ -326,10 +326,21 @@ part('still', async () => {  // a button that is pressed again and again stays u
     check(!p.errors.length, 'no errors ' + p.errors); await p.context().close();
   }
 });
-part('plain', async () => {  // looks: forced colours, licences, the picture of the die
+part('opening', async () => {  // calm: nothing moves or changes color before the visitor does something; and the UART opens on a clean trace
+  const p = await open(1440, 900), seen = new Set(), look = () => p.evaluate(() => [call.w, call.limit, document.getElementById('word').innerText, getComputedStyle(document.getElementById('call')).backgroundColor, document.getElementById('wire').innerHTML.length].join());
+  for (let k = 0; k < 25; k++) { seen.add(await look()); await p.waitForTimeout(120); }
+  check(seen.size === 1 && [...seen][0].startsWith('247,250,Can’t tell'), 'three seconds without a hand: ' + [...seen].join(' then '));
+  await p.locator('.stage').scrollIntoViewIfNeeded(); await p.waitForTimeout(500);
+  const u = await p.evaluate(() => ({ v: stage.r.judged.map(j => j.verdict), playing: stage.playing, all: stage.head >= stage.z, said: stage.text.map(t => String.fromCharCode(t[4])).join('') }));
+  check(u.v.length === 25 && u.v.every(v => v === 1) && !u.playing && u.all && u.said === 'Hi!', `the UART opens paused on “${u.said}”, ${u.v.length} intervals, all pass`);
+  const words = await p.evaluate(async () => { let s = ''; document.getElementById('code').style.display = 'none'; for (const q of stage.list) { stage.pick(q.id); while (!stage.r || stage.waiting) await new Promise(f => setTimeout(f, 10)); s += '\n' + document.body.innerText; } return s + [...WRITTEN].join('\n'); });
+  const odd = words.match(/\blooks?\b|colour|metres|modelled|licence|one-bit memor|blame|won’t guess|this example.s|faulty device/gi); check(!odd, 'engineering words, US spelling, for every protocol ' + (odd || ''));
+  check(!p.errors.length, 'no errors ' + p.errors);
+});
+part('plain', async () => {  // looks: forced colors, licences, the picture of the die
   const p = await open(1440, 900, { reducedMotion: 'reduce', forcedColors: 'active', colorScheme: 'dark' });
-  check(await colour(p, '.strip') === 'rgb(255, 255, 255)' && await colour(p, '.scope') === 'rgb(255, 255, 255)', 'forced colours: the pictures keep a ground they can be seen on');
-  check(await p.evaluate(() => { const t = document.querySelector('.licences pre').textContent; return ['SIL OPEN FONT LICENSE', 'Archivo Project Authors', 'Martian Mono Project Authors', 'Wilson Snyder', 'Artistic License 2.0', 'Rich Felker', 'Emscripten authors', 'LLVM'].every(q => t.includes(q)); }), 'the licences of everything inside are inside');
+  check(await color(p, '.strip') === 'rgb(255, 255, 255)' && await color(p, '.scope') === 'rgb(255, 255, 255)', 'forced colors: the pictures keep a ground they can be seen on');
+  check(await p.evaluate(() => { const t = document.querySelector('.licenses pre').textContent; return ['SIL OPEN FONT LICENSE', 'Archivo Project Authors', 'Martian Mono Project Authors', 'Wilson Snyder', 'Artistic License 2.0', 'Rich Felker', 'Emscripten authors', 'LLVM'].every(q => t.includes(q)); }), 'the licenses of everything inside are inside');
   check(!/\/home\/|\/Users\//.test(await p.evaluate(async () => new TextDecoder('latin1').decode(await unzip('x-wasm')) + document.documentElement.outerHTML)), 'no path of the computer that built it');
   check(await p.evaluate(() => /revision [0-9a-f]{7,}\)/.test(document.getElementById('proof').textContent)), 'it names the revision it runs');
   check(await p.evaluate(() => { const d = die.d, r = stage.r; let n = 0; const at = new Set(); for (let i = 0; i < d.x.length; i++) at.add(d.x[i] + ',' + d.y[i]); for (const i of r.toggles) if (i >= d.x.length) n++; return !n && at.size === d.x.length && d.x.length === 3721 && d.x.every((x, i) => x >= 0 && x <= d.die[0] && d.y[i] >= 0 && d.y[i] <= d.die[1]); }), 'the die: 3,721 memories, each in its own place, every change has one');

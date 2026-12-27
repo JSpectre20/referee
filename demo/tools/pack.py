@@ -49,7 +49,7 @@ def write(web, build, out):
         "SANS": b64((web / "fonts/archivo.woff2").read_bytes(), False),
         "MONO": b64((web / "fonts/martian-mono.woff2").read_bytes(), False),
         "RTL": rev,
-        "LICENCES": markup.escape((web / "licences.txt").read_text()),
+        "LICENSES": markup.escape((web / "licenses.txt").read_text()),
     }
     html = (web / "index.html").read_text()
     for _ in range(2):  # (the style sheet names the fonts)
