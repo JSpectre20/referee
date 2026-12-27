@@ -334,7 +334,7 @@ part('opening', async () => {  // calm: nothing moves or changes color before th
   const u = await p.evaluate(() => ({ v: stage.r.judged.map(j => j.verdict), playing: stage.playing, all: stage.head >= stage.z, said: stage.text.map(t => String.fromCharCode(t[4])).join('') }));
   check(u.v.length === 25 && u.v.every(v => v === 1) && !u.playing && u.all && u.said === 'Hi!', `the UART opens paused on “${u.said}”, ${u.v.length} intervals, all pass`);
   const words = await p.evaluate(async () => { let s = ''; document.getElementById('code').style.display = 'none'; for (const q of stage.list) { stage.pick(q.id); while (!stage.r || stage.waiting) await new Promise(f => setTimeout(f, 10)); s += '\n' + document.body.innerText; } return s + [...WRITTEN].join('\n'); });
-  const odd = words.match(/\blooks?\b|colour|metres|modelled|licence|one-bit memor|blame|won’t guess|this example.s|faulty device/gi); check(!odd, 'engineering words, US spelling, for every protocol ' + (odd || ''));
+  const odd = words.match(/\blooks?\b|colour|metres|modelled|licence|one-bit memor|zero wrong verdicts costs|not the evidence|blame|won’t guess|this example.s|faulty device/gi); check(!odd, 'engineering words, US spelling, for every protocol ' + (odd || ''));
   check(!p.errors.length, 'no errors ' + p.errors);
 });
 part('plain', async () => {  // looks: forced colors, licences, the picture of the die

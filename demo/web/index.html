@@ -69,7 +69,8 @@
     </div>
     <p class="quiet" id="told" role="status"></p>
     <p class="key"><b>Black bars are wrong verdicts</b>: a violation passed, or a valid pulse failed. Raising the threshold removes the false passes and creates false fails. A faster clock narrows the ambiguous range but does not remove it.</p>
-    <p class="key">Yellow is what zero wrong verdicts costs on this chip: a guard band of two clock cycles, since one is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably not enough</a> for the way it measures, plus margin for slow edges. On this wire that is about 100 ns for any limit: a lot against 250 ns, little against the 8,680 ns bit of a UART.</p>
+    <p class="key">Yellow indicates measurements within the uncertainty band. Referee withholds a definitive verdict when the measurement uncertainty prevents one. The band consists of a two-cycle guard band (one cycle is <a href="https://github.com/JSpectre20/referee/blob/main/docs/results/verdict_u1_counterexample.md">provably insufficient</a>) and a margin for slow edges.</p>
+    <p class="key">Under these electrical assumptions, the uncertainty band spans approximately 100 ns, equivalent to 40% of a 250 ns pulse or 1.15% of a UART bit at 115,200 baud.</p>
   </div>
 </section>
 
@@ -136,7 +137,7 @@
 <section id="proof" class="proof">
   <div class="head">
     <h2>Verification status</h2>
-    <p>This page is a demonstration, not the evidence. The evidence is in the repository, with the command that repeats each check.</p>
+    <p>The repository includes the formal properties, simulation results and commands to reproduce each check.</p>
   </div>
   <table>
     <tbody>
