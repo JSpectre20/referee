@@ -1,0 +1,9 @@
+# The first thing on the page: one wire, one rule. The bus is that of contracts/spi.yaml, and so is the limit (tCH);
+# demo/build.py also compiles it with every other limit the visitor can drag to.
+name: One pulse
+source: the clock-high rule of contracts/spi.yaml, alone on one wire
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  WIRE: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  high: {from: WIRE rise, to: WIRE fall, min: 250ns, doc: the pulse}
