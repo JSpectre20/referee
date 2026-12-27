@@ -312,6 +312,20 @@ part('fresh', async () => {  // the finished file was made from the files beside
   const git = (await import('child_process')).execFileSync('git', ['log', '-1', '--format=%h', '--', 'src'], { cwd: new URL('../..', import.meta.url).pathname }).toString().trim();
   check(git && built.includes(`(revision ${git})`), 'and the revision it names is the last change of src/: ' + git); check(!p.errors.length, 'no errors ' + p.errors);
 });
+part('still', async () => {  // a button that is pressed again and again stays under the hand
+  for (const [w, h] of [[1536, 730], [1920, 1080], [1024, 768], [390, 844]]) {
+    const p = await open(w, h, { reducedMotion: 'reduce', hasTouch: w < 500 }), at = q => p.evaluate(q => { const b = document.querySelector(q).getBoundingClientRect(); return [b.left, b.top + scrollY, b.width].map(v => Math.round(v * 2) / 2).join(); }, q);
+    await p.locator('#race').scrollIntoViewIfNeeded(); await p.waitForFunction(() => race.n >= 1000 && !race.busy); await p.locator('#tune').scrollIntoViewIfNeeded();
+    const seen = new Set(), below = new Set(), look = async () => { seen.add(await at('#fewer') + ' ' + await at('#greater')); below.add(await at('.key')); };
+    await look(); for (let k = 0; k < 3; k++) { await p.click('#fewer'); await look(); } for (let k = 0; k < 7; k++) { await p.click('#greater'); await look(); }
+    check(seen.size === 1 && below.size === 1, `${w} x ${h}: from 12 to 19 looks, − and + and the text below stay where they are (${seen.size}, ${below.size})`);
+    if (w > 760) {
+      await p.waitForFunction(() => stage.r && !stage.fresh && !stage.waiting); const before = [await at('#break'), await at('#run'), await at('#steps'), await at('#fit')].join(' ');
+      await p.click('#break'); await p.waitForFunction(() => stage.patches.length && !stage.waiting && !stage.drag); check(before === [await at('#undo'), await at('#run'), await at('#steps'), await at('#fit')].join(' '), `${w} x ${h}: breaking an edge moves no button`);
+    }
+    check(!p.errors.length, 'no errors ' + p.errors); await p.context().close();
+  }
+});
 part('plain', async () => {  // looks: forced colours, licences, the picture of the die
   const p = await open(1440, 900, { reducedMotion: 'reduce', forcedColors: 'active', colorScheme: 'dark' });
   check(await colour(p, '.strip') === 'rgb(255, 255, 255)' && await colour(p, '.scope') === 'rgb(255, 255, 255)', 'forced colours: the pictures keep a ground they can be seen on');

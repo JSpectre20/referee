@@ -60,7 +60,7 @@ python3 demo/test/icarus.py all       # the same chip in Icarus Verilog with IHP
 - `icarus.py all`: from reset and a full load on, 17,164,898 clock cycles, no difference in any
   of the 25 runs (27 December 2026). Compared in every cycle: `uo_out`, `uio_oe`, and
   `uio_out` on each pad the chip drives.
-- `page.mjs`: 191 checks, headless Chrome, from 320 to 1,920 pixels wide. Not tried: Safari, Firefox, a real phone,
+- `page.mjs`: 202 checks, headless Chrome, from 320 to 1,920 pixels wide. Not tried: Safari, Firefox, a real phone,
   a screen reader.
 - The tests were tested: 23 planted faults (swapped words, colours and signs, a limit that is another, a hidden lost
   event, a chip that never answers ...) are each caught by `runs.mjs` or `page.mjs`, and one in the shared pins by
