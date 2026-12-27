@@ -30,7 +30,8 @@ async function drag(p, q, dx) {
   const p = await open(1440, 900, { reducedMotion: 'reduce' });
   check(await word(p) === 'CAN’T TELL' && /Wrong/.test(await text(p, '#other')), 'opens on 247 ns: the chip can’t tell, the other checker is wrong');
   await drag(p, '#wire .grab[aria-label^=End] .ring', 300); await p.shot('pass');
-  check(await word(p) === 'PASS', 'pulled long: PASS'); check(p.url().includes('#pulse='), 'the address holds the state');
+  check(await word(p) === 'PASS', 'pulled long: PASS');
+  await p.waitForFunction(() => location.hash.startsWith('#pulse='), null, { timeout: 3000 }).catch(() => {}); check(p.url().includes('#pulse='), 'the address holds the state');
   const url = p.url();
   await drag(p, '#wire .grab[aria-label^=End] .ring', -440); await p.shot('violation');
   check(await word(p) === 'VIOLATION', 'pulled short: VIOLATION');
