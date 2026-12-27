@@ -164,7 +164,8 @@ class Scenario:
             rr = next(x for x in self.prog.c.rules if x.name == r["rule"])
             rules.append({"name": r["rule"], "doc": r["doc"], "from": r["from"], "to": r["to"], "kind": r["kind"], "limit": r["limit"],
                           "ns": float(self.prog.asmb.cycles(rr.time)) * 1e9 / HZ, "slot": r.get("bound", -1), "judged": r["judged"],
-                          "can": bool(r.get("can_violate"))})
+                          "plain": plain(self.s["id"], r["rule"]),
+                          "can": bool(r.get("can_violate")), "sure": [r.get("violation_ns"), r.get("pass_ns")]})
         rel = lambda p: str(p.relative_to(ROOT))  # noqa: E731
         return {"id": self.s["id"], "name": self.s["name"], "rate": self.s["rate"], "what": self.s["what"], "sent": self.s["sent"],
                 "decode": self.s.get("decode"), "contract": f"contracts/{self.s['contract']}.yaml", "contractName": self.prog.c.name,
@@ -176,6 +177,34 @@ class Scenario:
                 "thumb": self.thumb(),
                 "expect": {"counts": self.counts, "judged": len(self.judged), "cycles": len(next(iter(self.waves.values()))), "out": self.out,
                            "hash": fnv(self.chip)}}
+
+
+# What a rule is called on the page when its name in the contract is not one from a data sheet (tLOW, tSU ...).
+NAMES = {
+    "low_min": "shortest low", "low_max": "longest low", "high_min": "shortest high", "high_max": "longest high", "reset": "reset gap",
+    "recovery": "gap between bits", "idle": "gap after a frame", "idle_min": "gap between bytes", "delimiter": "break delimiter", "sync_max": "longest sync high",
+    "uart.run_min": "every level", "uart.bit_max": "a single low bit", "can.dom_min": "shortest low", "can.dom_max": "longest low",
+    "usb_ls.k_min": "shortest K", "usb_ls.k_max": "longest K", "usb_ls.j_min": "shortest J", "usb_ls.j_max": "longest J",
+    "onewire.one_max": "low for a one", "onewire.zero_min": "low for a zero", "dht22.zero_max": "high for a zero", "dht22.one_min": "high for a one",
+    "ps2.setup_min": "data before clock", "ps2.setup_max": "data before clock", "ps2.hold_min": "data after clock",
+    "sent.nibble_high_min": "shortest nibble", "sent.nibble_high_max": "longest nibble", "sent.sync_high_min": "shortest sync", "sent.sync_high_max": "longest sync",
+    "dmx512.break_min": "break", "dmx512.mab_min": "mark after break", "dshot.zero_high_max": "high for a zero", "dshot.one_high_min": "high for a one",
+    "dshot.zero_low_max": "longest low", "dshot.gap_min": "gap between frames",
+    "arinc429.a_high_min": "A high", "arinc429.a_high_max": "A high", "arinc429.b_high_min": "B high", "arinc429.b_high_max": "B high",
+    "arinc429.ab_bit_min": "bit, A to B", "arinc429.ab_bit_max": "bit, A to B", "arinc429.ba_bit_min": "bit, B to A", "arinc429.ba_bit_max": "bit, B to A",
+    "arinc429.a_gap_min": "word gap, A", "arinc429.b_gap_min": "word gap, B",
+    "j1850vpw.active_min": "shortest active", "j1850vpw.active_short_max": "active, short", "j1850vpw.active_long_min": "active, long",
+    "j1850vpw.active_max": "longest active", "j1850vpw.passive_min": "shortest passive", "j1850vpw.passive_short_max": "passive, short",
+    "j1850vpw.passive_long_min": "passive, long", "irda_sir.pulse_min": "shortest pulse", "irda_sir.pulse_max": "longest pulse", "irda_sir.dark_min": "dark time",
+    "dynamixel.stop_kept": "stop bit kept", "dynamixel.reply": "wait before reply", "flexray.tss_min": "start sequence", "flexray.fes_min": "end sequence",
+    "flexray.fes_max": "end sequence", "vga_sync.hs_min": "sync pulse", "vga_sync.hs_max": "sync pulse", "vga_sync.low_min": "rest of the line", "vga_sync.low_max": "rest of the line",
+}
+
+
+def plain(scenario, rule):
+    got = NAMES.get(f"{scenario.replace('can-rx', 'can')}.{rule}", NAMES.get(rule))
+    assert got or rule[0] == "t", f"{scenario}: {rule} needs a name for the page"
+    return got or rule.replace("_", " ")
 
 
 def ctypes_ptr(cb):
@@ -438,7 +467,7 @@ def specs():
         dict(id="can", name="CAN", rate="500 kbit/s", what="How the parts of a car talk", sent="ID 123, data 11 22 33", program=fw["can_tx"], contract="can_500k",
              pins="0:od,1:pp", mux="0:uio0", nets={"can": (0, 1), "s": (1, 1)}, label={"can": "CAN"}, hide=["s"], devices=[can_node],
              act=send(can.host_bytes(0x123, [0x11, 0x22, 0x33]), 1, 12 * can.BIT), check=can_check),
-        dict(id="can-rx", name="CAN receive", rate="500 kbit/s", what="The other end: read a frame and acknowledge it", sent="(a simulated node sends ID 123)",
+        dict(id="can-rx", name="CAN, receiving", rate="500 kbit/s", what="The other end: read a frame and acknowledge it", sent="(a simulated node sends ID 123)",
              program=fw["can_rx"], contract="can_500k", pins="0:od", mux="0:uio0", nets={"can": (0, 1)}, label={"can": "CAN"}, devices=[source], start=rx_start, act=rx_act),
         dict(id="usb_ls", name="USB low speed", rate="1.5 Mbit/s", what="Keyboards and mice, digital side", sent="DATA0 packet with one byte, 52", program=fw["usb_ls_tx"],
              contract="usb_ls", pins="0:pp,1:pp", mux="0:uio0,1:uio1", nets={"D+": (0, 0), "D-": (1, 1)}, **both(send([len(usb_packet), *usb_packet], 1, 300), usb_check)),

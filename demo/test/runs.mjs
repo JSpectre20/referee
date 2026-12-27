@@ -4,7 +4,7 @@
 import fs from 'fs';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url), here = new URL('..', import.meta.url).pathname;
-const { Bench, NS } = require(here + 'web/engine.js');
+const { Bench, NS, realPulse } = require(here + 'web/engine.js');
 const data = JSON.parse(fs.readFileSync(here + 'build/data.json')), wasm = new WebAssembly.Module(fs.readFileSync(here + 'build/chip.wasm'));
 let bad = 0;
 const check = (ok, what) => { if (!ok) { bad++; console.log('  FAILED', what); } };
@@ -35,17 +35,25 @@ const say = ['CANT', 'PASS', 'VIOL'], A = again.pulse(data.pulse.first, 0.75, 15
 check(A.samples === 15 && B.samples === 15 && !A.verdict && !B.verdict, 'the twin pulses');
 const z = again.zones(data.pulse.first, 6, 24);
 let last; for (const [w, v] of z) if (v !== last) { console.log((w * NS).toFixed(1), 'ns', say[v]); last = v; }
-// no wrong verdict, any limit, any phase
-let wrong = 0, n = 0, naive = 0;
-let seed = 7; const rnd = () => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0) / 2 ** 32;
-for (let i = 0; i < data.pulse.limits.length; i += 9) {
-  const lim = data.pulse.limits[i].ns / NS, w = [], p = [];
-  for (let k = 0; k < 2000; k++) { w.push(8 + rnd() * 40); p.push(rnd()); }
-  const r = again.many(i, w, p, 70);
-  r.verdicts.forEach((v, k) => { n++; if (v === 1 && w[k] < lim || v === 2 && w[k] >= lim) wrong++; if ((r.counts[k] >= lim) !== (w[k] >= lim)) naive++; });
-  check(r.stats.pass + r.stats.viol + r.stats.indet === 2000, 'every pulse counted by the chip');
+// no wrong verdict, any limit, any phase: on the ideal wire of the first screen and on the wires of the thousand calls
+let seed = 7; const rnd = () => (seed = Math.imul(seed, 1103515245) + 12345 >>> 0) / 2 ** 32, told = [];
+for (const real of [false, true]) {
+  let wrong = 0, n = 0, low = 0, high = 0, cant = 0;
+  for (let i = 0; i < data.pulse.limits.length; i += 9) {
+    const lim = data.pulse.limits[i].ns / NS, w = [], r = [], f = [];
+    for (let k = 0; k < 4000; k++) {
+      w.push(lim > 14 ? lim - 6 + rnd() * 14 : 8 + rnd() * 20);
+      const p = rnd(), e = real ? realPulse(w[k], p, rnd) : [p, p + w[k]];
+      r.push(e[0]); f.push(e[1]);
+    }
+    const q = again.many(i, r, f, 70);
+    q.verdicts.forEach((v, k) => { n++; if (!v) cant++; if (v === 1 && w[k] < lim || v === 2 && w[k] >= lim) wrong++; const yes = q.counts[k] >= lim - 1e-9; if (yes && w[k] < lim) low++; if (!yes && w[k] >= lim) high++; });
+    check(q.stats.pass + q.stats.viol + q.stats.indet === 4000, 'every pulse counted by the chip');
+  }
+  check(wrong === 0, `${wrong} wrong verdicts`);
+  told.push(`${n} pulses near 12 limits, ${real ? 'realistic' : 'ideal'} wire: chip ${wrong} wrong (${cant} can't tell), a sample counter ${low} wrong yes, ${high} wrong no`);
 }
-check(wrong === 0, `${wrong} wrong verdicts`);
-console.log(`${verdicts} verdicts drawn on real edges; ${n} random pulses at 12 limits: chip ${wrong} wrong, a sample counter ${naive} wrong`);
+told.forEach(t => console.log(t));
+console.log(`${verdicts} verdicts drawn on real edges`);
 console.log(bad ? `${bad} FAILED` : 'ALL CHECKS PASSED');
 process.exit(bad ? 1 : 0);

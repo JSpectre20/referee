@@ -9,7 +9,11 @@ const api = {
   },
   pulse: ({ limit, rise, fall }) => bench.pulse(limit, rise, fall),
   zones: ({ limit, from, to, step }) => bench.zones(limit, from, to, step),
-  many: ({ limit, widths, phases, period }) => bench.many(limit, widths, phases, period),
+  // (widths and phases in clocks; the wire is made here, the chip sees only its samples)
+  many: ({ limit, widths, phases, period }) => {
+    const at = widths.map((w, k) => realPulse(w, phases[k], Math.random));
+    return bench.many(limit, at.map(e => e[0]), at.map(e => e[1]), period);
+  },
   play: ({ id, options }) => bench.play(id, options),
 };
 async function handle({ n, f, a }, reply) {

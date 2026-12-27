@@ -157,11 +157,12 @@ class Bench {
     for (let w = from; w <= to; w += step) out.push([w, this.pulse(i, phase, phase + w).verdict]);
     return out;
   }
-  // Many pulses in one go: widths [clocks] and phases. One verdict each, in order.
-  many(i, widths, phases, period) {
+  // Many pulses in one go, one a period. One verdict each, in order.
+  // rises, falls: when the chip's pad switches, in clocks after the start of each period.
+  many(i, rises, falls, period) {
     this.usePulse(i);
-    const n = widths.length, start = this.c.x.cycles() >>> 0, edges = [];
-    for (let k = 0; k < n; k++) edges.push([20 + k * period + phases[k], 1], [20 + k * period + phases[k] + widths[k], 0]);
+    const n = rises.length, start = this.c.x.cycles() >>> 0, edges = [];
+    for (let k = 0; k < n; k++) edges.push([20 + k * period + rises[k], 1], [20 + k * period + falls[k], 0]);
     const lv = sample(edges, 20 + n * period + 60);
     this.playWire(lv, true);
     const verdicts = new Uint8Array(n), counts = new Uint8Array(n);
@@ -228,13 +229,15 @@ class Bench {
   }
 }
 
-// Host lines for data the visitor typed. The same sequences as the recorded runs.
-const lines = {
-  uart: bytes => [['run', 1], ['wait', SETTLE + 400], ['run', 0], ['wait', SETTLE], ['trace'], ['wait', 300], ...bytes.map(b => ['push', b]), ['wait', Math.min(bytes.length, 5) * 5210 + 1200], ['end']],
-  ws2812: grb => [['run', 1], ['wait', SETTLE + 400], ['run', 0], ['wait', SETTLE], ['trace'], ['wait', 300], ['push', 2], ...grb.map(b => ['push', b]), ['pop'], ['wait', 300], ['end']],
-  spi: bytes => [['run', 1], ['wait', SETTLE + 400], ['run', 0], ['wait', SETTLE], ['trace'], ['wait', 300], ...bytes.flatMap(b => [['push', 0], ['push', b], ['pop']]), ['push', 0xff], ['wait', 1500], ['end']],
-  i2c: bytes => [['run', 1], ['wait', SETTLE + 400], ['run', 0], ['wait', SETTLE], ['trace'], ['wait', 300], ['push', 0x53],
-    ...[0xa0, ...bytes].flatMap(b => [['push', 0x58], ['push', b], ['pop'], ['push', 0x41], ['pop']]), ['push', 0x50], ['pop'], ['wait', 400], ['end']],
-};
+// A pulse on a wire like the ones the rule allows for (demo/contracts/pulse.yaml), drawn as tools/sweep.py draws them: when does
+// the chip's pad switch, if the wire is high for `width` by the data sheet's measure (at 70 % of the supply)? Each edge takes up to
+// 5 ns, each pad switches somewhere between 24.2 % and 60.6 %, the two pads' delays differ by up to 5 ns, and a look taken in the
+// last twentieth of a tick after a change may still see the old level. Times in clocks. rnd: 0 <= rnd() < 1.
+function realPulse(width, phase, rnd) {
+  const pad = () => ({ slope: 5 * rnd() / 0.4 / NS, at: 0.242 + rnd() * (0.606 - 0.242), delay: 5 * rnd() / NS });
+  const late = t => { const n = Math.ceil(t); return n - t < 0.05 && rnd() < 0.5 ? n + 1e-6 : t; };
+  const r = pad(), f = pad();
+  return [late(phase + 1 + (r.at - 0.7) * r.slope + r.delay), late(phase + 1 + width + (0.7 - f.at) * f.slope + f.delay)];
+}
 
-if (typeof module !== 'undefined') module.exports = { Chip, Bench, sample, crc16, unrle, lines, NS, HZ, EDGE };
+if (typeof module !== 'undefined') module.exports = { Chip, Bench, sample, crc16, unrle, realPulse, NS, HZ, EDGE };

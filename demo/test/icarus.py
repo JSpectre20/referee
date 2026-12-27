@@ -71,7 +71,8 @@ def main(ids):
     rtl = [ROOT / "src" / f"{n}.v" for n in ("project", "uart_rx", "uart_tx", "host_port", "engine_sys", "engine", "edge_ts", "snapshot", "verdict", "pmem")]
     models = [ROOT / "test/models" / n for n in ("RM_IHPSG13_1P_512x16_c2_bm_bist.v", "RM_IHPSG13_1P_core_behavioral_bm_bist.v")]
     subprocess.run(["iverilog", "-g2012", "-DSIM", "-DFUNCTIONAL", "-s", "tb_replay", "-o", exe, HERE / "test/tb_replay.v", *rtl, *models], check=True)
-    out = subprocess.run(["vvp", exe, f"+stim={stim}"], capture_output=True, text=True, check=True).stdout.strip()
+    out = subprocess.run(["vvp", exe, f"+stim={stim}"], capture_output=True, text=True, check=True).stdout
+    out = next((x for x in out.splitlines() if "differ" in x), out[-300:])
     ok = out.endswith(" 0 differ") and out.startswith(f"{len(words)} cycles")
     print(f"{' '.join(ids)}: {out} ({time.time() - t:.0f} s){'' if ok else '  FAILED'}")
     return ok
