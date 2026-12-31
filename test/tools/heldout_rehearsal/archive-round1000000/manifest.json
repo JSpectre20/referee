@@ -1,0 +1,99 @@
+{
+  "pool_sha256": "4198797f03fc8ee30e3874ff62905aed1a63cdaef28923a8ac6bebf01eed8921",
+  "round": 1000000,
+  "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+  "round_time_utc_from_pool": "2023-09-27T08:29:24Z",
+  "archived_utc": "2026-12-31T15:41:48.217668Z",
+  "fetches": [
+    {
+      "relay": "https://api.drand.sh",
+      "kind": "info",
+      "url": "https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info",
+      "fetched_utc": "2026-12-31T15:41:44.437563Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:45 GMT",
+      "file": "info-api_drand_sh.json",
+      "sha256": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194"
+    },
+    {
+      "relay": "https://api.drand.sh",
+      "kind": "round",
+      "url": "https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/1000000",
+      "fetched_utc": "2026-12-31T15:41:45.487774Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:46 GMT",
+      "file": "round-api_drand_sh.json",
+      "sha256": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc"
+    },
+    {
+      "relay": "https://api2.drand.sh",
+      "kind": "info",
+      "url": "https://api2.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info",
+      "fetched_utc": "2026-12-31T15:41:46.427541Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:46 GMT",
+      "file": "info-api2_drand_sh.json",
+      "sha256": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194"
+    },
+    {
+      "relay": "https://api2.drand.sh",
+      "kind": "round",
+      "url": "https://api2.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/1000000",
+      "fetched_utc": "2026-12-31T15:41:46.955349Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:47 GMT",
+      "file": "round-api2_drand_sh.json",
+      "sha256": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc"
+    },
+    {
+      "relay": "https://api3.drand.sh",
+      "kind": "info",
+      "url": "https://api3.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info",
+      "fetched_utc": "2026-12-31T15:41:47.525490Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:47 GMT",
+      "file": "info-api3_drand_sh.json",
+      "sha256": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194"
+    },
+    {
+      "relay": "https://api3.drand.sh",
+      "kind": "round",
+      "url": "https://api3.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/1000000",
+      "fetched_utc": "2026-12-31T15:41:47.807513Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:48 GMT",
+      "file": "round-api3_drand_sh.json",
+      "sha256": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc"
+    },
+    {
+      "relay": "https://drand.cloudflare.com",
+      "kind": "info",
+      "url": "https://drand.cloudflare.com/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/info",
+      "fetched_utc": "2026-12-31T15:41:48.088836Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:48 GMT",
+      "file": "info-drand_cloudflare_com.json",
+      "sha256": "1ae9f5818c8a16dc22001413a79f0f08fa655f9d4790d659cb3f60e94577bad7"
+    },
+    {
+      "relay": "https://drand.cloudflare.com",
+      "kind": "round",
+      "url": "https://drand.cloudflare.com/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/1000000",
+      "fetched_utc": "2026-12-31T15:41:48.160725Z",
+      "http_status": 200,
+      "http_date": "Thu, 31 Dec 2026 15:41:48 GMT",
+      "file": "round-drand_cloudflare_com.json",
+      "sha256": "129c101130ca64b03c1f0deb63f385191fa1b2fcf595bfda99f4f4a55ee62f9f"
+    }
+  ],
+  "files": {
+    "info-api_drand_sh.json": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194",
+    "round-api_drand_sh.json": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc",
+    "info-api2_drand_sh.json": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194",
+    "round-api2_drand_sh.json": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc",
+    "info-api3_drand_sh.json": "3e690bc527c8a4e78232bc06b5a3cff057c51c68f51b208a1a21b2abd6d6b194",
+    "round-api3_drand_sh.json": "97cb83896f4bdffb5cddc20126718431abd2f03b723703fc288cb019284af6fc",
+    "info-drand_cloudflare_com.json": "1ae9f5818c8a16dc22001413a79f0f08fa655f9d4790d659cb3f60e94577bad7",
+    "round-drand_cloudflare_com.json": "129c101130ca64b03c1f0deb63f385191fa1b2fcf595bfda99f4f4a55ee62f9f"
+  }
+}

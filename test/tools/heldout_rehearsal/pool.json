@@ -1,0 +1,155 @@
+{
+ "title": "REHEARSAL ONLY: a dummy pool, not the sealed one (heldout/pool.json)",
+ "draw": {
+  "count": 3,
+  "beacon": "drand quicknet",
+  "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+  "genesis_time": 1692803367,
+  "period_s": 3,
+  "round": 1000000,
+  "round_time_utc": "2023-09-27T08:29:24Z",
+  "rule": "rank every protocol by SHA-256(randomness bytes || id as UTF-8), ascending; the first 3 are drawn"
+ },
+ "protocols": [
+  {
+   "id": "dummy-a",
+   "protocol": "Dummy protocol A",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy a",
+    "rule 2 of dummy a",
+    "rule 3 of dummy a"
+   ]
+  },
+  {
+   "id": "dummy-b",
+   "protocol": "Dummy protocol B",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy b",
+    "rule 2 of dummy b",
+    "rule 3 of dummy b"
+   ]
+  },
+  {
+   "id": "dummy-c",
+   "protocol": "Dummy protocol C",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy c",
+    "rule 2 of dummy c",
+    "rule 3 of dummy c"
+   ]
+  },
+  {
+   "id": "dummy-d",
+   "protocol": "Dummy protocol D",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy d",
+    "rule 2 of dummy d",
+    "rule 3 of dummy d"
+   ]
+  },
+  {
+   "id": "dummy-e",
+   "protocol": "Dummy protocol E",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy e",
+    "rule 2 of dummy e",
+    "rule 3 of dummy e"
+   ]
+  },
+  {
+   "id": "dummy-f",
+   "protocol": "Dummy protocol F",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy f",
+    "rule 2 of dummy f",
+    "rule 3 of dummy f"
+   ]
+  },
+  {
+   "id": "dummy-g",
+   "protocol": "Dummy protocol G",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy g",
+    "rule 2 of dummy g",
+    "rule 3 of dummy g"
+   ]
+  },
+  {
+   "id": "dummy-h",
+   "protocol": "Dummy protocol H",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy h",
+    "rule 2 of dummy h",
+    "rule 3 of dummy h"
+   ]
+  },
+  {
+   "id": "dummy-i",
+   "protocol": "Dummy protocol I",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy i",
+    "rule 2 of dummy i",
+    "rule 3 of dummy i"
+   ]
+  },
+  {
+   "id": "dummy-j",
+   "protocol": "Dummy protocol J",
+   "document": "none (rehearsal)",
+   "wires": [
+    "A",
+    "B"
+   ],
+   "rules": [
+    "rule 1 of dummy j",
+    "rule 2 of dummy j",
+    "rule 3 of dummy j"
+   ]
+  }
+ ]
+}
