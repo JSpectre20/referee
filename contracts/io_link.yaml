@@ -1,0 +1,44 @@
+# IO-Link (SDCI) at COM3 as the master port's logic side sees it: CQ is the C/Q line in UART logic (1 = 0 V, idle; 0 =
+# 24 V), DIR the enable of the master's driver (1: the port drives C/Q). IO-Link Interface and System Specification
+# 1.1.3, Table 9 (transmission), Table 10 (wake-up), A.3.3 to A.3.5 (t1, t2, tA). BIT = 1 / 230,400 s.
+#
+# WHERE tA STARTS. The device's response time runs from the END of the last stop bit it received (A.3.5: 1 to 10 bits), and
+# that instant has no edge on C/Q: the line has been high since the stop bit began, or for up to ten bits when the octet
+# ends in ones. So the reference is DIR's fall: this port releases C/Q exactly there (a test checks it for twelve
+# endings). REL, 1/16 bit, is our allowance for how late a port may let go: ta_min is weakened by it, so a release up to
+# that late never blames a device; the price is that a reply up to 1/16 bit early can pass. ta_max needs no allowance
+# (a late release makes tA look shorter). stop_kept and rel_max check the port itself, where the line allows: when the
+# parity bit is 0 the stop bit has a rise of its own. After a parity bit of 1 a wrong release is not seen here.
+#
+# Normative, in the standard's own numbers: ta_min (less REL), ta_max, wake_min, wake_max, m_low_min and stop_kept (the
+# master's rate, 0.1 %). A bit is 260.4 clocks, so a legal bit lies inside the chip's own uncertainty of the 0.1 % limit:
+# m_low_min and a one-bit stop answer CAN'T TELL when all is well and accuse from 1.2 % on.
+# Derived from the frame's coding: t1_max (seven ones, parity, stop and one bit of pause: ten bits, the longest high inside
+# a master's message), t2_max (the same with three bits: twelve, and half a bit for the device's clock, which the
+# standard does not bound). A pause has no edge at its start, so a shorter high hides it: these two accuse only what no
+# legal message can show. d_low_min, d_high_min: Table 9's window (a level correct from 0.35 to 0.78 of a bit) means that
+# a single bit lasts 0.43 bit or more at any receiver.
+# Assumed: the device's switching output is off (C/Q idle) or still while the Referee watches: a low of its own between 50
+# us and a second would be measured as a wake-up pulse. The electrical side (24 V levels, 500 mA wake-up current, slopes)
+# is the transceivers'.
+# Beyond 273 us: TREN (500 us, the program waits it), TDWU, TSD, the cycle time. Not judged: TDMT (27 to 37 bits; the
+# program times it, a test checks it), parity, checksum, the octets (sigrok's uart and the test's device read them).
+name: IO-Link (SDCI) at COM3, 230.4 kbit/s, master port side (C/Q and the driver's enable)
+source: IO-Link Interface and System Specification 1.1.3 (June 2019), Tables 9 and 10, A.3.3 to A.3.5
+const: {BIT: 1s/230400, REL: BIT/16}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CQ:  {rise: scope 20ns, fall: scope 20ns}
+  DIR: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  m_low_min:  {from: CQ fall, to: CQ rise, min: BIT*999/1000, while: DIR high, doc: "the master's bit, 0.1 %"}
+  t1_max:     {from: CQ rise, to: CQ fall, max: BIT*10*1001/1000, while: DIR high, when: [DIR rise before CQ rise], doc: "master: at most one bit between frames"}
+  stop_kept:  {from: CQ rise, to: DIR fall, min: BIT*999/1000, doc: the last stop bit is driven to its end}
+  rel_max:    {from: CQ rise, to: DIR fall, max: BIT + REL, when: [CQ rise -> DIR fall at most BIT*3/2], doc: and released there}
+  ta_min:     {from: DIR fall, to: CQ fall, min: BIT - REL, while: DIR low, when: [CQ rise before DIR fall], doc: "device: answers after one bit at the earliest"}
+  ta_max:     {from: DIR fall, to: CQ fall, max: BIT*10, while: DIR low, when: [CQ rise before DIR fall], doc: "device: and after ten at the latest"}
+  t2_max:     {from: CQ rise, to: CQ fall, max: BIT*25/2, while: DIR low, when: [DIR fall before CQ rise], doc: "device: at most three bits between frames"}
+  d_low_min:  {from: CQ fall, to: CQ rise, min: BIT*43/100, while: DIR low, doc: "device: a bit a receiver must see"}
+  d_high_min: {from: CQ rise, to: CQ fall, min: BIT*43/100, while: DIR low, doc: "device: the same, high"}
+  wake_min:   {from: CQ fall, to: CQ rise, min: 75us, when: [CQ fall -> CQ rise at least 50us], doc: wake-up pulse}
+  wake_max:   {from: CQ fall, to: CQ rise, max: 85us, doc: wake-up pulse}
