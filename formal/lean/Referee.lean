@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 import Referee.Examples
 
 open Referee
@@ -13,3 +14,6 @@ open Referee
 #print axioms Referee.offsets
 #print axioms Referee.guard
 #print axioms Referee.verdict
+#print axioms Referee.atLeast
+#print axioms Referee.atMost
+#print axioms Referee.compiledOneSided

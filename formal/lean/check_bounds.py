@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Ask Lean to check sampled assembler outputs against compileBound."""
 from fractions import Fraction
 from pathlib import Path

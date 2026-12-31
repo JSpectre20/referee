@@ -5,6 +5,7 @@ from functools import cache
 import subprocess
 import sys
 
+from source_bounds import check_source
 from check_bounds import HERE, literal
 
 ROOT = HERE.parents[1]
@@ -98,6 +99,7 @@ def main():
     tests, conditions, mutations = [], 0, 0
     for path in files:
         p = Program(Contract(path.read_text()))
+        check_source(path.read_text(), p)
         a = p.asmb
         image = a.image(p.words)
         if set(a.bound_ends) != set(range(len(p.rules)+len(p.cond_idx))):
@@ -105,24 +107,31 @@ def main():
         conditions += len(p.cond_idx)
         for i in sorted(a.bound_ends):
             tests.append(certificate(p, i, image))
-            # Decreasing the width by one moves only the upper endpoint inward.
-            j = p.size + 2*i + 1
-            if image[j] & 1023:
+            j = p.size + 2*i
+            top, low = image[j:j+2]
+            width = low & 1023
+            changes = [(top, low ^ 1024)]  # min/max
+            if width:
+                changes.append((top, low-1))  # high inward
+                bits = ((top << 4) | (low >> 12)) + 1
+                changes.append(((bits >> 4) & 65535,
+                                ((bits & 15) << 12) | ((low-1) & 4095)))  # low inward
+            for change in changes:
                 mutant = image.copy()
-                mutant[j] -= 1
+                mutant[j:j+2] = change
                 try:
                     certificate(p, i, mutant)
                 except ArithmeticError:
                     mutations += 1
                 else:
-                    raise ValueError("undetected inward rounding")
+                    raise ValueError(f"undetected field mutation at {i}")
     if not tests or not mutations:
         raise ValueError("empty certificate or mutation run")
     source = "\n".join(["import Referee.Bridge", "open Referee", *tests])
     subprocess.run(["lake", "env", "lean", "--stdin"], cwd=HERE,
                    input=source, text=True, check=True)
     print(f"{len(files)} contracts, {len(tests)} bounds ({conditions} conditions), "
-          f"{mutations} inward mutations rejected")
+          f"{mutations} field mutations rejected")
 
 
 if __name__ == "__main__":

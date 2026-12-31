@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: Apache-2.0
 import Std
 open Std
 open Lean.Grind
@@ -58,22 +59,30 @@ def Sound (t n m u l h : R) : Prop :=
   (m+u ≤ l → t ≤ n) ∧ (h ≤ m-u → n < t)
 
 omit [DecidableLT R] in
+/-- ISA v1 M, "an old end before a young one": the chip knows only that the interval is at LEAST m (less u). That half
+    of the timestamp premise is enough for a minimum PASS and a maximum VIOLATION. -/
+theorem atLeast (t n m u h d eps : R) (pos : 0 < 1+eps) (stamp : m-u < (1+eps)*(t+d))
+    (bound : (1+eps)*(n+d) ≤ h) (say : h ≤ m-u) : n < t := by
+  apply Classical.byContradiction
+  intro bad
+  have := OrderedRing.mul_le_mul_of_nonneg_left (by grind : t+d ≤ n+d) (by grind : 0 ≤ 1+eps)
+  grind
+omit [DecidableLT R] in
+/-- "at MOST m": a minimum VIOLATION and a maximum PASS. -/
+theorem atMost (t n m u l d eps : R) (pos : 0 < 1+eps) (stamp : (1+eps)*(t+d) < m+u)
+    (bound : l ≤ (1+eps)*(n+d)) (say : m+u ≤ l) : t < n := by
+  apply Classical.byContradiction
+  intro bad
+  have := OrderedRing.mul_le_mul_of_nonneg_left (by grind : n+d ≤ t+d) (by grind : 0 ≤ 1+eps)
+  grind
+
+omit [DecidableLT R] in
 theorem verdict (t n m u l h d eps : R) (pos : 0 < 1+eps)
     (stamp : m-u < (1+eps)*(t+d) ∧ (1+eps)*(t+d) < m+u)
     (bounds : l ≤ (1+eps)*(n+d) ∧ (1+eps)*(n+d) ≤ h) :
     Sound t n m u l h := by
-  have above : h ≤ m-u → n < t := by
-    intro high
-    apply Classical.byContradiction
-    intro bad
-    have := OrderedRing.mul_le_mul_of_nonneg_left (by grind : t+d ≤ n+d) (by grind : 0 ≤ 1+eps)
-    grind
-  have below : m+u ≤ l → t < n := by
-    intro low
-    apply Classical.byContradiction
-    intro bad
-    have := OrderedRing.mul_le_mul_of_nonneg_left (by grind : n+d ≤ t+d) (by grind : 0 ≤ 1+eps)
-    grind
+  have above := atLeast t n m u h d eps pos stamp.1 bounds.2
+  have below := atMost t n m u l d eps pos stamp.2 bounds.1
   unfold Sound
   grind
 

@@ -3,8 +3,7 @@
 Run from `formal/lean` with Lean 4.24.0 and Python 3.10 or newer.
 
 ```sh
-lake build
-python3 -B check_bounds.py
+bash check.sh
 ```
 
 The project uses only Lean's standard distribution. The root module prints
@@ -18,7 +17,8 @@ For a correctly paired, usable interval, a decisive minimum or maximum
 comparison is correct at the specification crossings under the premises
 below. See [the digital argument](../../docs/verdict.md),
 [the comparator](../../src/verdict.v) and [the assembler](../../spike/asm_v1.py).
-This proof concerns the two-sided measurement case.
+Both a fresh two-sided measurement and a signed one-sided bound are
+covered, conditional on the relevant timestamp inequality.
 
 * [Guard](Referee/Guard.lean) proves `soundness` over a linearly ordered
   commutative ring. Use a single time unit throughout. Let t be the true
@@ -51,10 +51,28 @@ This proof concerns the two-sided measurement case.
   arithmetic witnesses. They do not assert that a particular sampler
   implementation can generate every such trace.
 
+### Old edges and physical time
+
+For an old edge the digital logic sometimes supplies just a lower or
+upper bound. In sixteenths, write P = (1 + eps) × (t + e − s + skew).
+For nonnegative m the required premise is m − 32 < P. Only high ≤ m − 32
+can decide (minimum PASS or maximum VIOLATION). For negative m require
+P < m + 32. Only m + 32 ≤ low can decide (maximum PASS or minimum
+VIOLATION). The generic lemmas `atLeast` and `atMost` also drive the
+two-sided proof. `compiledOneSided` connects the enabled comparison to
+accepted fields. The examples cover both signs at 8,192 cycles and
+two nonzero-offset, nonzero-skew, nonzero-ppm witnesses of `compiledSound`.
+
+The generic arithmetic applies in a compatible ordered ring with the
+rounded containment premises. The executable encoding bridge uses exact
+rational times. There is no formal embedding of RC logarithms or arbitrary
+real-valued physical times into that bridge here. One common rate error
+models the interval. Cycle-to-cycle jitter is outside this proof.
+
 ## Where the proof stops
 
-The digital error bound and edge association are premises. Stale or
-one-sided answers, NOW, missed events, flag handling, metastability and
+The digital error bound and edge association are premises. Deciding when a stale
+edge permits a bound, NOW, missed events, flag handling, metastability and
 glitches are outside the claim. Physical conformance, the shape and
 monotonicity of a real edge, RC logarithms and the floating-point widening
 in `edge_offsets` remain external obligations. The theorem requires p < 1
@@ -71,19 +89,27 @@ and packing on those cases only. It does not verify the compiler or RTL.
 
 With PyYAML available, run `bash formal/lean/check.sh` from the repository
 root. Set `PYTHON` to select an interpreter. The script builds the project,
-checks printed dependencies against the three allowed axioms, runs the
+rechecks the imported Referee declarations using Lean's kernel in
+[Replay.lean](Replay.lean), checks printed dependencies against the three allowed axioms, runs the
 sample cases and checks every final derived slot (including conditions)
 in every `contracts/*.yaml` at the compiler default clock and 512 words.
-The audit assumes the project's simple one-line theorem declarations.
+The axiom inventory assumes the project's simple one-line theorem
+declarations. Replay uses the pinned Lean distribution and trusts the
+non-project imports. It checks project modules under the Referee root.
+This supplements source review, including review of the checker itself.
 Lean 4.24.0 supplies the tactics and ordered ring interface directly.
 No Mathlib checkout or external solver is needed.
 
-[Catalog check](check_catalog.py) takes the parsed nominal limit and edge
-identities as inputs. It evaluates the four corners of the clock and
+[Catalog check](check_catalog.py) uses [a separate source reader](source_bounds.py)
+to check the nominal limits, kinds and both endpoints against YAML at
+60 MHz, including implicit reference levels and condition slots. This
+reader supports the expression subset used in the catalog. It trusts the
+compiler's choice of which rules to refuse. It evaluates the four corners of the clock and
 offset rectangle, includes the nominal limit, rounds outward, and compares
 both packed words including kind and reserved bit. Lean separately checks
-the exact rational result against `compileBound`. The test shrinks each
-nonzero width by one unit in an in-memory image copy and requires rejection.
+the exact rational result against `compileBound`. The controls flip the min/max bit
+and, for nonzero widths, move either endpoint inward separately by one
+sixteenth in an in-memory copy. Each change must be rejected.
 
 For the catalog only, it also checks endpoint containment independently.
 Reflect falling voltage to a rising coordinate, then for each threshold v
@@ -99,7 +125,7 @@ This relies on the mathematical series identity for positive x.
 |---|---|
 | Monotone edge, threshold inside declared range, offset scales towards zero | Lean `crossing`, conditional on full-time endpoint containment |
 | Signed skew, clock error, interval transfer and SHARP | Lean `soundness`, assuming the strict digital timestamp bound |
-| Rounding and accepted packed field values | Lean `compiledSound`, `outward`, `roundTrip`, `refused` |
+| Rounding and accepted packed field values | Lean `compiledSound`, `compiledOneSided`, `outward`, `roundTrip`, `refused` |
 | Declared endpoint hulls, final packed image words | Catalog cross-test, including rational log enclosures |
 | **Outstanding lemma** `end_range_contains_physical_offset` | General correctness of shape assumptions, monotonicity, RC conversion and floating evaluation for arbitrary declarations remains unproved |
 | Parsing, correct rule selection, event association, runt pulses, missed events, RTL | External to these proofs. The digital proof has its own premises |
