@@ -4,9 +4,9 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (24 December 2026): this is the freeze design, the chip to be submitted (RTL
-freeze on 30 December). Hardened in run 50905303570: 60 MHz with +2.098 ns of setup slack at the
-slow corner, hold +0.1345 ns, 57.0% of the core, DRC / LVS / antenna clean, precheck, and gate-level
+*Status of this page (31 December 2026): this is the frozen design, the chip to be submitted
+(freeze record: docs/freeze.md). Submission build: run 51928981314, 60 MHz with +2.0987 ns of setup
+slack at the slow corner, hold +0.1345 ns, 57.0% of the core, DRC / LVS / antenna clean, precheck, and gate-level
 tests from all five power-up starts (all X, all 0, all 1, two random seeds). Simulated, gate-level
 simulated and hardened; an earlier RTL ran once on an FPGA board (19 December); not yet run as a chip.*
 
