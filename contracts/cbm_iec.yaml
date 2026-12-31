@@ -1,0 +1,33 @@
+# The Commodore serial bus between a controller that talks and the devices that listen: Commodore 64 Programmer's
+# Reference Guide (1982), pages 363-366, the table "Serial bus timing". All limits below are that table's (normative
+# here). Low is "true". Lines: open drain with 1 kohm pull-ups; the edge rates (30-70 %: 300 ns up, 100 ns down) are
+# this fixture's, the guide gives none. Two contracts, two passes (together their traffic would not fit the lockstep
+# test's budget): this one, and cbm_iec_eoi.yaml for the listener's answer to an EOI and the clock's low time.
+# The talker's: Ts, Tv, Tr. The listener's: Tye.
+#   Ts    bit set-up, 20 us at least, from the last change of DATA to CLK's rise. The rise that says "ready to send"
+#         is an event of the same kind, and there DATA's last edge is the LISTENER's (its handshake or its answer to
+#         ATN, which may come at any time up to 1 ms). So Ts is judged only after a CLK low of at most 90 us (a bit
+#         cell; between bytes CLK is low for Tbb, 100 us, or more) and not in the first 130 us of ATN.
+#   Tv    data valid, 20 us at least. Note 4 (60 us towards a C64) is not demanded; the program keeps it. (In both passes:
+#         each then has a rule on every clock.)
+#   Tr    20 us at least from the last handshake to ATN's release.
+#   Tye   the listener waits 200 us before it answers an EOI. Only with ATN high: an EOI belongs to data, and a drive
+#         may answer ATN with DATA low at any time.
+# Not judged: Tne, 200 us at most from "ready for data" to the first clock without an EOI answer: the edges that would
+# tell the case are then older than a condition may use (136 us), so the chip could confirm it and never accuse (the
+# test's drive runs that timer); Tbb, 100 us between bytes (one snapshot cannot tell the handshake from a zero bit); Tat,
+# Tf (1000 us) and Th (no limit): beyond 273 us or without a limit, the program times the first two; Tpr, Ttk, Tdc, Tda,
+# Tfr: the turnaround and the controller as listener, which the program does not do; DATA moving while CLK is high, the
+# bytes, their order (the test's drive and sigrok's `iec` read those).
+name: Commodore serial bus, a controller talking to a listener (ATN, CLK, DATA)
+source: Commodore 64 Programmer's Reference Guide (1982), Figure 6-4 and its table "Serial bus timing", pages 364-365
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  CLK:  {rise: scope 300ns, fall: scope 100ns}
+  DATA: {rise: scope 300ns, fall: scope 100ns}
+  ATN:  {rise: scope 300ns, fall: scope 100ns}
+rules:
+  Ts:   {from: DATA any, to: CLK rise, min: 20us, when: [CLK fall -> CLK rise at most 90us, ATN fall -> CLK rise at least 130us], doc: the bit is set up before the clock says so}
+  Tv:   {from: CLK rise, to: CLK fall, min: 20us, when: [DATA any before CLK rise], doc: data valid}
+  Tr:   {from: DATA fall, to: ATN rise, min: 20us, doc: frame handshake to release of ATN}
+  Tye:  {from: DATA rise, to: DATA fall, min: 200us, while: [CLK high, ATN high], doc: the listener answers an EOI}
