@@ -1,0 +1,26 @@
+# IRIG-G, DC level shift, as the generator drives it. IRIG Standard 200-04, 6.6.2 and Table 6-18: a mark every
+# 100 us (10 k pps), 20 us for a zero or an index marker, 50 us for a one, 80 us for a position identifier or the
+# reference bit. NORMATIVE limits in the standard: Appendix C, Table C-1 (format G) allows a rise time of 20 ns
+# and a pulse-to-pulse jitter of 20 ns on the LEADING edges. NOMINAL only: the three lengths and the 100 us; the
+# standard gives them no tolerance. FIXTURE: TOL = 1 us (1 % of the index interval) is this contract's own limit
+# for a length, so a VIOLATION here means "more than 1 us off the nominal length", not "outside IRIG 200". A mark
+# is taken for the length it is nearest to (the borders are 35 and 65 us, half-way), so every mark is judged and a
+# mark of the wrong value is not seen: that is the decoder's work. The gaps are what the lengths leave of 100 us
+# (80, 50, 20 us, +-1 us): only the shortest and the longest are judged.
+# Not judged: the 100 us between two leading edges and their 20 ns jitter (rise to rise: one timestamp per line and
+# direction; the test's decoder checks both), the position of the marks, the date (decoder), the modulated form.
+name: IRIG-G time code generator, DC level shift (G001)
+source: IRIG Standard 200-04, 6.6, Table 6-18 and Table C-1
+const: {TOL: 1us}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TC: {rise: scope 20ns, fall: scope 20ns}
+rules:
+  zero_min: {from: TC rise, to: TC fall, min: 20us - TOL, doc: the shortest mark}
+  zero_max: {from: TC rise, to: TC fall, max: 20us + TOL, when: [TC rise -> TC fall at most 35us], doc: a zero or an index marker}
+  one_min:  {from: TC rise, to: TC fall, min: 50us - TOL, when: [TC rise -> TC fall at least 35us], doc: a one}
+  one_max:  {from: TC rise, to: TC fall, max: 50us + TOL, when: [TC rise -> TC fall at least 35us, TC rise -> TC fall at most 65us], doc: a one}
+  pos_min:  {from: TC rise, to: TC fall, min: 80us - TOL, when: [TC rise -> TC fall at least 65us], doc: a position identifier or Pr}
+  pos_max:  {from: TC rise, to: TC fall, max: 80us + TOL, doc: the longest mark}
+  gap_min:  {from: TC fall, to: TC rise, min: 20us - TOL, doc: the shortest gap (after a position identifier)}
+  gap_max:  {from: TC fall, to: TC rise, max: 80us + TOL, when: [TC fall -> TC rise at most 130us], doc: the longest gap inside a running code (a longer one is the line at rest)}
