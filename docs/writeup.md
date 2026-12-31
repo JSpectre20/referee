@@ -749,9 +749,9 @@ precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the
 | --- | --- |
 | 21 December | feature complete; if no v1 build is green, the release candidate is the fallback chip |
 | 23 December | release candidate |
-| 30 December | RTL freeze (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
+| 30 December | RTL freeze, recorded on 31 December in [`freeze.md`](freeze.md) (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
 | from 5 January 2027 | held-out round (the beacon draws 8 of the 24 protocols); board run; proofs on the frozen RTL closed or named as bounded |
-| 6 - 15 January 2027 | final hardening, write-up, video; submission on 15 January (deadline 18 January) |
+| 6 - 15 January 2027 | write-up, video (no new hardening: the submission build is run 51928981314, named in the freeze record); submission on 15 January (deadline 18 January) |
 
 **A sealed held-out round** (from 5 January). The pool of 24 protocols is public and was fixed on
 11 December; a public randomness beacon draws 8 of them on 5 January

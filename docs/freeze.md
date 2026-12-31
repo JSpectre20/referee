@@ -1,26 +1,27 @@
 # Freeze record
 
-This file names the frozen hardware and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names.
+This file names the frozen RTL and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names.
 
 ## When, and why the record is late
 
-We planned to write this record on 30 December 2026. We wrote it on **31 December 2026**, one day late. The hardware did not change in that time. The dates below come from GitHub, not from us:
+The RTL freeze was planned for 30 December 2026. We wrote this record on **31 December 2026**, one day late. The RTL did not change in that time. The evidence:
 
-- The RTL commit `609cd9f` dates from 21 December 2026, 21:38 UTC.
-- The first hardening run of that commit (run 50905303570) began on GitHub at 21:38 UTC on 21 December.
-- The submission build (run 51928981314) began at 09:35 UTC on 26 December. Its source tree is the same.
-- `src/` and `info.yaml` are unchanged from `609cd9f` to the `integration` head on 31 December (`cae8e70`). `git log 609cd9f..cae8e70 -- src info.yaml` prints nothing.
+- The RTL commit `609cd9f` carries the git commit date 21 December 2026, 21:38 UTC. That date is set by the committer's machine, so it is not the main evidence.
+- GitHub's own records are:
+  - The first hardening run of that commit (run 50905303570) started on GitHub at 21:38 UTC on 21 December.
+  - The submission build (run 51928981314) started at 09:35 UTC on 26 December. Its `src/` tree and `info.yaml` are the same as `609cd9f`'s.
+- Anyone can check the following with git: `src/` and `info.yaml` are unchanged from `609cd9f` to the `integration` head on 31 December (`cae8e70`). `git log 609cd9f..cae8e70 -- src info.yaml` prints nothing.
 
-The tags that point at these commits were created on 31 December. Their dates say so. Nothing in this record is backdated. The held-out pool sealed on 11 December (`heldout/`, tag `heldout-seal-2026-12-11`) is unchanged, and the draw is on 5 January 2027 as planned.
+The tags `rtl-freeze` and `submission-build` are annotated tags. We created them when we published this record, and their tagger dates show when. Nothing in this record is backdated. The held-out pool sealed on 11 December (`heldout/`, tag `heldout-seal-2026-12-11`) is unchanged, and the draw is on 5 January 2027 as planned.
 
-## The frozen hardware
+## The frozen RTL
 
 | Item | Value |
 |---|---|
 | RTL commit | `609cd9f86b9a0babe179afd8a3dc83de488ae921` |
 | `src/` tree | `1b41e720374a9929832faa1735a3f59cc55235de` |
 | `info.yaml` blob | `d48631054dd9c08076db68d4965ff183033b77b1` |
-| `cat src/*.v \| sha256sum` | `15c998853d81caebc3260e3c062030a9c3d623a6219555942572a04f92af1297` |
+| `LC_ALL=C cat src/*.v \| sha256sum` (the Verilog files only; the file order depends on the locale, hence `LC_ALL=C`) | `fc1e86c279d633859fe8c610d8910e22f195db0fb4df33173b51e0bc23bbac5a` |
 | Process, size, clock | IHP SG13CMOS5L, 8x4 Tiny Tapeout tiles, 60 MHz (16.6 ns clock period set in the flow) |
 | PDK | IHP-Open-PDK `ihp-sg13cmos5l` at `e73adb4045731ddec21634146d536380057f6a26` |
 | Tag | `rtl-freeze` on `609cd9f` |
@@ -48,13 +49,14 @@ The first command prints the tree and the blob above. The second prints nothing.
 | Artifact `precheck_reports`, SHA-256 of the zip | `06e1262125a9332601737a2aeff8366823ef32aedfa9d897d087def47e7f4181` |
 | Setup slack, slow corner (`nom_slow_1p08V_125C`) | +2.0987 ns |
 | Hold slack, fast corner (`nom_fast_1p32V_m40C`) | +0.13452 ns |
-| Setup / hold / max-slew / max-cap violations | 0 / 0 / 0 / 0 |
+| Setup / hold / max-slew / max-cap violations, every corner | 0 / 0 / 0 / 0 |
 | Routing DRC, LVS, antenna (nets / pins) | 0, 0, 0 / 0 |
 | Core utilisation | 57.0% |
 | Precheck | pass |
-| Gate-level tests | All 31 gate-level jobs pass: five power-up starts (all X, all 0, all 1 and two random seeds), each in six parts (a to f), plus Tiny Tapeout's own `gl_test`. All 34 jobs in the run succeed. Part f (the longest) of three starts hit GitHub's 6-hour job limit and passed when rerun in the same run. |
+| `design__power_grid_violation__count` | 12,346. LibreLane counts this before our step that connects the SRAM macros' supply pins. The finished layout passes the later power checks and LVS; see the [write-up, section 11](writeup.md). |
+| Gate-level tests | All 31 gate-level jobs pass: five power-up starts (all X, all 0, all 1 and two random seeds), each in six parts (a to f), plus Tiny Tapeout's own `gl_test`. All 34 jobs in the run succeed. Part f, the longest part, hit GitHub's 6-hour job limit in three starts. The run has three attempts. On the first rerun, two of those parts passed. The third, random seed 2026, hit the limit again and passed on the third attempt, which finished on 27 December at 12:45 UTC. |
 
-The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps the CI artifacts until 26 March 2027. We also keep our own copies of the two zips above, checked against these digests.
+The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps this run's artifacts until 26 March 2027 (build A's below: until 21-22 March 2027). We also keep our own copies of the two zips above, checked against these digests.
 
 ### The other build of the same RTL
 
@@ -62,7 +64,7 @@ Build A, run [50905303570](https://github.com/JSpectre20/referee/actions/runs/50
 
 - Its gate-level netlist is the same file, byte for byte (`a96f34b8...`).
 - Its layout is different: GDS `b957b3a9b264bd23d1786f3b29005517a39bf4f556f9f6ef42906a14526ef135`, `tt_submission` zip `e4ffbb0f48b5b02dbbf9ce5c13291e5e7ed4b31e264da62e03181a43e1cc9420`.
-- Its sign-off is equally clean: setup +2.0976 ns, hold +0.13454 ns, all violation counts 0, 57.0%.
+- Its sign-off figures are as clean: setup +2.0976 ns, hold +0.13454 ns, the same zero counts as in the table above (and the same power-grid count, 12,346), 57.0%.
 
 Timing figures belong to the build they were measured on. We do not mix A's and B's.
 
@@ -82,9 +84,9 @@ The netlist does not need a new hardening run on `cae8e70`. Only `formal/netlist
 ## Tools
 
 - LibreLane 3.1.0 (build B) and LibreLane 3.1.0rc1 (build A).
-- Tiny Tapeout's GDS action, `ttihp27a`.
+- Tiny Tapeout's GDS action, `ttihp27a`. That reference moves: Tiny Tapeout app `18d83711` built build B, and `a329b99e` built build A, as each artifact's `commit_id.json` records.
 - Icarus Verilog for the gate-level tests.
-- Yosys and ABC from the OSS CAD Suite for the equivalence check.
+- Yosys 0.70+16 and its ABC, from the OSS CAD Suite of 14 October 2026, for the equivalence check.
 
 ## After the freeze
 
