@@ -47,7 +47,7 @@ work="$(cd "$work" && pwd)" || die "cannot enter $work"
 [ -z "$(ls -A "$work")" ] || die "workdir $work is not empty (a result left there could be mistaken for this run's)"
 echo "work directory: $work"
 checker="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
-[ -z "$(git -C "$root" status --porcelain -- src formal/netlist_eq 2>/dev/null)" ] && dirty=false || dirty=true
+[ -z "$(git -C "$root" status --porcelain -- src info.yaml formal/netlist_eq 2>/dev/null)" ] && dirty=false || dirty=true
 
 # 1. the artifact and its recorded digest (only tt_submission: never the large log artifacts)
 # the run must be a successful run of this repository's gds workflow
@@ -84,7 +84,7 @@ rtl_here="$(cat "$root"/src/*.v | sha256sum | cut -c1-64)"
 rtl_art="$(cat "$work"/art/src/*.v | sha256sum | cut -c1-64)"
 [ "$rtl_here" = "$rtl_art" ] || die "the run built different RTL (src/*.v $rtl_art) from this checkout's ($rtl_here)"
 echo "RTL      $rtl_here  (artifact == checkout)"
-python3 "$here/provenance.py" "$root" "$work/art" > "$work/provenance.txt"
+python3 "$here/provenance.py" "$root" "$work/art" --json "$work/provenance.json" > "$work/provenance.txt"
 prc=$?
 cat "$work/provenance.txt"
 [ "$prc" -eq 0 ] || die "the artifact's inputs differ from this checkout's (provenance.py exit $prc)"
@@ -93,13 +93,13 @@ for f in info.yaml src/config.json src/pdn_cfg.tcl src/project.v; do
   crc=$?
   [ "$crc" -eq 1 ] && printf '%s\n' "$out" | grep -qE "  DIFFERS  $f\$" \
     && [ "$(printf '%s\n' "$out" | tail -1 | sed 's/.*, //')" = "1 problems" ] \
-    || die "control: a changed $f was not reported (the provenance check is broken)"
+    || { printf '%s\n' "$out"; die "control: a changed $f was not reported (the provenance check is broken)"; }
 done
 out="$(python3 "$here/provenance.py" "$root" "$work/art" --extra src/unexpected.v)"
 crc=$?
 [ "$crc" -eq 1 ] && printf '%s\n' "$out" | grep -qE "  EXTRA    src/unexpected.v\$" \
   && [ "$(printf '%s\n' "$out" | tail -1 | sed 's/.*, //')" = "1 problems" ] \
-  || die "control: an extra file was not reported (the provenance check is broken)"
+  || { printf '%s\n' "$out"; die "control: an extra file was not reported (the provenance check is broken)"; }
 echo "inputs   every tracked src/ file and info.yaml identical; 5 planted differences reported"
 
 # 4. the liberty file at the run's PDK commit
@@ -135,8 +135,7 @@ json.dump({"repository": repo, "run": int(run), "workflow": wf, "run_conclusion"
            "netlist_sha256": h(f"{work}/art/tt_submission/tt_um_shreyansh_referee.v"),
            "liberty_sha256": h(lib), "pdk": pdk, "pdk_commit": commit,
            "rtl_sha256": rtl,
-           "inputs_sha256": {l.split()[2]: l.split()[0] for l in open(f"{work}/provenance.txt")
-                             if len(l.split()) == 3 and l.split()[1] == "same"}, "run_sh_exit": int(rc), "result": "pass" if rc == "0" else "fail"},
+           **{k + "_sha256": v for k, v in json.load(open(f"{work}/provenance.json")).items()}, "run_sh_exit": int(rc), "result": "pass" if rc == "0" else "fail"},
           open(f"{work}/summary.json", "w"), indent=2)
 EOF
 [ $? -eq 0 ] || die "cannot write summary.json"
