@@ -64,8 +64,11 @@ class BadCode(AssertionError):
 
 def decode(wave, cell=6000, start=SETTLED):
     """-> [{day, hour, min, sec, tenth, hundredth, year, control, at}] of every frame, from the level alone. Checks: a mark every
-    cell (leading edges, jitter at most one clock: Table C-1's 20 ns), three lengths, Pr after P0, a position mark at
-    every tenth index and nowhere else, index markers zero, BCD digits below ten and fields in range."""
+    cell (leading edges, at most one clock, 16.7 ns, from their place: Table C-1's 20 ns), three lengths, Pr after P0, a
+    position mark at every tenth index and nowhere else, index markers zero, BCD digits below ten and fields in range.
+    ONE GRID FOR THE WHOLE CAPTURE, anchored at its first reference mark: a frame that starts late, or a slip of one clock
+    per frame that adds up, is refused. A generator that was stopped and started again is a new capture: call decode
+    again with `start` in the pause."""
     m = marks(wave, start)
     kind = []
     for at, n in m:
@@ -81,8 +84,9 @@ def decode(wave, cell=6000, start=SETTLED):
             raise BadCode(f"cut frame of {len(m) - i} marks")
         f, t0 = kind[i:i + 100], m[i][0]
         for k in range(100):
-            if abs(m[i + k][0] - (t0 + k * cell)) > 1:
-                raise BadCode(f"index {k} is {m[i + k][0] - t0 - k * cell} clocks off")
+            off = m[i + k][0] - (m[0][0] + (i + k) * cell)
+            if abs(off) > 1:
+                raise BadCode(f"frame {i // 100}, index {k} is {off} clocks off")
             if (f[k] == "P") != (k == 0 or k % 10 == 9):
                 raise BadCode(f"index {k} is {f[k]}")
         if any(f[k] for k in INDEX_MARKERS):
@@ -179,6 +183,44 @@ def test_frames_join_without_a_gap_over_new_year():
     got = decode(wave, 600)
     assert out == [0, 0, 0] and [(g["day"], g["hundredth"], g["year"]) for g in got] == [(365, 8, 26), (365, 9, 26), (1, 0, 27)]
     assert got[1]["at"] - got[0]["at"] == got[2]["at"] - got[1]["at"] == 100 * 600
+
+
+def shifted(wave, shifts, cell=600):
+    """`wave` with n clocks put in (n > 0) or taken out (n < 0) of the gap before mark number j, for (j, n) in shifts."""
+    w = list(wave)
+    for j, n in sorted(shifts, reverse=True):
+        at = marks(w)[j][0]
+        w[at + min(n, 0):at] = [0] * max(n, 0)
+    return w
+
+
+@pytest.mark.parametrize("second,third,ok", [(0, 0, True), (1, 0, True), (-1, 0, True), (1, -1, True), (2, 0, False), (-2, 0, False), (20, 0, False),
+                                             (0, 2, False), (1, 1, False), (-1, -1, False)])
+def test_the_grid_runs_on_over_the_frame_boundary(second, third, ok):
+    """Three frames in one capture; the second and the third start some clocks off, and each is right inside. Every index
+    counts from the capture's first reference mark, so a shift of more than one clock is refused, also when it is the sum
+    of two that are allowed (Codex, C21-5: the decoder used to start a new grid with every frame)."""
+    wave, _ = generate([host(1), host(1, hundredth=1), host(1, hundredth=2)])
+    w = shifted(wave, [(100, second), (200, third)])
+    if ok:
+        assert [f["hundredth"] for f in decode(w, 600)] == [0, 1, 2]
+    else:
+        with pytest.raises(BadCode, match=rf"frame {1 if second not in (0, 1, -1) else 2}, index 0 is {second + third} clocks off"):
+            decode(w, 600)
+
+
+def test_two_clocks_at_the_boundary_at_the_real_rate_are_the_decoders_find():
+    """600,002 clocks between two reference marks, 33 ns late (Table C-1: 20 ns). The lengths are all legal, so the Referee
+    passes everything: no rule of this contract looks at that grid."""
+    one = real_time()
+    at = marks(one)[0][0]
+    frame = (one[at:] + [0] * 600_000)[:600_000]
+    good, late = ([0] * SETTLED + frame + [0] * n + frame + [0] * 1000 for n in (0, 2))
+    assert len(decode(good)) == 2
+    with pytest.raises(BadCode, match="frame 1, index 0 is 2 clocks off"):
+        decode(late)
+    t = judged("irig_g", late[SETTLED + 540_000:SETTLED + 660_000])
+    assert all(v["VIOL"] == 0 for v in t.values()) and t["gap_min"]["PASS"] > 0, t
 
 
 def test_a_missing_byte_cuts_the_frame_and_the_next_one_is_whole():
