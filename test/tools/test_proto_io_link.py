@@ -381,6 +381,54 @@ def test_a_wake_up_against_a_device_whose_output_is_on():
     assert d.errors == [] and d.woken is not None
 
 
+@pytest.mark.parametrize("us", [72, 80, 88])
+@pytest.mark.parametrize("sio,rest", [(None, 1), (1, 1), (0, 0)])
+def test_the_wake_up_pulse_at_both_idle_levels(us, sio, rest):
+    """TWU is 75 to 85 us, whichever way the pulse goes. The contract judges it only from a line at 0 V (logic 1). From a
+    line held at 24 V (logic 0) a pulse of 72 or 88 us gets no verdict: no VIOLATION, and wake_min has no answer at all, also
+    when all is well (Codex, C21-3). What is left there is the device: it does not wake up."""
+    d = IoDevice(awake=False, sio=sio)
+    b, out = talk(read_page(3), d, wake=True, equ={"WAKE": f"{us}us"})
+    cq, legal = b.wave("cq"), 75 <= us <= 85
+    start = cq.index(1 - rest, SETTLED)
+    assert cq[SETTLED] == rest and abs(cq.index(rest, start) - start - us * US) < 6  # the pulse on the wire
+    assert (d.woken is not None) == legal and (d.messages == [bytes(read_page(3))]) == legal
+    assert (out == [5, 0, 0x11, 0, checksum([0x11]), 1]) == legal, out
+    t = table(b)
+    low, high = t["wake_min"], t["wake_max"]
+    if rest:
+        assert low["VIOL"] == (us < 75) and high["VIOL"] == (us > 85) and low["PASS"] == (us > 75), t
+    else:
+        assert low["PASS"] == low["VIOL"] == low["CANT"] == high["VIOL"] == 0 and high["PASS"] > 0, t  # (other lows)
+
+
+# (release: DIR's fall against the end of the stop bit, clocks; delay: the reply after that end; what the contract says)
+REL = T / 16  # 16.3 clocks
+
+
+@pytest.mark.parametrize("release,delay,ta_min,ta_max", [
+    (0, 230, "VIOL", "PASS"), (0, 250, "PASS", "PASS"), (0, 261, "PASS", "PASS"), (0, 2595, "PASS", "PASS"), (0, 2615, "PASS", "VIOL"),
+    (16, 240, "VIOL", "PASS"), (16, 261, "CANT", "PASS"), (16, 270, "PASS", "PASS"), (16, 2615, "PASS", "PASS"), (16, 2630, "PASS", "VIOL"),
+    (-16, 250, "PASS", "PASS"), (-16, 2595, "PASS", "VIOL"), (-16, 2604, "PASS", "VIOL")])
+def test_what_a_verdict_on_the_reply_certifies(release, delay, ta_min, ta_max):
+    """The octet ends in ones, so nothing on C/Q marks the end of the stop bit and the contract takes DIR's word for it. Built by
+    hand: the reply `delay` clocks after the real end, DIR `release` clocks off. A bit is 260.4 clocks, ten are 2,604.2.
+    For a port inside its allowance (0 to REL late) an accusation is always right, and a PASS certifies 15/16 bit and 10
+    1/16 bits: 250 clocks and, with a late release, 2,615 pass although the standard forbids both (Codex, C21-4). A port
+    that lets go early is outside the assumption, and then a legal 2,595 or 2,604 is blamed; no rule sees that port."""
+    wave = [1] * 500 + [0] * 521 + [1] * (2344 + delay) + [0] * 260 + [1] * 500  # 11 bits from the start bit: 2,865
+    dr = [0] * 300 + [1] * (200 + 2865 + release) + [0] * (delay + 760 - release)
+    t = judged("io_link", wave, dr)
+    for rule, want in (("ta_min", ta_min), ("ta_max", ta_max)):
+        assert {k: t[rule][k] for k in ("PASS", "VIOL", "CANT")} == {k: int(k == want) for k in ("PASS", "VIOL", "CANT")}, (rule, t[rule])
+    early, late = delay < T, delay > 10 * T
+    if 0 <= release <= REL:
+        assert (ta_min != "VIOL" or early) and (ta_max != "VIOL" or late)  # nobody is blamed wrongly
+        assert (ta_min != "PASS" or delay >= T - REL - 2) and (ta_max != "PASS" or delay <= 10 * T + REL + 2)
+    else:
+        assert t["stop_kept"]["VIOL"] == t["rel_max"]["VIOL"] == 0  # the port's fault has no edge to be seen by
+
+
 # -- planted faults ----------------------------------------------------------------------------------------------------
 
 def planted(old, new):
