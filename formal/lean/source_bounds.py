@@ -39,8 +39,6 @@ def check_source(text, p):
         names[name] = seconds(expr, names)
     expected, conditions = [], []
     for name, rule in src["rules"].items():
-        if name in p.refused:
-            continue
         if p.idx[name] != len(expected):
             raise ValueError(f"{name}: changed slot")
         kind = "min" if "min" in rule else "max"

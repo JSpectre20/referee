@@ -99,6 +99,8 @@ def main():
     tests, conditions, mutations = [], 0, 0
     for path in files:
         p = Program(Contract(path.read_text()))
+        if p.refused:
+            raise ValueError(f"{path}: catalog rules refused: {p.refused}")
         check_source(path.read_text(), p)
         a = p.asmb
         image = a.image(p.words)

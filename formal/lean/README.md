@@ -94,8 +94,9 @@ rechecks the imported Referee declarations using Lean's kernel in
 sample cases and checks every final derived slot (including conditions)
 in every `contracts/*.yaml` at the compiler default clock and 512 words.
 The axiom inventory assumes the project's simple one-line theorem
-declarations. Replay uses the pinned Lean distribution and trusts the
-non-project imports. It checks project modules under the Referee root.
+declarations. Replay rechecks every imported module under the Referee root. It allows
+only Init, Std and Lean as dependencies and loads the trusted base from
+the pinned toolchain's own search path. Other module roots fail the audit.
 This supplements source review, including review of the checker itself.
 Lean 4.24.0 supplies the tactics and ordered ring interface directly.
 No Mathlib checkout or external solver is needed.
@@ -103,8 +104,10 @@ No Mathlib checkout or external solver is needed.
 [Catalog check](check_catalog.py) uses [a separate source reader](source_bounds.py)
 to check the nominal limits, kinds and both endpoints against YAML at
 60 MHz, including implicit reference levels and condition slots. This
-reader supports the expression subset used in the catalog. It trusts the
-compiler's choice of which rules to refuse. It evaluates the four corners of the clock and
+reader supports the expression subset used in the catalog. Every catalog
+rule must compile at this operating point. A refusal fails the audit with
+the contract path, rule and reason. The separate sample cases still test
+expected refusals. The checker evaluates the four corners of the clock and
 offset rectangle, includes the nominal limit, rounds outward, and compares
 both packed words including kind and reserved bit. Lean separately checks
 the exact rational result against `compileBound`. The controls flip the min/max bit
