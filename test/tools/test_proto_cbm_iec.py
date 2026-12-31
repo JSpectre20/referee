@@ -276,14 +276,15 @@ def wave_of(steps):
     return out
 
 
-def scene(ts=70, tv=60, tne=40, eoi=None, tlow=70, tr=30):
-    """One byte 0x01 on ideal wires, then ATN's release; the parts under test in us. eoi: (tye, tei, try)."""
+def scene(ts=70, tv=60, tne=40, eoi=None, tlow=70, tr=30, hidden=None):
+    """One byte 0x01 on ideal wires, then ATN's release; the parts under test in us. eoi: (tye, tei, try). hidden: the
+    listener answers while the talker still holds the last zero (no edge), and ATN goes this long after the last clock."""
     a = int(eoi is not None)  # an EOI belongs to a data byte: ATN high
     s = [(400, 1, 1, 1), (150, a, 0, 0), (30, a, 1, 0)]     # ready to send, the listener holds off
     s += [(tne, a, 1, 1)] if eoi is None else [(eoi[0], a, 1, 1), (eoi[1], a, 1, 0), (eoi[2], a, 1, 1)]
     s += [(5, a, 0, 1), (tlow, a, 0, 1), (tv, a, 1, 1)]      # a one
     s += [(5, a, 0, 1), (ts, a, 0, 0), (tv, a, 1, 0)]        # a zero: DATA moves 5 us after CLK
-    s += [(5, a, 0, 0), (25, a, 0, 1), (tr, a, 0, 0), (300, 1, 0, 0)]
+    s += [(5, a, 0, 0), (25, a, 0, 1), (tr, a, 0, 0), (300, 1, 0, 0)] if hidden is None else [(hidden, a, 0, 0), (300, 1, 0, 0)]
     return wave_of(s)
 
 
@@ -295,6 +296,7 @@ def scene(ts=70, tv=60, tne=40, eoi=None, tlow=70, tr=30):
     ("Tye", dict(eoi=(197, 80, 30)), "VIOL"), ("Tye", dict(eoi=(203, 80, 30)), "PASS"), ("Tye", dict(eoi=(200, 80, 30)), "CANT"),
     ("Tei", dict(eoi=(250, 58, 30)), "VIOL"), ("Tei", dict(eoi=(250, 62, 30)), "PASS"), ("Tei", dict(eoi=(250, 60, 30)), "CANT"),
     ("Tr", dict(tr=18), "VIOL"), ("Tr", dict(tr=22), "PASS"), ("Tr", dict(tr=20), "CANT"),
+    ("Tr_clk", dict(hidden=18), "VIOL"), ("Tr_clk", dict(hidden=22), "PASS"), ("Tr_clk", dict(hidden=20), "CANT"),
 ])
 def test_one_interval_near_each_limit(rule, args, want):
     base = both(*scene(**{k: v for k, v in args.items() if k == "eoi" and rule not in ("Try", "Tye", "Tei")}))
@@ -311,6 +313,41 @@ def test_a_wrong_constant_is_accused(equ, rule, listener):
     b, _ = talk(message(8, 2, b"\x05"), d, FAST | equ)
     assert table(b)[rule]["VIOL"] > 0
     assert listener is None or any(listener in m for m in d.errors)
+
+
+def last_edge(wave, level, before):
+    return max(k for k in range(1, before) if wave[k] == level != wave[k - 1])
+
+
+@pytest.mark.parametrize("tf,tr,visible,clock", [(1, 8, None, "VIOL"), (4, 8, None, "VIOL"), (1, 30, None, "PASS"), (4, 30, None, "PASS"),
+                                                 (20, 8, "VIOL", "PASS"), (20, 30, "PASS", "PASS")])
+def test_a_handshake_without_an_edge_gets_no_verdict(tf, tr, visible, clock):
+    """SECOND 0x62 ends in a zero, so the talker holds DATA low until 5 us after the last clock. A listener that answers
+    within that time (the table has no minimum for Tf) makes no edge: DATA's last fall is bit 7's, 130 us ago, and Tr must
+    not be answered from it. It once was: PASS, with the bus released 8 us after the handshake (Codex, C21-1). The oracle
+    here is the last clock on the wires, not the contract."""
+    d = Drive(tf=tf)
+    b, out = talk([2, 0x28, 3, 0x62], d, {"TR": f"{tr}us"}, outs=[0, 0])  # (the real lengths of a bit, not FAST)
+    atn, clk, data = (b.wave(n)[SETTLED:] for n in LINES)
+    assert d.errors == [] and d.commands == [0x28, 0x62]
+    up = last_edge(atn, 1, len(atn))
+    clocked, fell = (up - last_edge(clk, 0, up)) / US, (up - last_edge(data, 0, up)) / US
+    shown = fell < clocked  # DATA fell after the last clock: a handshake with an edge
+    assert shown == (visible is not None) and (shown or fell > 100), (clocked, fell)
+    t = both(atn, clk, data)
+    assert {k: t["Tr"][k] for k in ("PASS", "VIOL", "CANT")} == {k: int(k == visible) for k in ("PASS", "VIOL", "CANT")}, t["Tr"]
+    assert t["Tr_clk"][clock] == 1 and (clocked < 20) == (clock == "VIOL"), (t["Tr_clk"], clocked)
+    # Tr_clk is necessary, not enough: at tf = 20, TR = 8 the clock is 28 us old, it passes, and Tr accuses
+    assert all(v["VIOL"] == 0 for k, v in t.items() if k not in ("Tr", "Tr_clk")), t
+
+
+@pytest.mark.parametrize("tei,general,external", [(59, False, False), (62, True, False), (70, True, False), (80, True, True)])
+def test_the_eoi_answer_is_held_to_the_general_minimum(tei, general, external):
+    """PROFILE. The table: Tei 60 us at least; its note 5: 80 us when the listener is an external device. The wires do not
+    say which one listens, so the contract demands 60: 62 and 70 us PASS although a drive or printer must hold 80."""
+    assert (tei >= 60, tei >= 80) == (general, external)
+    got = both(*scene(eoi=(250, tei, 30)))["Tei"]
+    assert got["PASS" if general else "VIOL"] == 1 and got["PASS"] + got["VIOL"] + got["CANT"] == 1, got
 
 
 def test_bytes_too_close_together_are_the_drives_find():

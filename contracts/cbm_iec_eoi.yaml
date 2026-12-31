@@ -4,8 +4,11 @@
 #   Tlow  the 20 us of set-up time from CLK's fall, for a bit equal to the one before (DATA does not move); not in the
 #         first 130 us of ATN (cbm_iec.yaml, Ts, says why).
 #   Tv    as in cbm_iec.yaml.
-#   Tei   the answer (DATA low while CLK is high) lasts 60 us at least. Note 5's 80 us towards an external listener is
-#         not demanded. Only with ATN high, as an EOI belongs to data.
+#   Tei   the answer (DATA low while CLK is high) lasts 60 us at least: the table's general minimum. PROFILE: note 5 asks
+#         an EXTERNAL listener (a drive or printer, as against the computer) for 80 us, and the wires do not say which
+#         one listens, so this contract does not demand it. A PASS means "60 us or more"; it does not mean that an
+#         external listener kept note 5: 61 or 70 us pass here and are too short for one. For a bus where every
+#         listener is external, write 80us below. Only with ATN high, as an EOI belongs to data.
 #   Try   60 us at most from the end of the answer to the talker's first clock. It is judged when DATA rose at least 100 us
 #         after CLK did, from a low of at most 95 us: DATA then fell after CLK rose, and only an EOI answer does. An
 #         answer longer than 95 us leaves Try unjudged.
@@ -19,5 +22,5 @@ lines:
 rules:
   Tlow: {from: CLK fall, to: CLK rise, min: 20us, when: [ATN fall -> CLK rise at least 130us], doc: the same set-up when the bit does not change}
   Tv:   {from: CLK rise, to: CLK fall, min: 20us, when: [DATA any before CLK rise], doc: data valid}
-  Tei:  {from: DATA fall, to: DATA rise, min: 60us, while: [CLK high, ATN high], when: [CLK rise before DATA fall], doc: EOI acknowledge held}
+  Tei:  {from: DATA fall, to: DATA rise, min: 60us, while: [CLK high, ATN high], when: [CLK rise before DATA fall], doc: "EOI acknowledge held (general minimum; note 5: 80 us for an external listener)"}
   Try:  {from: DATA rise, to: CLK fall, max: 60us, when: [CLK rise -> DATA rise at least 100us, DATA fall -> DATA rise at most 95us], doc: talker response after the EOI acknowledge}
