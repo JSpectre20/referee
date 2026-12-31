@@ -12,7 +12,7 @@ The RTL freeze was planned for 30 December 2026. We wrote this record on **31 De
   - The submission build (run 51928981314) started at 09:35 UTC on 26 December. Its `src/` tree and `info.yaml` are the same as `609cd9f`'s.
 - Anyone can check the following with git: `src/` and `info.yaml` are unchanged from `609cd9f` to the `integration` head on 31 December (`cae8e70`). `git log 609cd9f..cae8e70 -- src info.yaml` prints nothing.
 
-The tags `rtl-freeze` and `submission-build` are annotated tags. We created them when we published this record, and their tagger dates show when. Nothing in this record is backdated. The held-out pool sealed on 11 December (`heldout/`, tag `heldout-seal-2026-12-11`) is unchanged, and the draw is on 5 January 2027 as planned.
+The tags `rtl-freeze` and `submission-build` are annotated tags, created when we published this record. Their tagger dates, like commit dates, come from our own machine, so the independent dates are GitHub's run records above. Nothing in this record is backdated. The held-out pool sealed on 11 December (`heldout/`, tag `heldout-seal-2026-12-11`) is unchanged, and the draw is on 5 January 2027 as planned.
 
 ## The frozen RTL
 
@@ -21,10 +21,12 @@ The tags `rtl-freeze` and `submission-build` are annotated tags. We created them
 | RTL commit | `609cd9f86b9a0babe179afd8a3dc83de488ae921` |
 | `src/` tree | `1b41e720374a9929832faa1735a3f59cc55235de` |
 | `info.yaml` blob | `d48631054dd9c08076db68d4965ff183033b77b1` |
-| `LC_ALL=C cat src/*.v \| sha256sum` (the Verilog files only; the file order depends on the locale, hence `LC_ALL=C`) | `fc1e86c279d633859fe8c610d8910e22f195db0fb4df33173b51e0bc23bbac5a` |
+| `LC_ALL=C sh -c 'cat src/*.v \| sha256sum'` (the Verilog files only, in C-locale order) | `fc1e86c279d633859fe8c610d8910e22f195db0fb4df33173b51e0bc23bbac5a` |
 | Process, size, clock | IHP SG13CMOS5L, 8x4 Tiny Tapeout tiles, 60 MHz (16.6 ns clock period set in the flow) |
 | PDK | IHP-Open-PDK `ihp-sg13cmos5l` at `e73adb4045731ddec21634146d536380057f6a26` |
 | Tag | `rtl-freeze` on `609cd9f` |
+
+The same hash in another locale's file order differs: in an en_US shell, `cat src/*.v | sha256sum` gives `15c99885...`, the value `formal/netlist_eq/run.sh` prints. The `src/` tree hash above is the identity; it does not depend on the locale.
 
 To check these on a clone:
 
@@ -53,10 +55,10 @@ The first command prints the tree and the blob above. The second prints nothing.
 | Routing DRC, LVS, antenna (nets / pins) | 0, 0, 0 / 0 |
 | Core utilisation | 57.0% |
 | Precheck | pass |
-| `design__power_grid_violation__count` | 12,346. LibreLane counts this before our step that connects the SRAM macros' supply pins. The finished layout passes the later power checks and LVS; see the [write-up, section 11](writeup.md). |
+| `design__power_grid_violation__count` | 12,346. LibreLane counts this before our step that connects the SRAM macros' supply pins. The finished layout passes the later power checks and LVS; see the [write-up, section 11](writeup.md#11-limits-plainly). |
 | Gate-level tests | All 31 gate-level jobs pass: five power-up starts (all X, all 0, all 1 and two random seeds), each in six parts (a to f), plus Tiny Tapeout's own `gl_test`. All 34 jobs in the run succeed. Part f, the longest part, hit GitHub's 6-hour job limit in three starts. The run has three attempts. On the first rerun, two of those parts passed. The third, random seed 2026, hit the limit again and passed on the third attempt, which finished on 27 December at 12:45 UTC. |
 
-The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps this run's artifacts until 26 March 2027 (build A's below: until 21-22 March 2027). We also keep our own copies of the two zips above, checked against these digests.
+The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps this run's artifacts until 26-27 March 2027 (build A's below: until 21-22 March 2027). We also keep our own copies of the two zips above, checked against these digests.
 
 ### The other build of the same RTL
 

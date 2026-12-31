@@ -201,7 +201,7 @@ Item 1 is done; the rest is planned work, not results.
 1. **RTL freeze: done.** The [freeze record](docs/freeze.md) names the frozen RTL (`609cd9f`, committed
    21 December) and the submission build: run 51928981314, LibreLane 3.1.0, 60 MHz with +2.0987 ns at
    the slow corner, hold +0.1345 ns, 57.0% of the core, precheck and gate-level tests from all five
-   power-up starts. It was written on 31 December, a day after the planned date; the hardware did not
+   power-up starts. It was written on 31 December, a day after the planned date; the RTL did not
    change in between, and the record shows how to check that. No further RTL change is planned.
 2. **More protocols on the same chip**, each with an independent decoder and a timing contract, and
    every rule the chip cannot judge listed with the reason. MIDI, DMX512, LIN, Modbus RTU and a CAN
