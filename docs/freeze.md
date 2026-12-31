@@ -26,7 +26,7 @@ The tags `rtl-freeze` and `submission-build` are annotated tags, created when we
 | PDK | IHP-Open-PDK `ihp-sg13cmos5l` at `e73adb4045731ddec21634146d536380057f6a26` |
 | Tag | `rtl-freeze` on `609cd9f` |
 
-The same hash in another locale's file order differs: in an en_US shell, `cat src/*.v | sha256sum` gives `15c99885...`, the value `formal/netlist_eq/run.sh` prints. The `src/` tree hash above is the identity; it does not depend on the locale.
+The same hash in another locale's file order differs: in an en_US shell, `cat src/*.v | sha256sum` gives `15c99885...`, the value `formal/netlist_eq/run.sh` prints when it is run directly in such a shell (`from_run.sh` sets `LC_ALL=C`). The `src/` tree hash above is the identity; it does not depend on the locale.
 
 To check these on a clone:
 
