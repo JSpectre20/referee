@@ -17,6 +17,21 @@ Tools: Yosys and ABC (`yosys-abc`), as in the OSS CAD Suite. It takes about 15
 minutes (the proof itself about 3-5; most of the rest is the controls) and
 about 1.5 GB of memory.
 
+To check the netlist of one named hardening run, and nothing else:
+
+```
+formal/netlist_eq/from_run.sh <gds run id> [workdir]
+```
+
+`from_run.sh` does the following, and stops at the first failure:
+
+1. It downloads only that run's `tt_submission` artifact. Its SHA-256 must equal the digest GitHub recorded for it.
+2. The artifact's `src/*.v` must equal this checkout's.
+3. It fetches the liberty file at the PDK commit in the artifact's `pdk.json`.
+4. It runs `run.sh` on the artifact's netlist.
+
+It writes `summary.json` with the run, both commits, the digest, the hashes and the result. Its RTL hash is of `src/*.v` in C-locale order (`LC_ALL=C`), as in `docs/freeze.md`. CI runs the same script by hand, as `gh workflow run netlist_eq.yaml -f run_id=<id>` (`.github/workflows/netlist_eq.yaml`, OSS CAD Suite pinned). That run keeps `summary.json` and the log as an artifact.
+
 ## What it does
 
 0. **Clocks and asynchronous resets, on the netlist itself** (`clocks.py`). The
