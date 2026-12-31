@@ -26,7 +26,7 @@ formal/netlist_eq/from_run.sh <gds run id> [workdir]
 `from_run.sh` does the following, and stops at the first failure:
 
 1. It downloads only that run's `tt_submission` artifact. Its SHA-256 must equal the digest GitHub recorded for it.
-2. The artifact's `src/*.v` must equal this checkout's.
+2. The artifact's `src/*.v` must equal this checkout's. Then every file git tracks under `src/`, and `info.yaml`, must be in the artifact with the same bytes (`provenance.py`; only the two files the flow writes there itself may be extra). Five planted differences must each be reported: one byte of `info.yaml`, `src/config.json`, `src/pdn_cfg.tcl` and `src/project.v`, and an extra file.
 3. It fetches the liberty file at the PDK commit in the artifact's `pdk.json`.
 4. It runs `run.sh` on the artifact's netlist.
 

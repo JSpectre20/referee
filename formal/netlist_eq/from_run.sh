@@ -12,12 +12,17 @@
 #   1. find the run's tt_submission artifact and the digest GitHub recorded for it
 #   2. download it; its SHA-256 must equal that digest
 #   3. its src/*.v must equal this checkout's src/*.v (the proof compares the
-#      netlist with this checkout's RTL, so both must be the same design)
+#      netlist with this checkout's RTL, so both must be the same design), and
+#      every file git tracks under src/, and info.yaml, must be in the artifact
+#      with the same bytes (provenance.py); five planted differences (one byte
+#      of info.yaml, src/config.json, src/pdn_cfg.tcl, src/project.v, and an
+#      unexpected extra file) must each be reported, or the check is broken
 #   4. fetch the PDK's standard-cell liberty file at the commit the run names in
 #      tt_submission/pdk.json
 #   5. run.sh on tt_submission/tt_um_shreyansh_referee.v
 # It writes summary.json in the workdir: run, commits, artifact digest, the
-# hashes of the netlist, the liberty and the RTL, the PDK commit and the result.
+# hashes of the netlist, the liberty, the RTL and each input file, the PDK
+# commit and the result.
 # Needs: gh (authenticated: GH_TOKEN in CI), curl, unzip, python3, sha256sum,
 # and run.sh's tools (yosys, yosys-abc).
 #
@@ -79,6 +84,23 @@ rtl_here="$(cat "$root"/src/*.v | sha256sum | cut -c1-64)"
 rtl_art="$(cat "$work"/art/src/*.v | sha256sum | cut -c1-64)"
 [ "$rtl_here" = "$rtl_art" ] || die "the run built different RTL (src/*.v $rtl_art) from this checkout's ($rtl_here)"
 echo "RTL      $rtl_here  (artifact == checkout)"
+python3 "$here/provenance.py" "$root" "$work/art" > "$work/provenance.txt"
+prc=$?
+cat "$work/provenance.txt"
+[ "$prc" -eq 0 ] || die "the artifact's inputs differ from this checkout's (provenance.py exit $prc)"
+for f in info.yaml src/config.json src/pdn_cfg.tcl src/project.v; do
+  out="$(python3 "$here/provenance.py" "$root" "$work/art" --plant "$f")"
+  crc=$?
+  [ "$crc" -eq 1 ] && printf '%s\n' "$out" | grep -qE "  DIFFERS  $f\$" \
+    && [ "$(printf '%s\n' "$out" | tail -1 | sed 's/.*, //')" = "1 problems" ] \
+    || die "control: a changed $f was not reported (the provenance check is broken)"
+done
+out="$(python3 "$here/provenance.py" "$root" "$work/art" --extra src/unexpected.v)"
+crc=$?
+[ "$crc" -eq 1 ] && printf '%s\n' "$out" | grep -qE "  EXTRA    src/unexpected.v\$" \
+  && [ "$(printf '%s\n' "$out" | tail -1 | sed 's/.*, //')" = "1 problems" ] \
+  || die "control: an extra file was not reported (the provenance check is broken)"
+echo "inputs   every tracked src/ file and info.yaml identical; 5 planted differences reported"
 
 # 4. the liberty file at the run's PDK commit
 read -r pdk pdk_commit < <(python3 -c '
@@ -112,7 +134,9 @@ json.dump({"repository": repo, "run": int(run), "workflow": wf, "run_conclusion"
            "artifact": {"id": int(art), "name": "tt_submission", "digest": digest},
            "netlist_sha256": h(f"{work}/art/tt_submission/tt_um_shreyansh_referee.v"),
            "liberty_sha256": h(lib), "pdk": pdk, "pdk_commit": commit,
-           "rtl_sha256": rtl, "run_sh_exit": int(rc), "result": "pass" if rc == "0" else "fail"},
+           "rtl_sha256": rtl,
+           "inputs_sha256": {l.split()[2]: l.split()[0] for l in open(f"{work}/provenance.txt")
+                             if len(l.split()) == 3 and l.split()[1] == "same"}, "run_sh_exit": int(rc), "result": "pass" if rc == "0" else "fail"},
           open(f"{work}/summary.json", "w"), indent=2)
 EOF
 [ $? -eq 0 ] || die "cannot write summary.json"
