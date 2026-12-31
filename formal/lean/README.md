@@ -66,3 +66,40 @@ clock tolerance independently, decodes the first bound from the packed
 image, checks the min/max bit and asks Lean to reduce `compileBound`.
 The sample includes refused inputs. This tests the Python implementation
 and packing on those cases only. It does not verify the compiler or RTL.
+
+## Catalog check and CI
+
+With PyYAML available, run `bash formal/lean/check.sh` from the repository
+root. Set `PYTHON` to select an interpreter. The script builds the project,
+checks printed dependencies against the three allowed axioms, runs the
+sample cases and checks every final derived slot (including conditions)
+in every `contracts/*.yaml` at the compiler default clock and 512 words.
+The audit assumes the project's simple one-line theorem declarations.
+Lean 4.24.0 supplies the tactics and ordered ring interface directly.
+No Mathlib checkout or external solver is needed.
+
+[Catalog check](check_catalog.py) takes the parsed nominal limit and edge
+identities as inputs. It evaluates the four corners of the clock and
+offset rectangle, includes the nominal limit, rounds outward, and compares
+both packed words including kind and reserved bit. Lean separately checks
+the exact rational result against `compileBound`. The test shrinks each
+nonzero width by one unit in an in-memory image copy and requires rejection.
+
+For the catalog only, it also checks endpoint containment independently.
+Reflect falling voltage to a rising coordinate, then for each threshold v
+and reference r compare the linear offset and the exponential offset
+proportional to log((1-r)/(1-v)). For RC declarations check both the ideal
+RC time constant and the assembler's rounded 30–70% duration. All logarithms
+are enclosed with rational arithmetic. For z = (x-1)/(x+1), sum the first
+40 odd powers in 2 atanh(z). Bound the absolute remainder by replacing
+all subsequent denominators with 81 and summing the geometric series.
+This relies on the mathematical series identity for positive x.
+
+| Link | Evidence |
+|---|---|
+| Monotone edge, threshold inside declared range, offset scales towards zero | Lean `crossing`, conditional on full-time endpoint containment |
+| Signed skew, clock error, interval transfer and SHARP | Lean `soundness`, assuming the strict digital timestamp bound |
+| Rounding and accepted packed field values | Lean `compiledSound`, `outward`, `roundTrip`, `refused` |
+| Declared endpoint hulls, final packed image words | Catalog cross-test, including rational log enclosures |
+| **Outstanding lemma** `end_range_contains_physical_offset` | General correctness of shape assumptions, monotonicity, RC conversion and floating evaluation for arbitrary declarations remains unproved |
+| Parsing, correct rule selection, event association, runt pulses, missed events, RTL | External to these proofs. The digital proof has its own premises |

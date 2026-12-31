@@ -2,14 +2,14 @@ import Referee.Examples
 
 open Referee
 #check soundness (R := Rat)
-#print axioms soundness
-#print axioms faster
-#print axioms roundTrip
-#print axioms refused
-#print axioms outward
-#print axioms compiledSound
-#print axioms crossing
-#print axioms clock
-#print axioms offsets
+#print axioms Referee.soundness
+#print axioms Referee.faster
+#print axioms Referee.roundTrip
+#print axioms Referee.refused
+#print axioms Referee.outward
+#print axioms Referee.compiledSound
+#print axioms Referee.crossing
+#print axioms Referee.clock
+#print axioms Referee.offsets
 #print axioms Referee.guard
-#print axioms verdict
+#print axioms Referee.verdict

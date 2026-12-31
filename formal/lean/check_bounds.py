@@ -43,7 +43,8 @@ nop"""
                         raise ValueError(src)
                     expected = f"some ({bits}, {width})"
                 # Offset ranges are inputs, not outputs verified by this check.
-                times = [Fraction(limit * 3, 50), *a.end_range(start), *a.end_range(stop), Fraction(skew * 3, 50)]
+                times = [Fraction(limit * 3, 50), *a.end_range(start),
+                         *a.end_range(stop), Fraction(skew * 3, 50)]
                 args = " ".join(map(literal, [*(16*x for x in times), Fraction(ppm, 10**6)]))
                 yield f"example : compileBound {args} = {expected} := by decide +kernel"
 
