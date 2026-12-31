@@ -51,3 +51,4 @@ jobs:
             ${{ runner.temp }}/neq/summary.json
             ${{ runner.temp }}/neq/run.log
           if-no-files-found: warn
+          overwrite: true

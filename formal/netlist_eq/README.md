@@ -30,7 +30,7 @@ formal/netlist_eq/from_run.sh <gds run id> [workdir]
 3. It fetches the liberty file at the PDK commit in the artifact's `pdk.json`.
 4. It runs `run.sh` on the artifact's netlist.
 
-It writes `summary.json` with the run, both commits, the digest, the hashes and the result. Its RTL hash is of `src/*.v` in C-locale order (`LC_ALL=C`), as in `docs/freeze.md`. CI runs the same script by hand, as `gh workflow run netlist_eq.yaml -f run_id=<id>` (`.github/workflows/netlist_eq.yaml`, OSS CAD Suite pinned). That run keeps `summary.json` and the log as an artifact.
+It writes `summary.json` with the run, both commits, the digest, the hashes and the result. Its RTL hash is of `src/*.v` in C-locale order (`LC_ALL=C`), as in `docs/freeze.md`. It accepts only a successful run of this repository's gds workflow, and refuses a workdir that is not empty. CI runs the same script by hand, as `gh workflow run netlist_eq.yaml --ref <branch> -f run_id=<id>` (`.github/workflows/netlist_eq.yaml`, OSS CAD Suite pinned). GitHub can dispatch a workflow only once its file is on the default branch. That run keeps `summary.json` and the log as an artifact.
 
 ## What it does
 

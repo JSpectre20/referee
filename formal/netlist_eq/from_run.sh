@@ -33,25 +33,35 @@ for tool in gh curl unzip python3 sha256sum; do
   command -v "$tool" > /dev/null || { echo "from_run.sh: $tool not found"; exit 2; }
 done
 repo="${GITHUB_REPOSITORY:-JSpectre20/referee}"
-work="${2:-$(mktemp -d)}"
-mkdir -p "$work"
-work="$(cd "$work" && pwd)"
-echo "work directory: $work"
 die() { echo "from_run.sh: $*"; exit 2; }
+work="${2:-$(mktemp -d)}"
+[ ! -e "$work" ] || [ -d "$work" ] || die "workdir $work exists and is not a directory"
+mkdir -p "$work" || die "cannot create $work"
+work="$(cd "$work" && pwd)" || die "cannot enter $work"
+[ -n "$work" ] && [ "$work" != "/" ] || die "bad workdir"
+[ -z "$(ls -A "$work")" ] || die "workdir $work is not empty (a result left there could be mistaken for this run's)"
+echo "work directory: $work"
+checker="$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)"
+[ -z "$(git -C "$root" status --porcelain -- src formal/netlist_eq 2>/dev/null)" ] && dirty=false || dirty=true
 
 # 1. the artifact and its recorded digest (only tt_submission: never the large log artifacts)
-gh api "repos/$repo/actions/runs/$run" --jq '[.head_sha, .name, .conclusion] | @tsv' > "$work/run.tsv" \
-  || die "run $run not found in $repo"
-read -r head_sha wf_name conclusion < "$work/run.tsv"
+# the run must be a successful run of this repository's gds workflow
+gh api "repos/$repo/actions/runs/$run" \
+  --jq '[.head_sha, .path, .status, .conclusion, .head_repository.full_name, .repository.full_name] | map(tostring) | join(",")' \
+  > "$work/run.csv" || die "run $run not found in $repo"
+IFS=, read -r head_sha wf_path status conclusion head_repo run_repo < "$work/run.csv"
+[ "$wf_path" = ".github/workflows/gds.yaml" ] || die "run $run is not a gds workflow run ($wf_path)"
+[ "$status,$conclusion" = "completed,success" ] || die "run $run is $status/$conclusion, not completed/success"
+[ "$run_repo" = "$repo" ] && [ "$head_repo" = "$repo" ] || die "run $run is from $head_repo, not $repo"
 gh api --paginate "repos/$repo/actions/runs/$run/artifacts?per_page=100" \
-  --jq '.artifacts[] | select(.name == "tt_submission") | [.id, .digest, .expired] | @tsv' > "$work/art.tsv" \
+  --jq '.artifacts[] | select(.name == "tt_submission") | [.id, (.digest // "none"), .expired] | map(tostring) | join(",")' > "$work/art.csv" \
   || die "cannot list the artifacts of run $run"
-[ "$(wc -l < "$work/art.tsv")" -eq 1 ] || die "run $run has $(wc -l < "$work/art.tsv") tt_submission artifacts (need exactly 1)"
-read -r art_id art_digest art_expired < "$work/art.tsv"
+[ "$(wc -l < "$work/art.csv")" -eq 1 ] || die "run $run has $(wc -l < "$work/art.csv") tt_submission artifacts (need exactly 1)"
+IFS=, read -r art_id art_digest art_expired < "$work/art.csv"
 [ "$art_expired" = "false" ] || die "run $run: the tt_submission artifact has expired"
 case "$art_digest" in sha256:????????????????????????????????????????????????????????????????) ;;
   *) die "run $run: no SHA-256 digest recorded for the artifact ($art_digest)";; esac
-echo "run      $run ($wf_name, $conclusion), commit $head_sha"
+echo "run      $run ($wf_path, $conclusion), commit $head_sha"
 echo "artifact $art_id, recorded $art_digest"
 
 # 2. download and check the digest
@@ -59,8 +69,7 @@ gh api "repos/$repo/actions/artifacts/$art_id/zip" > "$work/tt_submission.zip" |
 got="sha256:$(sha256sum < "$work/tt_submission.zip" | cut -c1-64)"
 [ "$got" = "$art_digest" ] || die "artifact digest mismatch: got $got, GitHub recorded $art_digest"
 echo "artifact digest matches"
-rm -rf "$work/art"
-mkdir "$work/art"
+mkdir "$work/art" || die "cannot create $work/art"
 unzip -q "$work/tt_submission.zip" -d "$work/art" || die "unzip failed"
 net="$work/art/tt_submission/tt_um_shreyansh_referee.v"
 [ -s "$net" ] || die "no tt_submission/tt_um_shreyansh_referee.v in the artifact"
@@ -93,17 +102,19 @@ set -o pipefail
 rc=$?
 set +o pipefail
 
-python3 - "$work" "$repo" "$run" "$head_sha" "$built" "$art_id" "$art_digest" "$pdk" "$pdk_commit" "$rtl_here" "$rc" <<'EOF'
+python3 - "$work" "$repo" "$run" "$wf_path" "$head_sha" "$built" "$checker" "$dirty" "$(yosys -V)" "$art_id" "$art_digest" "$pdk" "$pdk_commit" "$rtl_here" "$rc" <<'EOF'
 import hashlib, json, sys
-work, repo, run, sha, built, art, digest, pdk, commit, rtl, rc = sys.argv[1:]
+work, repo, run, wf, sha, built, checker, dirty, yosys, art, digest, pdk, commit, rtl, rc = sys.argv[1:]
 h = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
 lib = f"{work}/{pdk.removeprefix('ihp-')}_stdcell_typ_1p20V_25C.lib"
-json.dump({"repository": repo, "run": int(run), "run_head_commit": sha, "built_commit": built,
+json.dump({"repository": repo, "run": int(run), "workflow": wf, "run_conclusion": "success",
+           "checked_by": {"commit": checker, "dirty": dirty == "true", "yosys": yosys}, "run_head_commit": sha, "built_commit": built,
            "artifact": {"id": int(art), "name": "tt_submission", "digest": digest},
            "netlist_sha256": h(f"{work}/art/tt_submission/tt_um_shreyansh_referee.v"),
            "liberty_sha256": h(lib), "pdk": pdk, "pdk_commit": commit,
            "rtl_sha256": rtl, "run_sh_exit": int(rc), "result": "pass" if rc == "0" else "fail"},
           open(f"{work}/summary.json", "w"), indent=2)
 EOF
+[ $? -eq 0 ] || die "cannot write summary.json"
 cat "$work/summary.json"
 exit "$rc"
