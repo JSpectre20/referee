@@ -1,6 +1,6 @@
 # Freeze record
 
-This file names the frozen RTL and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names.
+This file names the frozen RTL and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names. CI run 53119703855 has done that for the `tt_submission` zip's digest, the RTL input files and the netlist's hash (see [Evidence on the frozen design](#evidence-on-the-frozen-design)).
 
 ## When, and why the record is late
 
@@ -58,7 +58,7 @@ The first command prints the tree and the blob above. The second prints nothing.
 | `design__power_grid_violation__count` | 12,346. LibreLane counts this before our step that connects the SRAM macros' supply pins. The finished layout passes the later power checks and LVS; see the [write-up, section 11](writeup.md#11-limits-plainly). |
 | Gate-level tests | All 31 gate-level jobs pass: five power-up starts (all X, all 0, all 1 and two random seeds), each in six parts (a to f), plus Tiny Tapeout's own `gl_test`. All 34 jobs in the run succeed. Part f, the longest part, hit GitHub's 6-hour job limit in three starts. The run has three attempts. On the first rerun, two of those parts passed. The third, random seed 2026, hit the limit again and passed on the third attempt, which finished on 27 December at 12:45 UTC. |
 
-The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps this run's artifacts until 26-27 March 2027 (build A's below: until 21-22 March 2027). We also keep our own copies of the two zips above, checked against these digests.
+The timing and sign-off figures come from `stats/metrics.csv` in the artifact. GitHub keeps this run's artifacts until 26-27 March 2027 (build A's below: until 21-22 March 2027). We also keep our own copies of the two zips above, checked against these digests. CI run 53119703855 downloaded the `tt_submission` artifact from GitHub itself and found the same digest.
 
 ### The other build of the same RTL
 
@@ -74,7 +74,8 @@ Timing figures belong to the build they were measured on. We do not mix A's and 
 
 | Evidence | How to rerun | Result |
 |---|---|---|
-| The netlist above is the RTL: sequential equivalence from reset on every output pin and every pin of the two SRAM macros. Clocks and asynchronous resets are checked structurally, and seven planted faults or wrong invariants act as controls. | `formal/netlist_eq/run.sh` ([limits](../formal/netlist_eq/README.md#what-it-does-not-cover)) | 11 of 11 steps pass on this netlist (27 December) |
+| The netlist above is the RTL: sequential equivalence from reset on every output pin and every pin of the two SRAM macros. Clocks and asynchronous resets are checked structurally, and seven planted faults or wrong invariants act as controls. | `formal/netlist_eq/run.sh` ([limits](../formal/netlist_eq/README.md#what-it-does-not-cover)) | 11 of 11 steps pass on this netlist (27 December, on our machine) |
+| The same check, in CI, on the submission build's own artifact. The workflow downloads build B's `tt_submission` artifact, checks it against the digest GitHub recorded, checks that it was built from the checked-out RTL, and then runs the 11 steps on its netlist. | `gh workflow run netlist_eq.yaml --ref main -f run_id=51928981314` (`formal/netlist_eq/from_run.sh`) | CI `netlist_eq` run [53119703855](https://github.com/JSpectre20/referee/actions/runs/53119703855), dispatched on `main` at `9c79828` (the same `src/` tree as `609cd9f`), 1 January 2027: the artifact's SHA-256 equals GitHub's digest (`09c23fb4...`); all 15 frozen input files (every tracked `src/` file and `info.yaml`) are in the artifact with the same bytes, and the five planted differences are reported; 11 of 11 steps pass on the netlist `a96f34b8...` |
 | Chip tests through the pins (57) | CI `test`: run 51928981292 on `d2b85b3`, run 52162470400 on `cae8e70` | 57 of 57 pass in both |
 | RTL lockstep against the reference model; unit tests | CI `engine`, run 51928981287 on `d2b85b3` | pass |
 | Hardcaml twins equivalent; verdict proofs | CI `hardcaml` 51928981289 and `verdict` 51928981259 on `d2b85b3` | pass |
@@ -88,7 +89,7 @@ The netlist does not need a new hardening run on `cae8e70`. Only `formal/netlist
 - LibreLane 3.1.0 (build B) and LibreLane 3.1.0rc1 (build A).
 - Tiny Tapeout's GDS action, `ttihp27a`. That reference moves: Tiny Tapeout app `18d83711` built build B, and `a329b99e` built build A, as each artifact's `commit_id.json` records.
 - Icarus Verilog for the gate-level tests.
-- Yosys 0.70+16 and its ABC, from the OSS CAD Suite of 14 October 2026, for the equivalence check.
+- Yosys 0.70+16 and its ABC, from the OSS CAD Suite of 14 October 2026, for the equivalence check, on our machine and in CI (the `netlist_eq` workflow pins that release).
 
 ## After the freeze
 
