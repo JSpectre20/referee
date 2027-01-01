@@ -204,7 +204,7 @@ declared bound and the clock error within its declared tolerance, then a PASS or
 guarded, outward-rounded and packed bound is right about the interval at the specification's levels.
 That covers the one-sided answers from an old edge too. For the 35 contracts in `contracts/`, for every
 bound (285, 91 of them for conditions) an independent checker compares the image's packed words with
-the bound it recomputes, and the Lean kernel checks that the same low end and width are what the proved
+the bound it recomputes from the contract and the declared offset ranges, and the Lean kernel checks that the same low end and width are what the proved
 function gives; each of 855 altered words (285 with the min/max bit flipped, 570 with one end moved
 inward) is rejected (`bash formal/lean/check.sh`, run on our machine on 31 December;
 the `lean` workflow has not run on GitHub yet). **Not proved there:** that the declared ranges hold a
