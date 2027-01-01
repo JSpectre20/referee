@@ -445,3 +445,65 @@ class Netlist:
             return memo[x]
 
         return val(target)
+
+
+def assign_blocks(nl, block_of_name):
+    """Every instance to a design block, for power and area splits of a flat netlist:
+    a flip-flop by its RTL name (block_of_name), the SRAM macros by name, the clock tree
+    (buffers reached from clk through buffers only), tie and antenna cells as such, and
+    every other combinational cell to the block of the nearest flip-flop or macro it
+    feeds (breadth first; ties go to the first found). An approximation for the
+    combinational logic between blocks; the flip-flops and macros are exact."""
+    from collections import deque
+    block = {}
+    for f in nl.flops():
+        block[f] = block_of_name(nl.flop_name(f))
+    for i, k in nl.kind.items():
+        if k == "sram":
+            block[i] = "SRAM " + ("engine 0" if "eng0" in i else "engine 1" if "eng1" in i else i)
+        elif k == "sink":
+            block[i] = "antenna diodes"
+    clk = nl.ports.get("clk", (None, [None]))[1][0]
+    todo, seen = [clk], set()
+    while todo:
+        b = todo.pop()
+        if b in seen or b is None:
+            continue
+        seen.add(b)
+        for inst, _ in nl.loads.get(b, []):
+            if inst in nl.kind and nl.kind[inst] == "comb" and nl.buffer_like(inst) and inst not in block:
+                block[inst] = "clock tree"
+                todo += nl.outputs_of(inst)
+    for i, k in nl.kind.items():
+        if k == "comb" and i not in block and not nl.lib.cells[nl.cells[i][0]].inputs:
+            block[i] = "tie cells"
+    # backward, breadth first, from every flip-flop / macro input and output pad at once:
+    # a cell gets the block of the nearest one it feeds
+    q = deque()
+    for inst, k in nl.kind.items():
+        if k in ("ff", "sram"):
+            for port, bits in nl.cells[inst][1].items():
+                for b in bits:
+                    if isinstance(b, int) and nl.driver.get(b, ("",))[0] != inst:
+                        q.append((b, block[inst] + (" input logic" if k == "sram" else "")))
+    for b, nm in nl.port_of.items():
+        if nl.ports[nm.split("[")[0]][0] == "output":
+            q.append((b, "output pads"))
+    seen = set()
+    while q:
+        b, blk = q.popleft()
+        if b in seen:
+            continue
+        seen.add(b)
+        d = nl.driver.get(b)
+        if not d or d[0] == "<in>" or nl.kind.get(d[0]) != "comb" or d[0] in block:
+            continue
+        block[d[0]] = blk
+        t = nl.cells[d[0]][0]
+        for ip in nl.lib.cells[t].inputs:
+            for x in nl.cells[d[0]][1].get(ip, []):
+                if isinstance(x, int):
+                    q.append((x, blk))
+    for i, k in nl.kind.items():
+        block.setdefault(i, "unloaded")
+    return block

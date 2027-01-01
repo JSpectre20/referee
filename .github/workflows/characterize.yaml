@@ -1,0 +1,330 @@
+name: characterize
+
+# Post-layout characterization of ONE named hardening run (docs/characterization.md).
+# It measures the submitted layout and changes nothing in it.
+#
+#   structure  the netlist's asynchronous inputs, clock and resets (tools/characterize/cdc.py,
+#              with its negative controls first), and the SRAM macros' placement
+#              (placement.py)
+#   sta        static timing at the run's three corners with the OpenSTA of the LibreLane
+#              container that built it, the constraints rebuilt from the run's resolved.json
+#              (sta_env.py, sta.tcl); compared with the run's own metrics, target 1 ps
+#              (sta_report.py: the job fails if any worst slack differs by more)
+#   power      power from a switching-activity file (VCD); runs only when one is given
+#
+# How it is started:
+#   - by hand, once this file is on the default branch (GitHub runs workflow_dispatch
+#     only for workflows on the default branch):
+#       gh workflow run characterize.yaml --ref <branch> -f run_id=<gds run id>
+#   - TEMPORARY, while this file is not on main: a push to the branch characterize-gate
+#     (only reviewed verification gates are pushed there) characterizes build B, gds run
+#     51928981314. The push trigger must be removed before this file is merged for good.
+#
+# Every input is checked and pinned: the run (a successful gds.yaml run of this
+# repository), its tt_submission artifact (the digest GitHub recorded), the frozen RTL
+# (provenance.py), the flow (LibreLane 3.1.0, container by digest), the PDK commit, the
+# Tiny Tapeout tooling commit, the actions (by commit) and the Python packages (by
+# version). Each job uploads its reports and a summary.json with all of these.
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "gds workflow run whose layout is characterized"
+        required: true
+        type: string
+      vcd_run_id:
+        description: "power: the workflow run that made the VCD artifact (empty: no power job)"
+        required: false
+        default: ""
+        type: string
+      vcd_artifact:
+        description: "power: that run's artifact holding <scenario>.vcd and scope.txt"
+        required: false
+        default: ""
+        type: string
+  # TEMPORARY: remove this push trigger before the final integration (see the header).
+  push:
+    branches: [characterize-gate]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:  # one characterization at a time; a new one waits, none is cancelled
+  group: characterize
+  cancel-in-progress: false
+
+env:
+  RUN_ID: ${{ inputs.run_id || '51928981314' }}  # a push run: build B
+  EXPECT_FLOW: "LibreLane 3.1.0"
+  EXPECT_PDK_COMMIT: e73adb4045731ddec21634146d536380057f6a26
+  EXPECT_TT_TOOLS: 18d837117bb87eb958fb0bd8702b498aed1652f7
+  # the image LibreLane 3.1.0 runs (--dockerized: ghcr.io/librelane/librelane:<version>), by digest
+  LIBRELANE_IMAGE: ghcr.io/librelane/librelane:3.1.0@sha256:7ef59cbef9f3285e519f94ae394147614e0cdf10c65f0b9635d98be2860e0830
+  LIBRELANE_COMMIT: 0bd32f686e5b46dbf5b80d3be45d05bbf2d0a4f4  # tag 3.1.0: base.sdc is compared with it
+  CORNERS: "nom_slow_1p08V_125C nom_typ_1p20V_25C nom_fast_1p32V_m40C"
+
+jobs:
+  structure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0  # the built commit's macro/ is compared with this checkout's
+
+      - uses: YosysHQ/setup-oss-cad-suite@aefa8397bbf8fc6670a0a62af9805a89738f3cde  # v3
+        with:
+          version: '2026-10-14'  # Yosys 0.70+16, as the recorded local results
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: '3.12'
+
+      - name: Python packages (pinned)
+        run: pip install -r tools/characterize/requirements.txt
+
+      - name: Fetch and check run ${{ env.RUN_ID }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/characterize/fetch_run.sh "$RUN_ID" "$RUNNER_TEMP/in"
+
+      - name: Negative controls of the netlist audit (planted defects must be found)
+        run: cd test && python -m pytest tools/test_characterize_cdc.py tools/test_characterize_sta.py -v
+
+      - name: Netlist audit (asynchronous inputs, clock, resets)
+        run: |
+          yosys -V | tee "$RUNNER_TEMP/versions.txt"
+          python --version >> "$RUNNER_TEMP/versions.txt"
+          O="$RUNNER_TEMP/out/structure"
+          mkdir -p "$O"
+          lib="$RUNNER_TEMP/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib"
+          tools/characterize/netlist_json.sh "$RUNNER_TEMP/in/art/tt_submission/tt_um_shreyansh_referee.v" "$lib" "$O/netlist.json"
+          python tools/characterize/cdc.py "$O/netlist.json" "$lib" "$O/cdc"
+
+      - name: Placement (SRAM macros, cells, wires)
+        run: |
+          O="$RUNNER_TEMP/out/structure"
+          python tools/characterize/placement.py --art "$RUNNER_TEMP/in/art/tt_submission" \
+            --macro-lef macro/RM_IHPSG13_1P_512x16_c2_bm_bist/RM_IHPSG13_1P_512x16_c2_bm_bist.lef \
+            --stdcell-lef "$RUNNER_TEMP/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef" \
+            --netlist-json "$O/netlist.json" \
+            --liberty "$RUNNER_TEMP/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib" \
+            --out "$O/placement"
+
+      - name: Summary
+        if: always()
+        run: |
+          O="$RUNNER_TEMP/out/structure"
+          mkdir -p "$O"
+          cp "$RUNNER_TEMP/in/inputs.json" "$RUNNER_TEMP/versions.txt" "$O/" 2> /dev/null || true
+          python - "$O" <<'EOF'
+          import json, os, sys
+          o = sys.argv[1]
+          def load(p):
+              try:
+                  return json.load(open(os.path.join(o, p)))
+              except Exception as e:
+                  return {"error": repr(e)}
+          c, p = load("cdc/cdc.json"), load("placement/placement.json")
+          json.dump({"inputs": load("inputs.json"),
+                     "tools": open(os.path.join(o, "versions.txt")).read().splitlines() if os.path.exists(os.path.join(o, "versions.txt")) else None,
+                     "checkout": os.environ.get("GITHUB_SHA"), "workflow_run": os.environ.get("GITHUB_RUN_ID"),
+                     "cdc_findings": c.get("findings"), "placement_findings": p.get("findings")},
+                    open(os.path.join(o, "summary.json"), "w"), indent=2)
+          EOF
+          for f in cdc/cdc.md placement/placement.md; do [ -f "$O/$f" ] && cat "$O/$f" >> "$GITHUB_STEP_SUMMARY"; done; true
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: characterize_structure_run${{ env.RUN_ID }}
+          path: ${{ runner.temp }}/out/structure
+          if-no-files-found: warn
+          overwrite: true
+
+  sta:
+    needs: structure
+    if: ${{ !cancelled() }}  # also when the audit flagged something: the timing is still wanted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: '3.12'
+
+      - name: Fetch and check run ${{ env.RUN_ID }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/characterize/fetch_run.sh "$RUN_ID" "$RUNNER_TEMP/w/in"
+
+      - name: The structure job's first-stage flip-flops and names
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: characterize_structure_run${{ env.RUN_ID }}
+          path: ${{ runner.temp }}/structure
+
+      - name: The LibreLane 3.1.0 container, and the SDC the run used
+        run: |
+          set -o pipefail
+          W="$RUNNER_TEMP/w"
+          docker pull "$LIBRELANE_IMAGE"
+          docker image inspect --format '{{json .RepoDigests}}' "$LIBRELANE_IMAGE" | tee "$W/image.txt"
+          {
+            echo "image $LIBRELANE_IMAGE"
+            docker run --rm "$LIBRELANE_IMAGE" sta -version | sed 's/^/OpenSTA /'
+            docker run --rm "$LIBRELANE_IMAGE" openroad -version | sed 's/^/OpenROAD /'
+            docker run --rm "$LIBRELANE_IMAGE" python3 -c 'import librelane; print("librelane", librelane.__version__)'
+            echo "SPEF written by $(grep -m1 '^\*VERSION' "$W/in/art/tt_submission/tt_um_shreyansh_referee.nom.spef")"
+          } | tee "$W/versions.txt"
+          # the run's FALLBACK_SDC path, inside the image: present means the same Nix store build
+          fb="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["FALLBACK_SDC"])' "$W/in/art/tt_submission/resolved.json")"
+          if docker run --rm "$LIBRELANE_IMAGE" cat "$fb" > "$W/base.sdc"; then
+            echo "flow SDC: the run's path $fb is in the image" | tee -a "$W/versions.txt"
+          else
+            echo "flow SDC: the run's path $fb is NOT in the image; using the image's own librelane/scripts/base.sdc" | tee -a "$W/versions.txt"
+            docker run --rm "$LIBRELANE_IMAGE" python3 -c 'import librelane, os; print(open(os.path.join(os.path.dirname(librelane.__file__), "scripts", "base.sdc")).read(), end="")' > "$W/base.sdc"
+          fi
+          curl -fsSL "https://raw.githubusercontent.com/librelane/librelane/$LIBRELANE_COMMIT/librelane/scripts/base.sdc" -o "$W/base.sdc.tag"
+          if cmp -s "$W/base.sdc" "$W/base.sdc.tag"; then
+            echo "base.sdc $(sha256sum < "$W/base.sdc" | cut -c1-64), identical to tag 3.1.0 ($LIBRELANE_COMMIT)" | tee -a "$W/versions.txt"
+          else
+            echo "base.sdc DIFFERS from tag 3.1.0 ($LIBRELANE_COMMIT)" | tee -a "$W/versions.txt"
+            exit 1
+          fi
+
+      - name: STA, three corners
+        run: |
+          set -o pipefail
+          W="$RUNNER_TEMP/w"
+          python tools/characterize/sta_env.py pads "$RUNNER_TEMP/structure/cdc/pads.json" "$W/pads.tcl"
+          for c in $CORNERS; do
+            python tools/characterize/sta_env.py corner "$W/in/art/tt_submission/resolved.json" "$c" \
+              "$W/in/pdk" "$GITHUB_WORKSPACE" "$W/env_$c.tcl.host"
+            # the same files, seen from inside the container
+            sed -e "s|$W|/w|g" -e "s|$GITHUB_WORKSPACE|/repo|g" "$W/env_$c.tcl.host" > "$W/env_$c.tcl"
+            docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo:ro" -v "$W:/w" \
+              -e CHAR_ENV="/w/env_$c.tcl" -e CHAR_SDC=/w/base.sdc -e CHAR_PADS=/w/pads.tcl -e CHAR_OUT="/w/sta/$c" \
+              -e CHAR_NETLIST=/w/in/art/tt_submission/tt_um_shreyansh_referee.v \
+              -e CHAR_SPEF=/w/in/art/tt_submission/tt_um_shreyansh_referee.nom.spef \
+              "$LIBRELANE_IMAGE" sta -no_splash -exit /repo/tools/characterize/sta.tcl 2>&1 | tee "$W/sta_$c.log"
+            test -s "$W/sta/$c/metrics.txt" || { echo "no metrics for $c"; exit 1; }
+          done
+
+      - name: Compare with the run's metrics (1 ps target) and report
+        run: |
+          W="$RUNNER_TEMP/w"
+          dirs=()
+          for c in $CORNERS; do dirs+=("$W/sta/$c"); done
+          python tools/characterize/sta_report.py --metrics-csv "$W/in/art/tt_submission/stats/metrics.csv" \
+            --flops "$RUNNER_TEMP/structure/cdc/flops.csv" --pads-json "$RUNNER_TEMP/structure/cdc/pads.json" \
+            --contracts contracts --inputs "$W/in/inputs.json" --versions "$W/versions.txt" --out "$W/sta" "${dirs[@]}"
+          rc=$?
+          cat "$W/sta/sta.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: characterize_sta_run${{ env.RUN_ID }}
+          path: |
+            ${{ runner.temp }}/w/sta
+            ${{ runner.temp }}/w/versions.txt
+            ${{ runner.temp }}/w/image.txt
+            ${{ runner.temp }}/w/base.sdc
+            ${{ runner.temp }}/w/env_*.tcl
+            ${{ runner.temp }}/w/sta_*.log
+            ${{ runner.temp }}/w/in/inputs.json
+          if-no-files-found: warn
+          overwrite: true
+
+  power:
+    needs: structure
+    # only with a VCD (workflow_dispatch inputs); a push run has none
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.vcd_run_id != '' && inputs.vcd_artifact != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803  # v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
+        with:
+          python-version: '3.12'
+
+      - name: Fetch and check run ${{ env.RUN_ID }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: tools/characterize/fetch_run.sh "$RUN_ID" "$RUNNER_TEMP/w/in"
+
+      - name: The structure job's netlist JSON
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7
+        with:
+          name: characterize_structure_run${{ env.RUN_ID }}
+          path: ${{ runner.temp }}/structure
+
+      - name: The VCD artifact (digest checked)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VCD_RUN: ${{ inputs.vcd_run_id }}
+          VCD_ART: ${{ inputs.vcd_artifact }}
+        run: |
+          W="$RUNNER_TEMP/w"
+          case "$VCD_RUN" in *[!0-9]*|"") echo "bad vcd_run_id"; exit 1;; esac
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$VCD_RUN/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.name == \"$VCD_ART\") | [.id, .digest] | join(\",\")" > "$W/vcd.csv"
+          [ "$(wc -l < "$W/vcd.csv")" -eq 1 ] || { echo "need exactly one artifact $VCD_ART"; exit 1; }
+          IFS=, read -r id digest < "$W/vcd.csv"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$W/vcd.zip"
+          [ "sha256:$(sha256sum < "$W/vcd.zip" | cut -c1-64)" = "$digest" ] || { echo "VCD artifact digest mismatch"; exit 1; }
+          mkdir "$W/vcd" && unzip -q "$W/vcd.zip" -d "$W/vcd"
+          ls -la "$W/vcd"
+          test -s "$W/vcd/scope.txt"
+
+      - name: Power, three corners
+        run: |
+          set -o pipefail
+          W="$RUNNER_TEMP/w"
+          docker pull "$LIBRELANE_IMAGE"
+          fb="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["FALLBACK_SDC"])' "$W/in/art/tt_submission/resolved.json")"
+          docker run --rm "$LIBRELANE_IMAGE" cat "$fb" > "$W/base.sdc"
+          vcd="$(find "$W/vcd" -name '*.vcd' | sort | head -1)"
+          scope="$(cat "$W/vcd/scope.txt")"
+          dirs=()
+          for c in $CORNERS; do
+            python tools/characterize/sta_env.py corner "$W/in/art/tt_submission/resolved.json" "$c" \
+              "$W/in/pdk" "$GITHUB_WORKSPACE" "$W/env_$c.tcl.host"
+            sed -e "s|$W|/w|g" -e "s|$GITHUB_WORKSPACE|/repo|g" "$W/env_$c.tcl.host" > "$W/env_$c.tcl"
+            docker run --rm --user "$(id -u):$(id -g)" -v "$GITHUB_WORKSPACE:/repo:ro" -v "$W:/w" \
+              -e CHAR_ENV="/w/env_$c.tcl" -e CHAR_SDC=/w/base.sdc -e CHAR_OUT="/w/power/$c" \
+              -e CHAR_NETLIST=/w/in/art/tt_submission/tt_um_shreyansh_referee.v \
+              -e CHAR_SPEF=/w/in/art/tt_submission/tt_um_shreyansh_referee.nom.spef \
+              -e CHAR_VCD="/w/vcd/$(basename "$vcd")" -e CHAR_VCD_SCOPE="$scope" \
+              "$LIBRELANE_IMAGE" sta -no_splash -exit /repo/tools/characterize/power.tcl 2>&1 | tee "$W/power_$c.log"
+            dirs+=("$W/power/$c")
+          done
+          python tools/characterize/power_report.py --netlist-json "$RUNNER_TEMP/structure/netlist.json" \
+            --liberty "$W/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lib/sg13cmos5l_stdcell_typ_1p20V_25C.lib" \
+            --inputs "$W/in/inputs.json" --scenario "$(basename "$vcd" .vcd)" --out "$W/power" "${dirs[@]}"
+          cat "$W/power/power.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: characterize_power_run${{ env.RUN_ID }}
+          path: |
+            ${{ runner.temp }}/w/power
+            ${{ runner.temp }}/w/power_*.log
+            ${{ runner.temp }}/w/in/inputs.json
+          if-no-files-found: warn
+          overwrite: true
