@@ -220,7 +220,7 @@ not joined in one machine-checked model.
 | Formal, cycle level | engine properties (one cycle per instruction, deadlines, pins change only one cycle after `set` and only if owned, no image write while running, the snapshot equals the timestamp state of the right cycle); for two engines also the Player's configuration and per-engine "ran" | the timing contract firmware relies on |
 | Lockstep | the RTL against a cycle-accurate reference model on random programs, every cycle | two independent descriptions: the model is written from the spec, not the RTL |
 | Generated ISA | one YAML file generates the RTL constants, the assembler tables, the model's tables and the instruction table in the docs | nothing can drift apart |
-| Chip tests | cocotb tests through the pins (14 on the one-engine chip, 13 of them also on its gate-level netlist; 17 on the two-engine chip, all of them also on its gate-level netlist in CI except one timing-only test; 19 on RTL v1 with slice 3, all but two at gate level: one timing-only test and one that reads RTL parameters a netlist no longer has; flip-flops starting at X, 0, 1 and random), including two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
+| Chip tests | cocotb tests through the pins: 60 on the frozen design, 60 of 60 in CI run 53120068189 (1 January 2027), plus a test of two pulses with identical samples at a 1 fs timebase (earlier: 14 on the one-engine chip, 17 on the two-engine chip, 19 with RTL v1 slice 3). Gate-level runs of the hardened netlist start from flip-flops at X, 0, 1 and random (README claim ledger). They include two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
 | Firmware on the model | every protocol program against a device model written from the protocol, with negative controls (a bit time 3% off, the wrong clock phase) | a program counts only if an independent device accepts it |
 | Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed. Since 10 December the I2C Fast-mode, SPI and UART referees also run on the chip's RTL in lockstep, and the same oracle checks every verdict the RTL gives; the I2C one also runs through the chip's pins | a verdict about the wrong pair of edges is the worst failure a referee can have |
 | Guard band in Lean | the guard's arithmetic, outward rounding and bound packing, proved; every packed bound word of the 35 contracts checked against the proved function by the Lean kernel, words moved inward rejected (section 3) | the brute force samples; the proof covers every value within its premises |
@@ -462,9 +462,14 @@ That the generated program picks the right edges is tested, not proved; a proof 
 template is not done. The arithmetic of the bounds it packs is proved in Lean for the 35 contracts
 (section 3).
 
-**Planned (after the 30 December RTL freeze): 4-5 new referees written from datasheets as tables**,
-on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
-lines each took logged. That is the test of the thesis: rules written after the hardware was fixed.
+**Referees written from datasheets as tables: what exists.** The plan was 4-5 of them after the RTL
+freeze: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing. All five exist, written before the
+freeze, as contracts in `contracts/`: `uart.yaml` (17 December), `can_500k.yaml` (17 December),
+`ws2812.yaml`, `onewire.yaml` and `onewire_presence.yaml` (19 December), `smbus.yaml` (20 December).
+CAN, WS2812, 1-Wire and SMBus are each paired with a Player program ([`protocols.md`](protocols.md)). In all
+there are 35 contracts for 27 protocols. Because these were written before the hardware was fixed, they
+are not the test of the thesis; the held-out round is (section 14): rules written for protocols drawn
+after the freeze.
 
 ## 8. Bug ledger
 
