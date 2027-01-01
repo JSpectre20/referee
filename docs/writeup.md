@@ -522,8 +522,8 @@ corrected, and how, is part of the method.
 
 ## 9. Independent review
 
-Every important piece of work gets an adversarial review by a second AI agent (Claude Opus) that
-did not write it, reads it from the files, and is told to break the claim: to find a concrete input
+Every important piece of work gets an adversarial review by a second AI agent (a Claude Opus agent,
+or OpenAI Codex; section 10) that did not write it, reads it from the files, and is told to break the claim: to find a concrete input
 for which a PASS or VIOLATION is wrong. The reviewers write their own fuzzers and checkers, and the
 strictest of them maps every verdict's two timestamps back to the two waveform edges they came
 from, so a verdict about the wrong pair of edges is caught even when its value looks right. Their
@@ -548,17 +548,47 @@ break-the-claim reviews of this section are per milestone, before the branch is 
 
 ## 10. How AI was used
 
-The RTL, firmware, tests, proofs and documents were written with Claude (Anthropic) through Claude
-Code: a main session that designs, writes and reviews, and separate agent sessions for bounded tasks
-(the FPGA build, the two-engine RTL, the spec closure in the model) and for the independent
-reviews. The human author set the goals, made every decision recorded in the plan (each dated
-decision above, such as option A, queue depth 2 and the three measurements, is the owner's), and
-reviews the work in batches and at gates. A hardening run that fails is shown to the owner, with
-the cause, before it is fixed.
+The competition asks entrants to say how they used AI. This section is the record. Every commit after
+the Tiny Tapeout template is authored under the owner's git identity, so git authorship does not say who
+wrote a piece of code; the branch names and this section do. Shipped means merged into `integration` or
+`main`; work on unmerged branches is named as such.
+
+**Who implemented what.**
+
+| Who | Implemented (shipped) | Reviewed |
+| --- | --- | --- |
+| Claude (Anthropic), main session in Claude Code, with agent sessions for bounded tasks | the RTL (`src/`), the ISA and the reference model, the assembler and host tools, the verdict, engine, timestamp and UART proofs, the Hardcaml twin, the contract compiler, the netlist-equivalence check, the held-out kit, the FPGA build in `fpga/`, the UART, SPI, I2C and CAN transmit programs, the pairs on `claude/<id>` branches (DShot300, ARINC 429, J1850 VPW, IrDA SIR, quad SPI, HDLC, DYNAMIXEL 2.0, FlexRay, VGA sync), the shared files (index, docs, chip tests, workflows), except those of the IO-Link, Commodore serial bus and IRIG-G pairs, and every merge into `integration` | every other agent's work at acceptance; its own agent sessions run the adversarial reviews of section 9 |
+| Claude Opus, a second, separately run session | the software work merged on 22 December (units required in contracts, contradictions named, `load2` start order with the `health` and `recover` commands, the stop-bit demonstration, RTL runs that hold every answer a certificate calls certain); the IO-Link, Commodore serial bus and IRIG-G pairs (written 31 December, merged 1 January 2027), with their shared files and chip tests | the `claude/<id>` pairs (it completed Codex's review of the first batch and confirmed the J1850 VPW finding, then reviewed the second and third), the freeze-preparation documents of 24 December, and the Lean proof of the guard band |
+| OpenAI Codex | the WS2812, 1-Wire, USB low-speed, PS/2, DHT22, SENT and SMBus pairs, the MIDI, DMX512, LIN and Modbus RTU pairs, and the CAN receiver (branches `codex/<id>`, 20-22 December); the model part of the three-outcome experiment (`tools/experiment_b.py`); the compiler's operating envelope (`tools/envelope.py`); the two-copy passive-monitor isolation proof (`formal/isolation*`); identical observations, opposite truths (`tools/identical_observations.py` and its model and RTL tests); five fixes to the second session's software work, each with a regression test; the Lean proof of the guard band (`formal/lean/`, branch `codex/lean-guard`) | an independent review of the whole project on 19 December, whose findings led to the fixes of 19-20 December (PR #35, hardened in run 50501460804); the second session's software work (the findings those five fixes answer); the first batch of `claude/<id>` pairs, DShot300, ARINC 429 and J1850 VPW (it found that the J1850 VPW program sent the complement of every bit, fixed in commit `c16b622` before the merge); the IO-Link, Commodore serial bus and IRIG-G pairs (its findings are credited in their tests); the freeze record and its artifacts; the held-out kit's selection, on a dummy pool; and it is reviewing the board harness, which is in preparation and not merged |
+| Other AI assistants, one of them Gemini | nothing in the repository | the October plan (four plan reviews, 11-15 October); much of the first review was adopted, three-valued verdicts among it |
+
+For the pairs that Codex wrote, the main session added the shared files and the chip-level test, reran
+the required tests and one check of its own, and recorded the result before merging. For the IO-Link,
+Commodore serial bus and IRIG-G pairs, the second session also wrote the shared files and the three chip
+tests, as one patch that Codex reviewed; the main session applied it unchanged, reran the required tests
+and merged. Not merged, and not described here beyond their status: the board harness (in preparation) and
+trials of overlapping contract rules (under review).
+
+**How the owner decided.** The owner set the goals and made every decision recorded in the plan (each
+dated decision above, such as option A, queue depth 2 and the three measurements, is the owner's).
+Only the owner merges into `main`, publishes, and approves the held-out draw; a change the owner did not
+approve was not merged into `main`. Merges into `integration` follow the owner's rules: the checks pass
+and a reviewer that did not write the change has said GO. A hardening run that fails is shown to the
+owner, with the cause, before it is fixed.
+
+**One reviewer-found counterexample that changed shipped work.** The held-out kit verifies the drand
+round's BLS signature before it draws. Before the kit was merged, an independent review (a Claude Opus
+agent) showed that the check could be fooled: `py_ecc`'s point decompression only checks that a point
+is on the curve, so a point of small order added to the genuine signature still satisfies the pairing
+equation, but changes the signature's bytes and therefore the randomness and the draw. The kit now
+refuses any signature or key outside the prime-order subgroup (`tools/heldout_kit.py`), and
+`test_a_signature_outside_the_prime_order_subgroup_is_refused` in `test/tools/test_heldout_kit.py`
+builds exactly that forgery and requires it to be refused.
 
 What kept it honest:
 - **Nothing is merged into `integration` or `main` without a second reviewer** that did not write it, and the reviews are told
-  to try to break the claim, with a concrete failing input for every hole (section 9).
+  to try to break the claim, with a concrete failing input for every hole (section 9). Codex and the
+  two Claude sessions review each other's work.
 - **Independent oracles and models**: the reference model is written from the spec, not from the
   RTL; device models are written from the protocol, not from the firmware; the referee oracle reads
   only the waveform; the guard brute force simulates the edges instead of reusing the formulas.
@@ -567,11 +597,14 @@ What kept it honest:
 
 What the AI got wrong, and was caught: the code is AI-written, so every bug in the ledger is an AI
 bug. Most were caught by the proofs and the independent oracles; rows 12, 13 and 17-22 were caught
-by a second AI reviewer, row 23 by a brute force the AI wrote to check its own formulas. The AI
+by a second AI reviewer, row 23 by a brute force the AI wrote to check its own formulas. Later
+examples, caught before merge: the J1850 VPW symbol table and the BLS subgroup check above. The AI
 also overclaimed in prose: a first README said "any protocol" and implied proofs that did not
 exist, and was toned down twice by review before publication; the ISA v1 notes said slow edges
 cost "coverage, never a wrong verdict" until the soundness review showed H4; estimated numbers
-were twice written down before they were measured, and replaced.
+were twice written down before they were measured, and replaced; the first description of the Lean
+catalog check said the Lean kernel checks every packed bound word, where Lean checks the bound's two
+fields and a separate checker compares the words (corrected in review before it was merged, 1 January 2027).
 
 **Commit trailers.** 42 commits across the repository's branches end with a "Co-Authored-By:
 Claude ..." trailer (33 Claude Opus, 9 Claude Fable; 39 of them on the main line of history, 3 on
@@ -593,8 +626,10 @@ is where the AI's part is stated.
   Of the three planned variants (section 14), only A was built; "build A" and "build B" in the freeze record are two
   hardening runs of the same frozen RTL, not variants. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
   run 44425384876), is not submitted.
-  T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
-  verdict in 16 million cycles) and in the RTL lockstep, not proved.
+  On the RTL, `tnow`'s verdicts are proved sound at 16 bits for any wait (since 15 December: `interval.sby`
+  layer 8 and `path`, with `verdict.sby` `comb`; the three steps are joined on paper, as for every interval kind).
+  The reference model's statement of it (T3) is tested on the model (directed tests, and review 11's ground-truth
+  fuzz: no wrong verdict in 16 million cycles) and in the RTL lockstep.
 - **The netlist proof is about logic, from reset.** The submitted netlist equals the RTL on every output and SRAM
   pin in every cycle after reset, with the storage that has no reset starting at 0 (proved; in CI on the build's
   own artifact, run 53119703855). It does not cover timing (static timing analysis, in the hardening run), the
@@ -680,7 +715,7 @@ is where the AI's part is stated.
 | 21-22 December | the freeze design: the host can read the judge channels' sticky `missed` flags (status selector 3, a pure read), and selector 1 is matched exactly, so that read leaves the host port's overrun flag alone; no instruction, verdict or flag changes. Run 50905303570: +2.098 ns, 57.0%, hold +0.1345 ns, DRC / LVS / antenna / max-slew clean, precheck, gate level from all five starts. This is the frozen RTL (`609cd9f`) |
 | 26-27 December | submission build B of the same RTL with LibreLane 3.1.0, run 51928981314: +2.0987 ns, 57.0%, hold +0.13452 ns, gate level from all five starts ([`freeze.md`](freeze.md)). The netlist proved equal to the RTL on our machine (27 December) |
 | 31 December | the freeze record written, a day after the planned date, with the evidence that the RTL did not change ([`freeze.md`](freeze.md)); the held-out kit and procedure ([`heldout-procedure.md`](heldout-procedure.md)); the Lean proof of the guard band's arithmetic, checked against all 35 contracts on our machine |
-| 1 January 2027 | the netlist equivalence in CI, on build B's own artifact (run 53119703855: digest, all 15 input files and 11 of 11 steps); 60 of 60 chip tests and the 1 fs test in CI (run 53120068189), with IO-Link, the Commodore serial bus and IRIG-G: 27 protocols, 35 contracts; the Lean proof of the guard band's arithmetic, run against those 35 contracts on 31 December, merged into `integration` with the four new contracts |
+| 1 January 2027 | the netlist equivalence in CI, on build B's own artifact (run 53119703855: digest, all 15 input files; its 11 steps are one equivalence proof with its supporting checks and seven negative controls); 60 of 60 chip tests and the 1 fs test in CI (run 53120068189), with IO-Link, the Commodore serial bus and IRIG-G: 27 protocols, 35 contracts; the Lean proof of the guard band's arithmetic, run against those 35 contracts on 31 December, merged into `integration` with the four new contracts |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November on a ZedBoard, happened
 on 19 December on a PolarFire board instead, with no device on the bus (section 11); board experiments with an
