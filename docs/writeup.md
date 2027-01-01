@@ -1,9 +1,10 @@
 # Referee: write-up
 
-*A living document, updated at every checkpoint. Status as of 21 December 2026; some sections still describe earlier steps
+*A living document, updated at every checkpoint. Status as of 1 January 2027; some sections still describe earlier steps
 and say so by date. Where something is
 in progress, planned or only in the model, the text says so. The README has a one-page claim
-ledger: each claim, its evidence tier, and the command that checks it again.*
+ledger: each claim, its evidence tier, and the command that checks it again; the
+[evidence chain](evidence-chain.md) follows one timing rule from a datasheet to a verdict, link by link.*
 
 ## 1. The idea
 
@@ -194,7 +195,22 @@ interval between fixed levels of an edge (I2C: 30% and 70% of the supply); the c
 somewhere else, and on a slow edge that moves the pad's view of the interval. The v1 guard band
 (section 5) widens each bound's CAN'T TELL band by exactly what a declared bus can hide. Its
 formulas have a written soundness argument, a brute-force check against an independent waveform
-model (section 4) and a reviewer's own check; they are not formally proved.
+model (section 4) and a reviewer's own check.
+
+**Proved, in Lean 4.24.0** ([`formal/lean/`](../formal/lean/README.md)): if the measured interval is
+strictly within 2 cycles of the pads' interval (with one common clock-rate error applied), each edge's
+offset from its reference level lies in the range the bus declaration gives it, the skew is within its
+declared bound and the clock error within its declared tolerance, then a PASS or VIOLATION from the
+guarded, outward-rounded and packed bound is right about the interval at the specification's levels.
+That covers the one-sided answers from an old edge too. For the 35 contracts in `contracts/`, the Lean
+kernel checks that every packed bound word (285, 91 of them for conditions) is what the proved function
+gives, and each of 855 words moved inward is rejected (`bash formal/lean/check.sh`, run on our machine;
+the `lean` workflow has not run on GitHub yet). **Not proved there:** that the declared ranges hold a
+real edge's offset (a lemma still open; for the 35 contracts it is checked with exact rational
+arithmetic, and the brute force tests it on simulated waveforms); the bus envelope itself; the choice
+of edges, stale-edge decisions, `tnow`, missed events and flags; cycle-to-cycle clock jitter. The
+2-cycle premise is what the tick-level proof above establishes in its own model; the two proofs are
+not joined in one machine-checked model.
 
 ## 4. How it is verified
 
@@ -207,7 +223,9 @@ model (section 4) and a reviewer's own check; they are not formally proved.
 | Chip tests | cocotb tests through the pins (14 on the one-engine chip, 13 of them also on its gate-level netlist; 17 on the two-engine chip, all of them also on its gate-level netlist in CI except one timing-only test; 19 on RTL v1 with slice 3, all but two at gate level: one timing-only test and one that reads RTL parameters a netlist no longer has; flip-flops starting at X, 0, 1 and random), including two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
 | Firmware on the model | every protocol program against a device model written from the protocol, with negative controls (a bit time 3% off, the wrong clock phase) | a program counts only if an independent device accepts it |
 | Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed. Since 10 December the I2C Fast-mode, SPI and UART referees also run on the chip's RTL in lockstep, and the same oracle checks every verdict the RTL gives; the I2C one also runs through the chip's pins | a verdict about the wrong pair of edges is the worst failure a referee can have |
+| Guard band in Lean | the guard's arithmetic, outward rounding and bound packing, proved; every packed bound word of the 35 contracts checked against the proved function by the Lean kernel, words moved inward rejected (section 3) | the brute force samples; the proof covers every value within its premises |
 | Guard-band brute force | see below | the guard formulas must not share their assumptions with their test |
+| Netlist equivalence | the hardened netlist against `src/`: a Yosys miter, ABC's `scorr` from reset, a structural check of clocks and resets, seven controls that must fail ([`formal/netlist_eq/`](../formal/netlist_eq/README.md)); in CI on the submission build's own artifact (run 53119703855) | the chip is made from the netlist, not from the RTL that the layers above check |
 | Independent reviews | adversarial reviews by a second AI that did not write the code, with their own fuzzers (section 9) | a test written with the code shares its blind spots |
 
 A lockstep test cannot find a bug that the model shares with the RTL. That is why the referee
@@ -440,7 +458,9 @@ hand-written referees' own tests: on UART with the same counts of PASS and VIOLA
 (1,554 against 2,164 of 9,288 events), because the generated program has guard bands and the hand-written
 one assumes perfect edges, and because it is slower (about 1.5 MHz of SCK against 2.1). What it cannot
 express: a clock period (the chip keeps one timestamp per line and direction) and rules that need state.
-All of this is tested, not proved; a proof for the generated template is not done.
+That the generated program picks the right edges is tested, not proved; a proof for the generated
+template is not done. The arithmetic of the bounds it packs is proved in Lean for the 35 contracts
+(section 3).
 
 **Planned (after the 30 December RTL freeze): 4-5 new referees written from datasheets as tables**,
 on the frozen design: UART bit timing, 1-Wire, SMBus, WS2812 and CAN bit timing, with the hours and
@@ -557,23 +577,22 @@ is where the AI's part is stated.
 - No silicon. One FPGA run so far (19 December, a PolarFire board): the Player drove I2C with no device on
   the bus, and the Referee gave 10 PASS. No real device and no independent capture yet. That bitstream was
   built from the RTL of commit 7cabaec (the RTL on `main`), not from the freeze design (609cd9f, which adds the
-  read-only `missed` register); the wired run will use a build from the freeze RTL. The held-out round has not run yet (the draw is on 5 January).
-- The chip on `main` is RTL v1 with all 11 slices (slice 11 since 17 December, run 49918900436: +2.34 ns, 56.8%;
-  slices 1-10 since 10 December, run 48285742617, below) with its programs in two SRAM macros (since 11 and
-  12 December: 512 words per engine, +2.25 ns, 53.8% of the core, run 48974092481); the fallback
-  is ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%, gate level included; run
-  44425384876). Slices 1-10 were built in turn: the sizes, image format 5, the v1 decode
-  (+2.50 ns, 64.4%, run 47214949132), then the queue and poison (+2.42 ns, 65.8%, run 47568288745,
-  gate level incomplete), then the guard band and the flag JUDGE (slice 4), the snapshot tests
-  and qualified trigger (slice 5) and idle-safe judging (slice 6): +1.59 ns, 67.5%, gate level from
-  all five starts (run 47642668828), and +2.61 ns after a timing fix (run 47694769350). Slices 7-10 add the short-level taint (F), the close-edge
-  windows (W), `tnow` (T), and the stats for all 16 bounds and the G pin. Their first full build (run 48212126635) met the slow corner by only
-  +0.83 ns, below the +1 ns rule; the slowest path (REL from the fetched instruction into the snapshot queue's 360
-  flip-flops) was restructured with no change of function (a Yosys equivalence check); the next build (run 48285742617)
-  met it with +2.03 ns at 80.2% of the core, with precheck and gate level from all five starts.
+  read-only `missed` register). Board experiments with an independent capture are in preparation. The held-out
+  round has not run yet (the draw is on 5 January).
+- The submitted chip is RTL v1 with all 11 slices and the read-only `missed` register, frozen at `609cd9f`,
+  with its programs in two SRAM macros (512 words per engine). It is submission build B (run 51928981314,
+  LibreLane 3.1.0: +2.0987 ns at the slow corner, hold +0.13452 ns, 57.0% of the core; [`freeze.md`](freeze.md)).
+  How it was built, slice by slice, is in section 2, section 12 and [`rtl-v1-plan.md`](rtl-v1-plan.md).
+  Variants B and C have not been built. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
+  run 44425384876), is not submitted.
   T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
-  verdict in 16 million cycles) and in the RTL lockstep.
-  Variants B and C have not been built.
+  verdict in 16 million cycles) and in the RTL lockstep, not proved.
+- **The netlist proof is about logic, from reset.** The submitted netlist equals the RTL on every output and SRAM
+  pin in every cycle after reset, with the storage that has no reset starting at 0 (proved; in CI on the build's
+  own artifact, run 53119703855). It does not cover timing (static timing analysis, in the hardening run), the
+  cells' transistors or the layout (LVS, in the hardening run), the cycles before reset, the SRAM macros'
+  contents, or a host read of bounds or claims before they are written when that storage powers up with other
+  values ([`formal/netlist_eq/`](../formal/netlist_eq/README.md#what-it-does-not-cover)).
 - **Power to the SRAM macros: one metric in the reports looks bad, and is not the final state.** Both SRAM
   builds report `design__power_grid_violation__count` = 12,346 (0 without SRAM). LibreLane counts it when
   it generates the power grid, before our own step (`librelane_plugin_sram_pdn.py`) extends the power
@@ -589,7 +608,11 @@ is where the AI's part is stated.
   slice 6, on `main`) fixes it.
 - The proofs cover every interval between two snapshot edges at sub-cycle resolution, but in three
   steps joined on paper, and not the choice of edges a referee program makes: that rests on
-  simulation and fuzzing (section 3). The guard-band formulas are argued and brute-forced, not proved.
+  simulation and fuzzing (section 3). The guard band's arithmetic is proved in Lean for the 35 contracts' bounds
+  (on our machine; not yet in CI), under premises: the 2-cycle measurement bound, and each edge's offset inside
+  its declared range, which is checked for those contracts and brute-forced on simulated waveforms but not
+  proved in general. The Lean model has one common clock-rate error; cycle-to-cycle jitter is outside it
+  (section 3).
 - **One short pulse can blind a judge channel until the Referee runs again.** A pulse that a single clock
   sample sees (up to 33 ns; I2C Fast-mode allows spikes up to 50 ns) sets a sticky flag, and from then on
   nothing that needs that channel is judged. No verdict is wrong, but some rules answer CAN'T TELL and others
@@ -641,13 +664,19 @@ is where the AI's part is stated.
 | 9 December | slice 10 built (the last MUST): counters for all 16 bounds with a separate poisoned counter, the host reads any bound; the G pin pulses on every non-PASS verdict, on a pin no engine can own; lockstep with G in random configurations, formal for the stats and the pulse |
 | 9-10 December | independent review 11 (no wrong verdict found; the host port's limit on bounds 4-15 fixed, two converse engine properties added); the REL path into the snapshot queue restructured (equivalence-checked); run 48285742617 green: +2.03 ns at the slow corner, 80.2% of the core, precheck, gate level from all five starts; RTL v1 merged into `integration` and `main` (the v0.3 chip kept under the tag `v0.3-chip`) |
 | 10 December | the ISA v1 referees on the chip's RTL: the I2C Fast-mode, SPI and UART programs run in the engine lockstep on the spike's traffic, and its independent oracle checks every verdict the RTL gives (2,372 verdicts: the 1,662 that claim something each match the true interval, the other 710 are flagged or poisoned CAN'T TELLs); the I2C Fast-mode referee also through the chip's pins (its counters equal 810 oracle-checked verdicts of the model on the same waveform); four mutants caught. Gate-level power-up starts split into four parts of about 110 minutes |
-| 11 December | program memory moved into an IHP 512 x 16 SRAM per engine (step 1, same programs and timing): 60 MHz with +2.09 ns, the core from 80.2% to 54.0%, gate level from all five starts (runs 48787363558, 48803073709); a Hardcaml twin of the verdict block and the timestamp unit, proved equivalent; the held-out round sealed (drand round 35434612 draws 8 of 24 protocols on 5 January) |
+| 11 December | program memory moved into an IHP 512 x 16 SRAM per engine (step 1, same programs and timing): 60 MHz with +2.09 ns, the core from 80.2% to 54.0%, gate level from all five starts (runs 48787363558, 48803073709); a Hardcaml twin of the verdict block and the timestamp unit, proved equivalent; the held-out round sealed (drand round 35434612 draws 8 of 24 protocols on 5 January); the RTL freeze moved from 24 to 30 December, for the SRAM program memory and its verification |
 | 12 December | 512-word programs in 128-word pages (SRAM step 2; image format 6, host bank command `H`): the assembler inserts a jump for a branch to another page, lists its cycle cost and refuses it inside `.exact`; 60 MHz with +2.25 ns, 53.8% of the core, gate level from all five starts, each now in six parts (run 48974092481) |
-| 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts |
+| 16-17 December | slice 11: separate output and input shift registers, the Player's CRC / parity unit; hold margins raised. An independent review found no RTL bug. Run 49918900436: +2.34 ns, 56.8% of the core, hold +0.099 ns, gate level from all five starts. Slice 11 cost 3.0 points of the core (53.8% before), twice what the synthesis estimate said (0.8-1.5): most of it timing-repair buffers (10,281, were 8,673), the rest logic and 68 flip-flops |
+| 19 December | the first board run: the chip's RTL on a PolarFire SoC Discovery Kit, 10 PASS from the Referee on I2C the Player drove, no device on the bus (section 11) |
+| 19-20 December | fixes from an outside review; run 50501460804: +1.99 ns, 57.0%, hold +0.11 ns, gate level from all five starts. Passive-Referee isolation proved (20 December) |
+| 21-22 December | the freeze design: the host can read the judge channels' sticky `missed` flags (status selector 3, a pure read), and selector 1 is matched exactly, so that read leaves the host port's overrun flag alone; no instruction, verdict or flag changes. Run 50905303570: +2.098 ns, 57.0%, hold +0.1345 ns, DRC / LVS / antenna / max-slew clean, precheck, gate level from all five starts. This is the frozen RTL (`609cd9f`) |
+| 26-27 December | submission build B of the same RTL with LibreLane 3.1.0, run 51928981314: +2.0987 ns, 57.0%, hold +0.13452 ns, gate level from all five starts ([`freeze.md`](freeze.md)). The netlist proved equal to the RTL on our machine (27 December) |
+| 31 December | the freeze record written, a day after the planned date, with the evidence that the RTL did not change ([`freeze.md`](freeze.md)); the held-out kit and procedure ([`heldout-procedure.md`](heldout-procedure.md)) |
+| 1 January 2027 | the netlist equivalence in CI, on build B's own artifact (run 53119703855: digest, all 15 input files and 11 of 11 steps); 60 of 60 chip tests and the 1 fs test in CI (run 53120068189), with IO-Link, the Commodore serial bus and IRIG-G: 27 protocols, 35 contracts; the Lean proof of the guard band's arithmetic checked against all 35 contracts on our machine |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November on a ZedBoard, happened
-on 19 December on a PolarFire board instead, with no device on the bus (section 11); the run with a real
-device waits for parts (section 14).
+on 19 December on a PolarFire board instead, with no device on the bus (section 11); board experiments with an
+independent capture are in preparation (section 14).
 
 The gate-level jobs of run 47214949132 took 3.4 to 5.2 hours each, and GitHub stops a job at 6
 hours; in run 47125009922 the power-up-0 job did not finish. Later slices may need these tests split
@@ -728,7 +757,7 @@ the broadest entries, and we have no project site or film.
 
 ## 14. What we are doing next
 
-Everything in this section is planned, not a result.
+What is done says so; everything else in this section is planned, not a result.
 
 **RTL v1, slice by slice** ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Done, every must-have
 (9 December): 1-3 (sizes, image format 5, the v1 decode, the snapshot queue and poison, PC_FAULT),
@@ -739,9 +768,10 @@ verdict). Slices 1-10 hardened green together (run 48285742617: +2.03 ns, 80.2%)
 shift registers and the Player's CRC / parity unit, hardened green on 16-17 December (run 49918900436: +2.34 ns, 56.8%, hold +0.099 ns). A slice is merged only when it leaves a working chip: lint clean, chip tests, lockstep
 against the tagged model and the formal jobs it touches all pass.
 
-**Hardening.** Three variants that differ only in parameters: A (Referee 112 / Player 96, the plan),
+**Hardening (done).** Three variants that differ only in parameters were planned: A (Referee 112 / Player 96, the plan),
 B (128 / 96, taken only if it is green too), C (112 / 80 without min / max statistics, the safety
-valve). Green means at least +1 ns at the slow corner at 60 MHz, a build under about 4 hours,
+valve). Only A was built (with 512-word engines since SRAM step 2), and it is the submitted chip
+([`freeze.md`](freeze.md)). Green means at least +1 ns at the slow corner at 60 MHz, a build under about 4 hours,
 precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the v1 model
 ([`docs/fallback.md`](fallback.md)).
 
@@ -750,13 +780,17 @@ precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the
 | 21 December | feature complete; if no v1 build is green, the release candidate is the fallback chip |
 | 23 December | release candidate |
 | 30 December | RTL freeze, recorded on 31 December in [`freeze.md`](freeze.md) (moved four times: from 7 to 14, to 21, to 24, then on 11 December to 30 December; hardware changes until then only with measured evidence, full proofs, gate-level tests and a green hardening build) |
-| from 5 January 2027 | held-out round (the beacon draws 8 of the 24 protocols); board run; proofs on the frozen RTL closed or named as bounded |
+| 31 December - 1 January | done: the submitted netlist proved equal to the RTL, in CI on the build's own artifact (run 53119703855); the guard band's arithmetic proved in Lean (on our machine). What neither covers: section 11 and the [evidence chain](evidence-chain.md) |
+| from 5 January 2027 | held-out round (drand quicknet round 35434612, at 00:00 UTC, draws 8 of the 24 protocols); board experiments with an independent capture (in preparation) |
 | 6 - 15 January 2027 | write-up, video (no new hardening: the submission build is run 51928981314, named in the freeze record); submission on 15 January (deadline 18 January) |
 
 **A sealed held-out round** (from 5 January). The pool of 24 protocols is public and was fixed on
 11 December; a public randomness beacon draws 8 of them on 5 January
 ([`heldout/README.md`](../heldout/README.md)). Every drawn protocol gets a speaking program and a referee, written against the
-frozen chip, and every miss is reported. The contract compiler (section 7) is
+frozen chip, and every miss is reported. The kit (`tools/heldout_kit.py`) archives the beacon's replies from
+four relays, verifies the round's signature against the sealed chain, ranks the pool with two independent
+implementations and writes one record per drawn protocol; the steps are in
+[`heldout-procedure.md`](heldout-procedure.md). No results exist yet. The contract compiler (section 7) is
 the tool for it. Also in that window: the time-boxed firmware proof.
 
 **The accuracy sweep** (17 December; simulation of the reference model, `tools/sweep.py`). One interval,
@@ -800,10 +834,8 @@ less than a sample, if the analyser's clock is exact; the Referee does not see a
 **More real-device traces** (software, planned): SPI. The public SPI recordings that are fast enough are of
 parts with limits far below one 60 MHz clock cycle, so a slower part is needed.
 
-**The wired board run** (waiting for parts). The PolarFire board, with a build from the freeze RTL, judging a
-real I2C EEPROM: a whole transaction ACKed at 0x50, then the same traffic to 0x40, with the capture checked
-independently and the raw captures, images and counters kept. The ZedBoard build (17 November) has not run on a
-board.
+**Board experiments** with an independent capture are in preparation. The ZedBoard build (17 November) has not
+run on a board.
 
 **Also planned:** one command that reproduces every claim in the README and this write-up and ends
 PASSED or FAILED, and a mutation campaign on the verdict, snapshot, timestamp and poison logic.
