@@ -117,6 +117,10 @@ first-to-third spacing for every consecutive triple of armed events, in sampled 
 | vga_hsync | 4 | 4 | 4 | 4 | 20 | 4 | 13 | 26 |
 | vga_vsync | 3 | 3 | 3 | 3 | 19 | 3 | 13 | 26 |
 | ws2812 | 5 | 5 | 5 | 5 | 28 | 7 | 21 | 42 |
+| io_link | 11 | 11 | 11 | 11 | 83 | 16 | 53 | 106 |
+| cbm_iec | 5 | 5 | 5 | 5 | 75 | 9 | 42 | 84 |
+| cbm_iec_eoi | 4 | 4 | 4 | 4 | 65 | 9 | 48 | 96 |
+| irig_g | 8 | 8 | 8 | 8 | 40 | 13 | 30 | 60 |
 
 ### Reading a row safely
 

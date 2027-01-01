@@ -2627,3 +2627,134 @@ async def vga_sync_spoken_and_judged(dut):
         await h.must(host.pkt_run(False, 0))  # both halted: the next pass loads new images
         await h.must(host.pkt_run(False, 1))
 
+
+def _counters_equal_the_model(counts, table):
+    """The chip's counters against the model on the same waves: PASS, VIOLATION and CAN'T TELL of every rule."""
+    got = {r: (s["pass"], s["viol"], s["indet"]) for r, s in counts.items()}
+    want = {r: (k["PASS"], k["VIOL"], k["CANT"]) for r, k in table.items()}
+    assert got == want, (got, want)
+
+
+@cocotb.test(skip=GL)
+async def irig_g_spoken_and_judged(dut):
+    """One whole frame, the standard's own example (Figure 6-5)."""
+    t = _tools_module("test_proto_irig_g")
+    h = await start(dut)
+    p = await load_pair(h, "irig_g_tx.s", {0: 1}, "irig_g", "0:uio0", report="none")
+    waves, task = await bus_cycles(dut, {"tc": (0, 0)}, [])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["tc"])
+        assert await run_engine(h, 0)
+        await ClockCycles(dut.clk, 1000)
+        for x in t.host(**t.FIGURE):
+            await push_in(h, x, e=1)
+        assert await pop_out(h, e=1, timeout_us=12000) == 0
+        await ClockCycles(dut.clk, 6000)
+        wave = waves["tc"][settled:]
+        got = t.decode(wave, start=1)
+        assert [(g["day"], g["hour"], g["min"], g["sec"], g["tenth"], g["year"]) for g in got] == [(173, 21, 18, 42, 8, 3)]
+        counts = await rule_counts(h, p)
+        assert not any(s["viol"] for s in counts.values()) and all(s["pass"] for s in counts.values()), counts
+        _counters_equal_the_model(counts, t.judged("irig_g", wave))
+        assert await h.must(host.pkt_lost()) == 0
+        dut._log.info("IRIG-G %s", counts)
+    finally:
+        task.cancel()
+
+
+@cocotb.test(skip=GL)
+async def cbm_iec_spoken_and_judged(dut):
+    """LISTEN, SECOND, one byte with EOI, UNLISTEN to a drive model; two passes, one per contract."""
+    t = _tools_module("test_proto_cbm_iec")
+    h = await start(dut)
+    for name in ("cbm_iec", "cbm_iec_eoi"):
+        p = await load_pair(h, "cbm_iec.s", {0: 2, 1: 2, 4: 2}, name, "0:uio1,1:uio4,2:uio0", report="none", equ=t.FAST)
+        drive = t.Drive()
+        waves, task = await bus_cycles(dut, {"atn": (0, 1), "clk": (1, 1), "data": (4, 1)}, [drive])
+        try:
+            assert await run_engine(h, 0)
+            await ClockCycles(dut.clk, 1000)
+            settled = len(waves["atn"])
+            assert await run_engine(h, 1)
+            for x in t.message(8, 2, b"K"):
+                await push_in(h, x, e=1)
+            got = [await pop_out(h, e=1, timeout_us=4000) for _ in range(4)]
+            assert got == [0] * 4, (got, drive.commands, drive.errors, [(n, [(i, b) for i, (a, b) in enumerate(zip(waves[n][settled:], waves[n][settled + 1:])) if a != b][:12]) for n in t.LINES])
+            await ClockCycles(dut.clk, 6000)
+            assert drive.errors == [] and drive.commands == [0x28, 0x62, 0x3F] and drive.data == [0x4B]
+            counts = await rule_counts(h, p)
+            assert not any(s["viol"] for s in counts.values()) and all(s["pass"] for s in counts.values()), counts
+            _counters_equal_the_model(counts, t.judged(name, *(waves[n][settled:] for n in ("clk", "data", "atn"))))
+            if name == "cbm_iec":
+                # a listener quicker than the talker lets go of a last zero: its handshake has no edge, so Tr
+                # must stay silent (it once passed on bit 7's edge); only the clock's own rule answers
+                drive.tf = t.US
+                for x in (2, 0x28, 3, 0x62, 4, 0x3F):
+                    await push_in(h, x, e=1)
+                assert [await pop_out(h, e=1, timeout_us=4000) for _ in range(3)] == [0] * 3
+                await ClockCycles(dut.clk, 6000)
+                quick = await rule_counts(h, p)
+                assert quick["Tr"] == counts["Tr"] and quick["Tr_clk"]["pass"] == counts["Tr_clk"]["pass"] + 2, quick
+                _counters_equal_the_model(quick, t.judged(name, *(waves[n][settled:] for n in ("clk", "data", "atn"))))
+            assert await h.must(host.pkt_lost()) == 0
+            dut._log.info("%s %s", name, counts)
+        finally:
+            task.cancel()
+        await h.must(host.pkt_run(False, 0))
+        await h.must(host.pkt_run(False, 1))
+
+
+@cocotb.test(skip=GL)
+async def io_link_start_up_spoken_and_judged(dut):
+    """Wake-up, then the test message at COM3 and the device's answer; then a device that answers after 11.5 bits."""
+    t = _tools_module("test_proto_io_link")
+    h = await start(dut)
+    p = await load_pair(h, "io_link.s", {0: 1, 1: 1}, "io_link", "0:uio4,1:uio1", report="none")
+    dev = t.IoDevice(awake=False)
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "dir": (1, 0), "cq": (4, 1), "dev": (5, None)}, [])
+    task.cancel()
+    port = t.Port()
+
+    class Both:  # the transceiver and the device behind one wire: the pads see only C/Q
+        def __init__(self):
+            self.level = None
+
+        def drive(self, c):
+            self.level = dev.drive(c)["dev"]
+            port.dev = self.level
+            return port.drive(c)
+
+        def sample(self, c, lv):
+            port.tx, port.dir = lv["tx"], lv["dir"]
+            dev.sample(c, lv)
+
+    waves, task = await bus_cycles(dut, {"tx": (0, 1), "dir": (1, 0), "cq": (4, 1)}, [Both()])
+    try:
+        assert await run_engine(h, 1)
+        await ClockCycles(dut.clk, 1000)
+        settled = len(waves["cq"])
+        assert await run_engine(h, 0)
+        await ClockCycles(dut.clk, 1000)
+        for x in t.host(t.read_page(2), wake=True):
+            await push_in(h, x, e=1)
+        got = [await pop_out(h, e=1, timeout_us=3000) for _ in range(6)]
+        assert got == [5, 0, 0x04, 0, t.checksum([0x04]), 1], got
+        assert dev.errors == [] and dev.messages == [bytes([0xA2, 0x00])]
+        counts = await rule_counts(h, p)
+        assert not any(s["viol"] for s in counts.values()), counts
+        assert all(s["pass"] for r, s in counts.items() if r not in ("m_low_min",)), counts
+        _counters_equal_the_model(counts, t.judged("io_link", waves["cq"][settled:], waves["dir"][settled:]))
+        dev.ta = 11.5
+        for x in t.host(t.read_page(3)):
+            await push_in(h, x, e=1)
+        got = [await pop_out(h, e=1, timeout_us=3000) for _ in range(5)]
+        assert got == [0, 0x11, 0, t.checksum([0x11]), 1], got  # every byte is right ...
+        late = await rule_counts(h, p)
+        assert late["ta_max"]["viol"] == 1 and late["ta_min"]["viol"] == 0, late  # ... and it came too late
+        _counters_equal_the_model(late, t.judged("io_link", waves["cq"][settled:], waves["dir"][settled:]))
+        assert await h.must(host.pkt_lost()) == 0
+        dut._log.info("IO-Link %s", late)
+    finally:
+        task.cancel()

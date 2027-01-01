@@ -634,6 +634,534 @@
     },
     "three_event_cycles": 30
   },
+  "cbm_iec": {
+    "contract": "Commodore serial bus, a controller talking to a listener (ATN, CLK, DATA)",
+    "source": "Commodore 64 Programmer's Reference Guide (1982), Figure 6-4 and its table \"Serial bus timing\", pages 364-365",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "CLK": 0,
+      "DATA": 1,
+      "ATN": 2
+    },
+    "rules": [
+      {
+        "rule": "Ts",
+        "from": "DATA any",
+        "to": "CLK rise",
+        "at": "CLK rise",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "the bit is set up before the clock says so",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20722.8,
+          null
+        ],
+        "violation_ns": [
+          407.2,
+          19277.3
+        ],
+        "short_why": "the order of edges within 18 cycles on two lines is not known",
+        "clear_ns": 611.4,
+        "needs": [
+          "CLK fall -> CLK rise at most 89506.5 ns",
+          "ATN fall -> CLK rise at least 130501.5 ns"
+        ],
+        "start": "DATA any last",
+        "end": "CLK rise first",
+        "while_levels": [],
+        "when": [
+          "CLK fall -> CLK rise at most 90us",
+          "ATN fall -> CLK rise at least 130us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            407.2
+          ],
+          [
+            19277.3,
+            20722.8
+          ]
+        ]
+      },
+      {
+        "rule": "Tv",
+        "from": "CLK rise",
+        "to": "CLK fall",
+        "at": "CLK fall",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "data valid",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20549.8,
+          135912.5
+        ],
+        "violation_ns": [
+          555.1,
+          19450.2
+        ],
+        "short_why": "a level of 31 cycles or less may be a runt or a spike",
+        "clear_ns": 611.4,
+        "needs": [
+          "DATA any -> CLK rise at least 622.8 ns"
+        ],
+        "start": "CLK rise last",
+        "end": "CLK fall first",
+        "while_levels": [],
+        "when": [
+          "DATA any before CLK rise"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            555.1
+          ],
+          [
+            19450.2,
+            20549.8
+          ],
+          [
+            135912.5,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "Tr",
+        "from": "DATA fall",
+        "to": "ATN rise",
+        "at": "ATN rise",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "a handshake that was seen to release of ATN",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20462.4,
+          136068.9
+        ],
+        "violation_ns": [
+          407.2,
+          19537.8
+        ],
+        "short_why": "the order of edges within 18 cycles on two lines is not known",
+        "clear_ns": 611.4,
+        "needs": [
+          "CLK fall -> DATA fall at least 328.3 ns"
+        ],
+        "start": "DATA fall last",
+        "end": "ATN rise first",
+        "while_levels": [],
+        "when": [
+          "CLK fall before DATA fall"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            407.2
+          ],
+          [
+            19537.8,
+            20462.4
+          ],
+          [
+            136068.9,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "Tr_clk",
+        "from": "CLK fall",
+        "to": "ATN rise",
+        "at": "ATN rise",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "the last clock to release of ATN: necessary for Tr, not enough",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20462.4,
+          null
+        ],
+        "violation_ns": [
+          407.2,
+          19537.8
+        ],
+        "short_why": "the order of edges within 18 cycles on two lines is not known",
+        "clear_ns": 611.4,
+        "needs": [],
+        "start": "CLK fall last",
+        "end": "ATN rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            407.2
+          ],
+          [
+            19537.8,
+            20462.4
+          ]
+        ]
+      },
+      {
+        "rule": "Tye",
+        "from": "DATA rise",
+        "to": "DATA fall",
+        "at": "DATA fall",
+        "kind": "min",
+        "limit": "200us",
+        "doc": "the listener answers an EOI",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          200586.5,
+          272432.2
+        ],
+        "violation_ns": [
+          555.1,
+          199414.5
+        ],
+        "short_why": "a level of 31 cycles or less may be a runt or a spike",
+        "clear_ns": 611.4,
+        "needs": [],
+        "start": "DATA rise last",
+        "end": "DATA fall first",
+        "while_levels": [
+          "CLK high",
+          "ATN high"
+        ],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            555.1
+          ],
+          [
+            199414.5,
+            200586.5
+          ],
+          [
+            272432.2,
+            null
+          ]
+        ]
+      }
+    ],
+    "words": 75,
+    "bounds_used": 9,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "CLK": 555.1,
+      "DATA": 555.1,
+      "ATN": 555.1
+    },
+    "event_cycles": 42,
+    "event_ns": 700.0,
+    "cycles_per_event": {
+      "CLK rise": 41,
+      "CLK fall": 39,
+      "ATN rise": 42,
+      "DATA fall": 35,
+      "ATN fall": 15
+    },
+    "speed": [],
+    "edges": {
+      "CLK": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      },
+      "DATA": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      },
+      "ATN": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      }
+    },
+    "const": {},
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 437,
+      "112": 37
+    },
+    "three_event_cycles": 84
+  },
+  "cbm_iec_eoi": {
+    "contract": "Commodore serial bus, the EOI answer (ATN, CLK, DATA)",
+    "source": "Commodore 64 Programmer's Reference Guide (1982), Figure 6-4 and its table \"Serial bus timing\", pages 364-365",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "CLK": 0,
+      "DATA": 1,
+      "ATN": 2
+    },
+    "rules": [
+      {
+        "rule": "Tlow",
+        "from": "CLK fall",
+        "to": "CLK rise",
+        "at": "CLK rise",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "the same set-up when the bit does not change",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20462.4,
+          null
+        ],
+        "violation_ns": [
+          623.9,
+          19537.8
+        ],
+        "short_why": "a level of 31 cycles or less may be a runt or a spike",
+        "clear_ns": 611.4,
+        "needs": [
+          "ATN fall -> CLK rise at least 130501.5 ns"
+        ],
+        "start": "CLK fall last",
+        "end": "CLK rise first",
+        "while_levels": [],
+        "when": [
+          "ATN fall -> CLK rise at least 130us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            623.9
+          ],
+          [
+            19537.8,
+            20462.4
+          ]
+        ]
+      },
+      {
+        "rule": "Tv",
+        "from": "CLK rise",
+        "to": "CLK fall",
+        "at": "CLK fall",
+        "kind": "min",
+        "limit": "20us",
+        "doc": "data valid",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          20549.8,
+          135912.5
+        ],
+        "violation_ns": [
+          555.1,
+          19450.2
+        ],
+        "short_why": "a level of 31 cycles or less may be a runt or a spike",
+        "clear_ns": 611.4,
+        "needs": [
+          "DATA any -> CLK rise at least 622.8 ns"
+        ],
+        "start": "CLK rise last",
+        "end": "CLK fall first",
+        "while_levels": [],
+        "when": [
+          "DATA any before CLK rise"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            555.1
+          ],
+          [
+            19450.2,
+            20549.8
+          ],
+          [
+            135912.5,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "Tei",
+        "from": "DATA fall",
+        "to": "DATA rise",
+        "at": "DATA rise",
+        "kind": "min",
+        "limit": "60us",
+        "doc": "EOI acknowledge held (general minimum; note 5: 80 us for an external listener)",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          60470.5,
+          136068.9
+        ],
+        "violation_ns": [
+          623.9,
+          59529.7
+        ],
+        "short_why": "a level of 31 cycles or less may be a runt or a spike",
+        "clear_ns": 611.4,
+        "needs": [
+          "CLK rise -> DATA fall at least 475.1 ns"
+        ],
+        "start": "DATA fall last",
+        "end": "DATA rise first",
+        "while_levels": [
+          "CLK high",
+          "ATN high"
+        ],
+        "when": [
+          "CLK rise before DATA fall"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            623.9
+          ],
+          [
+            59529.7,
+            60470.5
+          ],
+          [
+            136068.9,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "Try",
+        "from": "DATA rise",
+        "to": "CLK fall",
+        "at": "CLK fall",
+        "kind": "max",
+        "limit": "60us",
+        "doc": "talker response after the EOI acknowledge",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          238.4,
+          59442.0
+        ],
+        "violation_ns": [
+          60557.9,
+          135912.5
+        ],
+        "short_why": "the order of edges within 12 cycles on two lines is not known",
+        "clear_ns": 611.4,
+        "needs": [
+          "CLK rise -> DATA rise at least 100643.2 ns",
+          "DATA fall -> DATA rise at most 94505.0 ns"
+        ],
+        "start": "DATA rise last",
+        "end": "CLK fall first",
+        "while_levels": [],
+        "when": [
+          "CLK rise -> DATA rise at least 100us",
+          "DATA fall -> DATA rise at most 95us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            238.4
+          ],
+          [
+            59442.0,
+            60557.9
+          ],
+          [
+            135912.5,
+            null
+          ]
+        ]
+      }
+    ],
+    "words": 65,
+    "bounds_used": 9,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "CLK": 555.1,
+      "DATA": 555.1,
+      "ATN": 555.1
+    },
+    "event_cycles": 48,
+    "event_ns": 800.0,
+    "cycles_per_event": {
+      "CLK rise": 38,
+      "CLK fall": 48,
+      "DATA rise": 39
+    },
+    "speed": [],
+    "edges": {
+      "CLK": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      },
+      "DATA": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      },
+      "ATN": {
+        "rise": "scope 300ns",
+        "fall": "scope 100ns"
+      }
+    },
+    "const": {},
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 447,
+      "112": 47
+    },
+    "three_event_cycles": 96
+  },
   "dht22": {
     "contract": "AM2302 data cells",
     "source": "Aosong AM2302 Technical Manual V1.0, Table 7",
@@ -3370,6 +3898,537 @@
     },
     "three_event_cycles": 72
   },
+  "io_link": {
+    "contract": "IO-Link (SDCI) at COM3, 230.4 kbit/s, master port side (C/Q and the driver's enable)",
+    "source": "IO-Link Interface and System Specification 1.1.3 (June 2019), Tables 9 and 10, A.3.3 to A.3.5",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "CQ": 0,
+      "DIR": 1
+    },
+    "rules": [
+      {
+        "rule": "m_low_min",
+        "from": "CQ fall",
+        "to": "CQ rise",
+        "at": "CQ rise",
+        "kind": "min",
+        "limit": "BIT*999/1000",
+        "doc": "the master's bit, 0.1 %",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          4454.0,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          4217.9
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "CQ fall last",
+        "end": "CQ rise first",
+        "while_levels": [
+          "DIR high"
+        ],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            4217.9,
+            4454.0
+          ]
+        ]
+      },
+      {
+        "rule": "t1_max",
+        "from": "CQ rise",
+        "to": "CQ fall",
+        "at": "CQ fall",
+        "kind": "max",
+        "limit": "BIT*10*1001/1000",
+        "doc": "master: at most one bit between frames",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          43312.5
+        ],
+        "violation_ns": [
+          43580.2,
+          136333.4
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 116.3,
+        "needs": [
+          "DIR rise -> CQ rise at least 100.3 ns"
+        ],
+        "start": "CQ rise last",
+        "end": "CQ fall first",
+        "while_levels": [
+          "DIR high"
+        ],
+        "when": [
+          "DIR rise before CQ rise"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            43312.5,
+            43580.2
+          ],
+          [
+            136333.4,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "stop_kept",
+        "from": "CQ rise",
+        "to": "DIR fall",
+        "at": "DIR fall",
+        "kind": "min",
+        "limit": "BIT*999/1000",
+        "doc": "the last stop bit is driven to its end",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          4442.9,
+          null
+        ],
+        "violation_ns": [
+          71.7,
+          4228.9
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "CQ rise last",
+        "end": "DIR fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            71.7
+          ],
+          [
+            4228.9,
+            4442.9
+          ]
+        ]
+      },
+      {
+        "rule": "rel_max",
+        "from": "CQ rise",
+        "to": "DIR fall",
+        "at": "DIR fall",
+        "kind": "max",
+        "limit": "BIT + REL",
+        "doc": "and released there",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          71.7,
+          4503.9
+        ],
+        "violation_ns": [
+          4719.0,
+          null
+        ],
+        "short_why": "the order of edges within 2 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [
+          "CQ rise -> DIR fall at most 6407.1 ns"
+        ],
+        "start": "CQ rise last",
+        "end": "DIR fall first",
+        "while_levels": [],
+        "when": [
+          "CQ rise -> DIR fall at most BIT*3/2"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            71.7
+          ],
+          [
+            4503.9,
+            4719.0
+          ]
+        ]
+      },
+      {
+        "rule": "ta_min",
+        "from": "DIR fall",
+        "to": "CQ fall",
+        "at": "CQ fall",
+        "kind": "min",
+        "limit": "BIT - REL",
+        "doc": "device: answers after one bit at the earliest (from DIR; PASS certifies 15/16 bit)",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          4177.5,
+          136352.1
+        ],
+        "violation_ns": [
+          89.6,
+          3960.2
+        ],
+        "short_why": "the order of edges within 3 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [
+          "CQ rise -> DIR fall at least 101.6 ns"
+        ],
+        "start": "DIR fall last",
+        "end": "CQ fall first",
+        "while_levels": [
+          "DIR low"
+        ],
+        "when": [
+          "CQ rise before DIR fall"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            89.6
+          ],
+          [
+            3960.2,
+            4177.5
+          ],
+          [
+            136352.1,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "ta_max",
+        "from": "DIR fall",
+        "to": "CQ fall",
+        "at": "CQ fall",
+        "kind": "max",
+        "limit": "BIT*10",
+        "doc": "device: and after ten at the latest (from DIR; PASS certifies 10 1/16 bits)",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          89.6,
+          43286.4
+        ],
+        "violation_ns": [
+          43519.0,
+          136352.1
+        ],
+        "short_why": "the order of edges within 3 cycles on two lines is not known",
+        "clear_ns": 116.3,
+        "needs": [
+          "CQ rise -> DIR fall at least 101.6 ns"
+        ],
+        "start": "DIR fall last",
+        "end": "CQ fall first",
+        "while_levels": [
+          "DIR low"
+        ],
+        "when": [
+          "CQ rise before DIR fall"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            89.6
+          ],
+          [
+            43286.4,
+            43519.0
+          ],
+          [
+            136352.1,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "t2_max",
+        "from": "CQ rise",
+        "to": "CQ fall",
+        "at": "CQ fall",
+        "kind": "max",
+        "limit": "BIT*25/2",
+        "doc": "device: at most three bits between frames",
+        "judged": true,
+        "bound": 6,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          54117.7
+        ],
+        "violation_ns": [
+          54389.6,
+          136333.4
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 116.3,
+        "needs": [
+          "DIR fall -> CQ rise at least 101.7 ns"
+        ],
+        "start": "CQ rise last",
+        "end": "CQ fall first",
+        "while_levels": [
+          "DIR low"
+        ],
+        "when": [
+          "DIR fall before CQ rise"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            54117.7,
+            54389.6
+          ],
+          [
+            136333.4,
+            null
+          ]
+        ]
+      },
+      {
+        "rule": "d_low_min",
+        "from": "CQ fall",
+        "to": "CQ rise",
+        "at": "CQ rise",
+        "kind": "min",
+        "limit": "BIT*43/100",
+        "doc": "device: a bit a receiver must see",
+        "judged": true,
+        "bound": 7,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          1984.0,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          1749.4
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "CQ fall last",
+        "end": "CQ rise first",
+        "while_levels": [
+          "DIR low"
+        ],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            1749.4,
+            1984.0
+          ]
+        ]
+      },
+      {
+        "rule": "d_high_min",
+        "from": "CQ rise",
+        "to": "CQ fall",
+        "at": "CQ fall",
+        "kind": "min",
+        "limit": "BIT*43/100",
+        "doc": "device: the same, high",
+        "judged": true,
+        "bound": 8,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          1991.7,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          1740.6
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 116.3,
+        "needs": [],
+        "start": "CQ rise last",
+        "end": "CQ fall first",
+        "while_levels": [
+          "DIR low"
+        ],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            1740.6,
+            1991.7
+          ]
+        ]
+      },
+      {
+        "rule": "wake_min",
+        "from": "CQ fall",
+        "to": "CQ rise",
+        "at": "CQ rise",
+        "kind": "min",
+        "limit": "75us",
+        "doc": "wake-up pulse from a line at 0 V",
+        "judged": true,
+        "bound": 9,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          75131.9,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          74868.1
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 83.0,
+        "needs": [
+          "CQ fall -> CQ rise at least 50130.7 ns"
+        ],
+        "start": "CQ fall last",
+        "end": "CQ rise first",
+        "while_levels": [],
+        "when": [
+          "CQ fall -> CQ rise at least 50us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            74868.1,
+            75131.9
+          ]
+        ]
+      },
+      {
+        "rule": "wake_max",
+        "from": "CQ fall",
+        "to": "CQ rise",
+        "at": "CQ rise",
+        "kind": "max",
+        "limit": "85us",
+        "doc": "wake-up pulse from a line at 0 V",
+        "judged": true,
+        "bound": 10,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          146.3,
+          84866.1
+        ],
+        "violation_ns": [
+          85134.0,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": 83.0,
+        "needs": [],
+        "start": "CQ fall last",
+        "end": "CQ rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            84866.1,
+            85134.0
+          ]
+        ]
+      }
+    ],
+    "words": 83,
+    "bounds_used": 16,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "CQ": 138.3,
+      "DIR": 121.7
+    },
+    "event_cycles": 53,
+    "event_ns": 883.3,
+    "cycles_per_event": {
+      "CQ rise": 23,
+      "CQ fall": 53,
+      "DIR fall": 21,
+      "DIR rise": 13
+    },
+    "speed": [],
+    "edges": {
+      "CQ": {
+        "rise": "scope 20ns",
+        "fall": "scope 20ns"
+      },
+      "DIR": {
+        "rise": "scope 5ns",
+        "fall": "scope 5ns"
+      }
+    },
+    "const": {
+      "BIT": "1s/230400",
+      "REL": "BIT/16"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 429,
+      "112": 29
+    },
+    "three_event_cycles": 106
+  },
   "irda_sir": {
     "contract": "IrDA SIR transmitter, 115.2 kbit/s (LED drive)",
     "source": "TI TIDUCF0 (IrDA SIR reference design) Table 2; IrDA IrPHY 1.2 edge jitter",
@@ -3540,6 +4599,389 @@
       "112": 93
     },
     "three_event_cycles": 26
+  },
+  "irig_g": {
+    "contract": "IRIG-G time code generator, DC level shift (G001)",
+    "source": "IRIG Standard 200-04, 6.6, Table 6-18 and Table C-1",
+    "clock_hz": 60000000,
+    "bus": {
+      "ppm": 100,
+      "skew": "5ns",
+      "vil": 0.242,
+      "vih": 0.606
+    },
+    "lines": {
+      "TC": 0
+    },
+    "rules": [
+      {
+        "rule": "zero_min",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "min",
+        "limit": "20us - TOL",
+        "doc": "the shortest mark",
+        "judged": true,
+        "bound": 0,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          19128.8,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          18871.2
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            18871.2,
+            19128.8
+          ]
+        ]
+      },
+      {
+        "rule": "zero_max",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "max",
+        "limit": "20us + TOL",
+        "doc": "a zero or an index marker",
+        "judged": true,
+        "bound": 1,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          20871.0
+        ],
+        "violation_ns": [
+          21129.0,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TC rise -> TC fall at most 34872.9 ns"
+        ],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [
+          "TC rise -> TC fall at most 35us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            20871.0,
+            21129.0
+          ]
+        ]
+      },
+      {
+        "rule": "one_min",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "min",
+        "limit": "50us - TOL",
+        "doc": "a one",
+        "judged": true,
+        "bound": 2,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          49134.9,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          48865.1
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TC rise -> TC fall at least 35128.0 ns"
+        ],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [
+          "TC rise -> TC fall at least 35us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            48865.1,
+            49134.9
+          ]
+        ]
+      },
+      {
+        "rule": "one_max",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "max",
+        "limit": "50us + TOL",
+        "doc": "a one",
+        "judged": true,
+        "bound": 3,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          50864.9
+        ],
+        "violation_ns": [
+          51135.1,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TC rise -> TC fall at least 35128.0 ns",
+          "TC rise -> TC fall at most 64866.8 ns"
+        ],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [
+          "TC rise -> TC fall at least 35us",
+          "TC rise -> TC fall at most 65us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            50864.9,
+            51135.1
+          ]
+        ]
+      },
+      {
+        "rule": "pos_min",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "min",
+        "limit": "80us - TOL",
+        "doc": "a position identifier or Pr",
+        "judged": true,
+        "bound": 4,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          79141.0,
+          null
+        ],
+        "violation_ns": [
+          138.3,
+          78858.9
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TC rise -> TC fall at least 65133.1 ns"
+        ],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [
+          "TC rise -> TC fall at least 65us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            78858.9,
+            79141.0
+          ]
+        ]
+      },
+      {
+        "rule": "pos_max",
+        "from": "TC rise",
+        "to": "TC fall",
+        "at": "TC fall",
+        "kind": "max",
+        "limit": "80us + TOL",
+        "doc": "the longest mark",
+        "judged": true,
+        "bound": 5,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          138.3,
+          80858.7
+        ],
+        "violation_ns": [
+          81141.2,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TC rise last",
+        "end": "TC fall first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            138.3
+          ],
+          [
+            80858.7,
+            81141.2
+          ]
+        ]
+      },
+      {
+        "rule": "gap_min",
+        "from": "TC fall",
+        "to": "TC rise",
+        "at": "TC rise",
+        "kind": "min",
+        "limit": "20us - TOL",
+        "doc": "the shortest gap (after a position identifier)",
+        "judged": true,
+        "bound": 6,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          19121.1,
+          null
+        ],
+        "violation_ns": [
+          146.3,
+          18878.9
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [],
+        "start": "TC fall last",
+        "end": "TC rise first",
+        "while_levels": [],
+        "when": [],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            18878.9,
+            19121.1
+          ]
+        ]
+      },
+      {
+        "rule": "gap_max",
+        "from": "TC fall",
+        "to": "TC rise",
+        "at": "TC rise",
+        "kind": "max",
+        "limit": "80us + TOL",
+        "doc": "the longest gap inside a running code (a longer one is the line at rest)",
+        "judged": true,
+        "bound": 7,
+        "can_violate": true,
+        "can_pass": true,
+        "pass_ns": [
+          146.3,
+          80866.5
+        ],
+        "violation_ns": [
+          81133.6,
+          null
+        ],
+        "short_why": "a level of 6 cycles or less may be a runt or a spike",
+        "clear_ns": null,
+        "needs": [
+          "TC fall -> TC rise at most 129853.2 ns"
+        ],
+        "start": "TC fall last",
+        "end": "TC rise first",
+        "while_levels": [],
+        "when": [
+          "TC fall -> TC rise at most 130us"
+        ],
+        "unpromised_ns": [
+          [
+            null,
+            146.3
+          ],
+          [
+            80866.5,
+            81133.6
+          ]
+        ]
+      }
+    ],
+    "words": 40,
+    "bounds_used": 13,
+    "never_violation": [],
+    "warnings": [],
+    "short_ns": {
+      "TC": 138.3
+    },
+    "event_cycles": 30,
+    "event_ns": 500.0,
+    "cycles_per_event": {
+      "TC fall": 30,
+      "TC rise": 16
+    },
+    "speed": [
+      {
+        "line": "TC",
+        "limit_ns": 38000.0,
+        "needs_ns": 766.7,
+        "keeps_up": true
+      }
+    ],
+    "edges": {
+      "TC": {
+        "rise": "scope 20ns",
+        "fall": "scope 20ns"
+      }
+    },
+    "const": {
+      "TOL": "1us"
+    },
+    "guard_cycles": 2,
+    "stale_cycles": 16384,
+    "stale_lower_cycles": 8192,
+    "condition_age_cycles": 8184,
+    "bound_capacity": 16,
+    "min_pad_ns": 75.0,
+    "free_words": {
+      "512": 472,
+      "112": 72
+    },
+    "three_event_cycles": 60
   },
   "j1850vpw": {
     "contract": "SAE J1850 VPW transmitter (10.4 kbit/s)",
