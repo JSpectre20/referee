@@ -1,6 +1,6 @@
 # Freeze record
 
-This file names the frozen RTL and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names. CI run 53119703855 has done that for the submission build's artifact, its RTL inputs and its netlist (see [Evidence on the frozen design](#evidence-on-the-frozen-design)).
+This file names the frozen RTL and the one build of it that we submit. It also lists the evidence for both. You can recompute every hash below from this repository and from the CI artifacts it names. CI run 53119703855 has done that for the `tt_submission` zip's digest, the RTL input files and the netlist's hash (see [Evidence on the frozen design](#evidence-on-the-frozen-design)).
 
 ## When, and why the record is late
 

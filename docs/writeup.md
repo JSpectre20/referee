@@ -202,9 +202,11 @@ strictly within 2 cycles of the pads' interval (with one common clock-rate error
 offset from its reference level lies in the range the bus declaration gives it, the skew is within its
 declared bound and the clock error within its declared tolerance, then a PASS or VIOLATION from the
 guarded, outward-rounded and packed bound is right about the interval at the specification's levels.
-That covers the one-sided answers from an old edge too. For the 35 contracts in `contracts/`, the Lean
-kernel checks that every packed bound word (285, 91 of them for conditions) is what the proved function
-gives, and each of 855 words moved inward is rejected (`bash formal/lean/check.sh`, run on our machine;
+That covers the one-sided answers from an old edge too. For the 35 contracts in `contracts/`, for every
+bound (285, 91 of them for conditions) an independent checker compares the image's packed words with
+the bound it recomputes, and the Lean kernel checks that the same low end and width are what the proved
+function gives; each of 855 altered words (285 with the min/max bit flipped, 570 with one end moved
+inward) is rejected (`bash formal/lean/check.sh`, run on our machine on 31 December;
 the `lean` workflow has not run on GitHub yet). **Not proved there:** that the declared ranges hold a
 real edge's offset (a lemma still open; for the 35 contracts it is checked with exact rational
 arithmetic, and the brute force tests it on simulated waveforms); the bus envelope itself; the choice
@@ -223,7 +225,7 @@ not joined in one machine-checked model.
 | Chip tests | cocotb tests through the pins: 60 on the frozen design, 60 of 60 in CI run 53120068189 (1 January 2027), plus a test of two pulses with identical samples at a 1 fs timebase (earlier: 14 on the one-engine chip, 17 on the two-engine chip, 19 with RTL v1 slice 3). Gate-level runs of the hardened netlist start from flip-flops at X, 0, 1 and random (README claim ledger). They include two tests with an independent oracle that checks every verdict against the interval the test generated, with late-resolving samples | end to end |
 | Firmware on the model | every protocol program against a device model written from the protocol, with negative controls (a bit time 3% off, the wrong clock phase) | a program counts only if an independent device accepts it |
 | Referee programs | random traffic with intervals drawn around every bound; an oracle that reads the waveform alone; fuzzing with glitchy waveforms; a slow-edge model in which the pads see each edge where their threshold is crossed. Since 10 December the I2C Fast-mode, SPI and UART referees also run on the chip's RTL in lockstep, and the same oracle checks every verdict the RTL gives; the I2C one also runs through the chip's pins | a verdict about the wrong pair of edges is the worst failure a referee can have |
-| Guard band in Lean | the guard's arithmetic, outward rounding and bound packing, proved; every packed bound word of the 35 contracts checked against the proved function by the Lean kernel, words moved inward rejected (section 3) | the brute force samples; the proof covers every value within its premises |
+| Guard band in Lean | the guard's arithmetic, outward rounding and the 20-bit / 10-bit fields, proved; for every bound of the 35 contracts the image's words are checked against an independent recomputation and the Lean kernel checks its fields against the proved function; altered words (min/max bit, either end moved inward) rejected (section 3) | the brute force samples; the proof covers every value within its premises |
 | Guard-band brute force | see below | the guard formulas must not share their assumptions with their test |
 | Netlist equivalence | the hardened netlist against `src/`: a Yosys miter, ABC's `scorr` from reset, a structural check of clocks and resets, seven controls that must fail ([`formal/netlist_eq/`](../formal/netlist_eq/README.md)); in CI on the submission build's own artifact (run 53119703855) | the chip is made from the netlist, not from the RTL that the layers above check |
 | Independent reviews | adversarial reviews by a second AI that did not write the code, with their own fuzzers (section 9) | a test written with the code shares its blind spots |
@@ -588,7 +590,8 @@ is where the AI's part is stated.
   with its programs in two SRAM macros (512 words per engine). It is submission build B (run 51928981314,
   LibreLane 3.1.0: +2.0987 ns at the slow corner, hold +0.13452 ns, 57.0% of the core; [`freeze.md`](freeze.md)).
   How it was built, slice by slice, is in section 2, section 12 and [`rtl-v1-plan.md`](rtl-v1-plan.md).
-  Variants B and C have not been built. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
+  Of the three planned variants (section 14), only A was built; "build A" and "build B" in the freeze record are two
+  hardening runs of the same frozen RTL, not variants. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
   run 44425384876), is not submitted.
   T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
   verdict in 16 million cycles) and in the RTL lockstep, not proved.
@@ -676,8 +679,8 @@ is where the AI's part is stated.
 | 19-20 December | fixes from an outside review; run 50501460804: +1.99 ns, 57.0%, hold +0.11 ns, gate level from all five starts. Passive-Referee isolation proved (20 December) |
 | 21-22 December | the freeze design: the host can read the judge channels' sticky `missed` flags (status selector 3, a pure read), and selector 1 is matched exactly, so that read leaves the host port's overrun flag alone; no instruction, verdict or flag changes. Run 50905303570: +2.098 ns, 57.0%, hold +0.1345 ns, DRC / LVS / antenna / max-slew clean, precheck, gate level from all five starts. This is the frozen RTL (`609cd9f`) |
 | 26-27 December | submission build B of the same RTL with LibreLane 3.1.0, run 51928981314: +2.0987 ns, 57.0%, hold +0.13452 ns, gate level from all five starts ([`freeze.md`](freeze.md)). The netlist proved equal to the RTL on our machine (27 December) |
-| 31 December | the freeze record written, a day after the planned date, with the evidence that the RTL did not change ([`freeze.md`](freeze.md)); the held-out kit and procedure ([`heldout-procedure.md`](heldout-procedure.md)) |
-| 1 January 2027 | the netlist equivalence in CI, on build B's own artifact (run 53119703855: digest, all 15 input files and 11 of 11 steps); 60 of 60 chip tests and the 1 fs test in CI (run 53120068189), with IO-Link, the Commodore serial bus and IRIG-G: 27 protocols, 35 contracts; the Lean proof of the guard band's arithmetic checked against all 35 contracts on our machine |
+| 31 December | the freeze record written, a day after the planned date, with the evidence that the RTL did not change ([`freeze.md`](freeze.md)); the held-out kit and procedure ([`heldout-procedure.md`](heldout-procedure.md)); the Lean proof of the guard band's arithmetic, checked against all 35 contracts on our machine |
+| 1 January 2027 | the netlist equivalence in CI, on build B's own artifact (run 53119703855: digest, all 15 input files and 11 of 11 steps); 60 of 60 chip tests and the 1 fs test in CI (run 53120068189), with IO-Link, the Commodore serial bus and IRIG-G: 27 protocols, 35 contracts; the Lean proof of the guard band's arithmetic, run against those 35 contracts on 31 December, merged into `integration` with the four new contracts |
 
 A dated plan item that slipped: the first FPGA board run, planned for late November on a ZedBoard, happened
 on 19 December on a PolarFire board instead, with no device on the bus (section 11); board experiments with an
@@ -775,7 +778,7 @@ against the tagged model and the formal jobs it touches all pass.
 
 **Hardening (done).** Three variants that differ only in parameters were planned: A (Referee 112 / Player 96, the plan),
 B (128 / 96, taken only if it is green too), C (112 / 80 without min / max statistics, the safety
-valve). Only A was built (with 512-word engines since SRAM step 2), and it is the submitted chip
+valve). Only variant A was built (with 512-word engines since SRAM step 2), and it is the submitted chip
 ([`freeze.md`](freeze.md)). Green means at least +1 ns at the slow corner at 60 MHz, a build under about 4 hours,
 precheck, gate-level tests from X / 0 / 1 / random starts, and lockstep with the v1 model
 ([`docs/fallback.md`](fallback.md)).
