@@ -19,6 +19,10 @@ on:
       - "formal/edge_ts.sby"
       - "formal/edge_ts_formal.sv"
       - ".github/workflows/edge_ts.yaml"
+      - "tools/characterize/netgraph.py"
+      - "tools/characterize/cdc.py"
+      - "tools/characterize/netlist_json.sh"
+      - "test/tools/test_characterize_cdc.py"
 
 concurrency:  # a newer run of the same workflow on the same ref cancels the older one
   group: edge_ts-${{ github.ref }}
@@ -62,3 +66,15 @@ jobs:
           grep -q '^PASS' edge_ts_prove8/status
           grep -q '^PASS' edge_ts_cover/status
           grep -q '^FAIL' edge_ts_mutant/status
+
+      # The hardened netlist's synchronizer audit (tools/characterize/cdc.py) on small synthetic
+      # netlists: a clean one must pass and each planted defect must be reported (about 5 s).
+      # The audit of the real netlist runs in characterize.yaml.
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Synchronizer audit, negative controls
+        run: |
+          pip install pytest==8.4.2
+          cd test && python -m pytest tools/test_characterize_cdc.py -v

@@ -118,7 +118,10 @@ tt_app="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("
 [ -z "${EXPECT_FLOW:-}" ] || [ "$flow $flow_version" = "$EXPECT_FLOW" ] || die "flow is $flow $flow_version, expected $EXPECT_FLOW"
 [ -z "${EXPECT_PDK_COMMIT:-}" ] || [ "$pdk_commit" = "$EXPECT_PDK_COMMIT" ] || die "PDK commit $pdk_commit, expected $EXPECT_PDK_COMMIT"
 if [ -n "${EXPECT_TT_TOOLS:-}" ]; then
-  case "$EXPECT_TT_TOOLS" in "${tt_app##* }"*) ;; *) die "Tiny Tapeout tooling '$tt_app', expected $EXPECT_TT_TOOLS";; esac
+  # commit_id.json's "app" ends with the tooling's short commit: it must be there, and a prefix of the pin
+  tt_short="${tt_app##* }"
+  [[ "$tt_short" =~ ^[0-9a-f]{7,40}$ ]] || die "no tooling commit in commit_id.json ('$tt_app')"
+  case "$EXPECT_TT_TOOLS" in "$tt_short"*) ;; *) die "Tiny Tapeout tooling '$tt_app', expected $EXPECT_TT_TOOLS";; esac
 fi
 echo "pins     $flow $flow_version, $pdk at $pdk_commit, $tt_app"
 

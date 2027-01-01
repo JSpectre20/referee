@@ -99,3 +99,24 @@ per pin. A focused review
   own synchronizer, so a program that must agree with edge_ts uses those.
 - **Decision:** no change to the logic before the freeze. Moving `missed` to read `s2`/`s3`/a fourth
   stage would change when it fires, and with it the snapshot alignment, the proofs and their controls.
+
+## Two judge channels on one pin
+
+*Note added on 1 January 2027, after the netlist audit in [characterization.md](characterization.md).
+It describes the frozen RTL as it is. Nothing in the RTL changed.*
+
+The judge-channel mux (global config word 6) lets two channels select the same `uio` pin. Each
+channel still has its own synchronizer, so the two `s1` flip-flops sample the pin independently:
+
+- An edge far from a clock edge is stamped in the same cycle on both channels.
+- An edge inside the flip-flops' capture window can resolve differently in the two. One channel then
+  stamps it one cycle later than the other.
+- Each stamp is still inside its channel's proved latency of 1 to 3 cycles. An interval between the
+  two channels' stamps of the same edge is within the proved error of less than 2 cycles. The proof
+  (`formal/edge_ts.sby`) covers the case: it samples every channel as its own pin, with its own choice
+  of metastable outcome, and two channels on one pin are two pins whose edges coincide.
+- `missed`, `toggled`, `rise_seen` and `fall_seen` are per channel. They can differ for a cycle in the
+  same way.
+
+In the netlist, the two copies meet in the Referee's snapshot and edge-order logic and in both engines'
+input selection (71 places per pair of channels). The audit lists them.

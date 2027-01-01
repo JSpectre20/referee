@@ -155,6 +155,28 @@ class Audit:
     def flag(self, check, text):
         self.bad.append((check, text))
 
+    # flip-flop pins: every data pin (a scan flop has D, SCD and SCE), the true output(s)
+    def d_cone(self, f):
+        data, _, _ = self.nl.seq_pins(f)
+        srcs, passed = set(), set()
+        for p in sorted(data):
+            s, c = self.nl.cone(self.nl.pin(f, p))
+            srcs |= s
+            passed |= c
+        return srcs, passed
+
+    def single_d(self, f):
+        """The data pin's net when the next state is that one pin (a plain D flip-flop), else None."""
+        nxt = self.nl.lib.cells[self.nl.cells[f][0]].seq.get("next")
+        return self.nl.pin(f, nxt.tree[1]) if nxt is not None and nxt.tree[0] == "var" else None
+
+    def q_true(self, f):
+        """The outputs that carry the stored value itself (function IQ), not its inverse."""
+        lc = self.nl.lib.cells[self.nl.cells[f][0]]
+        pins = [o for o in lc.outputs if o in lc.funcs and lc.funcs[o].tree == ("var", "IQ")] or \
+               [o for o in lc.outputs if o == "Q"]
+        return [self.nl.pin(f, o) for o in pins if self.nl.pin(f, o) is not None]
+
     def endpoint_name(self, e):
         inst, port = e
         if inst == "<out>":
@@ -172,7 +194,7 @@ class Audit:
                     return b
         fl = self.by_name.get(name)
         if fl and len(fl) == 1:
-            return self.nl.pin(fl[0], "Q")
+            return self.q_true(fl[0])[0]
         raise KeyError(f"no pad or single flip-flop named {name}")
 
     def src_name(self, s):
@@ -194,7 +216,7 @@ class Audit:
         types = Counter(self.nl.cells[i][0] for i in self.ff)
         for i, k in self.nl.kind.items():
             if k in ("latch", "icg", "unknown"):
-                self.flag("cells", f"{i}: a {k} cell ({self.nl.cells[i][0]})")
+                self.flag("cells", f"{i}: {self.nl.cells[i][0]} is a cell of kind '{k}' (latch, clock gate or unknown)")
         srams = [i for i, k in self.nl.kind.items() if k == "sram"]
         self.out["cells"] = {"kinds": dict(kinds), "flip_flop_types": dict(types), "srams": sorted(srams)}
 
@@ -336,6 +358,9 @@ class Audit:
                     else:
                         other.append(self.endpoint_name((inst, port)))
                 names = sorted(self.fname[f] for f in fs)
+                for n, k in Counter(names).items():
+                    if k > 1:
+                        self.flag("pads", f"{pad}: {k} flip-flops carry the first-stage name {n} (duplicated by synthesis?)")
                 for o in other:
                     self.flag("pads", f"{pad} reaches {o} combinationally")
                 want = sorted(expect_pad.get(pad, []))
@@ -355,12 +380,16 @@ class Audit:
 
     def first_stage(self):
         res = {}
+        for name in self.E:
+            k = len(self.by_name.get(name, []))
+            if k > 1:
+                self.flag("first stage", f"{name}: {k} flip-flops carry this name (a first stage must be one flip-flop)")
         for f, name in sorted(self.first.items(), key=lambda x: x[1]):
             spec = self.E.get(name)
             r = {"instance": f, "cell": self.nl.cells[f][0], "what": spec["what"] if spec else None,
                  "rtl_ref": spec["ref"] if spec else None}
             res[name] = r
-            srcs, passed = self.nl.cone(self.nl.pin(f, "D"))
+            srcs, passed = self.d_cone(f)
             sn = sorted(self.src_name(s) for s in srcs)
             r["d_sources"] = sn
             r["d_cells"] = dict(Counter(self.nl.cells[c][0] for c in passed))
@@ -376,8 +405,11 @@ class Audit:
                 if s not in sn:
                     self.flag("first stage", f"{name}: the select bit {s} does not reach D")
             # ternary simulation: every case, every pad not selected unknown
-            d = self.nl.pin(f, "D")
+            d = self.single_d(f)
             checked, fails = 0, []
+            if d is None:
+                self.flag("first stage", f"{name}: not a plain D flip-flop ({self.nl.cells[f][0]}); the ternary check needs one")
+                continue
             try:
                 base = {self.bit_of(k): v for k, v in spec["run"].items()}
                 for sel, pad in spec["cases"]:
@@ -408,7 +440,7 @@ class Audit:
         rst_s = set(self.by_name.get("rst_s", []))
         for f, name in sorted(self.first.items(), key=lambda x: x[1]):
             spec = self.E.get(name)
-            ends, _ = self.nl.forward([self.nl.pin(f, "Q")])
+            ends, _ = self.nl.forward(self.nl.q_bits(f))
             readers = sorted({self.endpoint_name(e) for e in ends if self.nl.kind.get(e[0]) != "sink"})
             res[name] = readers
             if spec:
@@ -423,16 +455,18 @@ class Audit:
             chain, last = [f], f
             while True:
                 nxt = []
-                ends, _ = self.nl.forward([self.nl.pin(last, "Q")])
+                ends, _ = self.nl.forward(self.nl.q_bits(last))
                 for inst, port in ends:
-                    if self.nl.kind.get(inst) != "ff" or inst in chain or port != "D":
+                    if self.nl.kind.get(inst) != "ff" or inst in chain or self.single_d(inst) is None \
+                            or self.nl.pin(inst, port) != self.single_d(inst):
                         continue
-                    srcs, _ = self.nl.cone(self.nl.pin(inst, "D"))
+                    srcs, _ = self.d_cone(inst)
                     if not all(s[0] in (last, "const") or s[0] in rst_s for s in srcs):
                         continue
-                    run = {self.nl.pin(r, "Q"): 1 for r in rst_s} if name != "rst_m" else {}
-                    q = self.nl.pin(last, "Q")
-                    if all(self.nl.simulate(self.nl.pin(inst, "D"), {**run, q: v}) == v for v in (0, 1)):
+                    run = {q: 1 for r in rst_s for q in self.q_true(r)} if name != "rst_m" else {}
+                    qs = self.q_true(last)
+                    if qs and all(self.nl.simulate(self.single_d(inst), {**run, **{q: v for q in qs}}) == v
+                                  for v in (0, 1)):
                         nxt.append(inst)
                 if len(nxt) != 1:
                     break
@@ -447,7 +481,7 @@ class Audit:
         kind_of = {f: (self.E.get(self.fname[f]) or {}).get("kind", "?") for f in self.chains}
         reach = {}
         for f, c in self.chains.items():
-            ends, _ = self.nl.forward([self.nl.pin(x, "Q") for x in c])
+            ends, _ = self.nl.forward([b for x in c for b in self.nl.q_bits(x)])
             reach[f] = {e for e in ends if self.nl.kind.get(e[0]) != "sink" and e[0] not in c}
         res = {}
         seen_pairs = {}
@@ -490,8 +524,8 @@ class Audit:
         un = []
         for r in unnamed:
             f = r[0]
-            srcs, _ = self.nl.cone(self.nl.pin(f, "D"))
-            ends, _ = self.nl.forward([self.nl.pin(f, "Q")])
+            srcs, _ = self.d_cone(f)
+            ends, _ = self.nl.forward(self.nl.q_bits(f))
             un.append({"instance": f, "d_from": sorted({pattern(self.src_name(s)) for s in srcs}),
                        "read_by": sorted({pattern(self.endpoint_name(e)) for e in ends
                                           if self.nl.kind.get(e[0]) != "sink"})})

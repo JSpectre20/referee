@@ -46,6 +46,7 @@ library (mini) {
     pin (X) { direction : output; function : "(A+B)"; } }
   cell (sg13cmos5l_xor2_1) { pin (A) { direction : input; } pin (B) { direction : input; }
     pin (X) { direction : output; function : "(A^B)"; } }
+  cell (sg13cmos5l_odd) { pin (A) { direction : input; } pin (Z) { direction : output; } }
   cell (sg13cmos5l_mux2_1) { pin (A0) { direction : input; } pin (A1) { direction : input; }
     pin (S) { direction : input; } pin (X) { direction : output; function : "(!S*A0)+(S*A1)"; } }
 }
@@ -101,7 +102,8 @@ def design(plant=None):
     sync2 = []
     for i in range(12):
         pad = f"uio_in[{i}]" if i < 8 else f"ui_in[{i - 8}]"
-        s1 = g.ff(f"u_sys.sync1[{i}]", g.g("sg13cmos5l_and2_1", A=pad, B=rst_s))
+        s1 = g.ff(f"u_sys.sync1[{i}]", g.tie(0) if plant == "missing_first_stage" and i == 5
+                  else g.g("sg13cmos5l_and2_1", A=pad, B=rst_s))
         sync2.append(g.ff(f"u_sys.sync2[{i}]", g.g("sg13cmos5l_and2_1", A=s1, B=rst_s)))
     lvl = []
     for p in range(4):
@@ -110,6 +112,8 @@ def design(plant=None):
             src[0] = "ui_in[0]"
         # 8-way mux over uio_in[(s - 1) % 8], s = src[2:0], then src == 0 picks ui_in[4+p]
         layer = [f"uio_in[{(s - 1) % 8}]" for s in range(8)]
+        if plant == "swapped_mux" and p == 0:
+            layer[1], layer[2] = layer[2], layer[1]
         for b in range(3):
             layer = [g.g("sg13cmos5l_mux2_1", A0=layer[2 * k], A1=layer[2 * k + 1], S=src[b])
                      for k in range(len(layer) // 2)]
@@ -119,7 +123,10 @@ def design(plant=None):
         ch = g.g("sg13cmos5l_mux2_1", A0=layer[0], A1=f"ui_in[{4 + p}]", S=zero)
         if plant == "hazard" and p == 0:  # logically the same, but uio_in[5] can glitch it
             ch = g.g("sg13cmos5l_xor2_1", A=g.g("sg13cmos5l_xor2_1", A=ch, B="uio_in[5]"), B="uio_in[5]")
-        s1 = g.ff(f"u_sys.u_edge.s1[{p}]", g.g("sg13cmos5l_and2_1", A=ch, B=rst_s))
+        d1 = g.g("sg13cmos5l_and2_1", A=ch, B=rst_s)
+        s1 = g.ff(f"u_sys.u_edge.s1[{p}]", d1)
+        if plant == "duplicate_s1" and p == 1:
+            g.cell("sg13cmos5l_dfrbpq_1", CLK=g.clk, D=d1, RESET_B=g.tie(1), Q=g.net())
         s2 = g.ff(f"u_sys.et_level[{p}]", g.g("sg13cmos5l_and2_1", A=s1, B=rst_s))
         g.ff(f"u_sys.et_level3[{p}]", g.g("sg13cmos5l_and2_1", A=s2, B=rst_s))
         g.ff(f"missed[{p}]", g.g("sg13cmos5l_and2_1", A=g.g("sg13cmos5l_xor2_1", A=s1, B=s2), B=rst_s))
@@ -132,7 +139,14 @@ def design(plant=None):
     g.ff("u_sys.u_eng0.g_snap.u_snap.ent[0]", g.g("sg13cmos5l_mux2_1", A0=lvl[0], A1=lvl[1], S=sel))
     for k in range(8):
         for port in ("uo_out", "uio_out", "uio_oe"):
-            g.cell("sg13cmos5l_buf_1", A=g.tie(0), X=f"{port}[{k}]")
+            src = "ui_in[2]" if plant == "pad_to_output" and (port, k) == ("uo_out", 0) else g.tie(0)
+            g.cell("sg13cmos5l_buf_1", A=src, X=f"{port}[{k}]")
+    if plant == "pad_as_clock":
+        g.ff("u_sys.u_eng0.clkd", sel, clk="ui_in[1]")
+    if plant == "inverted_clock":
+        g.ff("u_sys.u_eng0.negedge", sel, clk=g.g("sg13cmos5l_inv_1", out="Y", A=g.clk))
+    if plant == "unknown_cell":
+        g.cell("sg13cmos5l_odd", A=sel, Z=g.net())
     if plant == "extra_first_stage":
         g.ff("u_sys.u_eng0.foo", g.g("sg13cmos5l_buf_1", A="ui_in[1]"))
     if plant == "latch":
@@ -174,13 +188,21 @@ def test_clean(tmp_path):
 
 @pytest.mark.parametrize("plant, check, text", [
     ("extra_first_stage", "pads", "ui_in[1] reaches the D input of u_sys.u_eng0.foo"),
-    ("latch", "cells", "a latch cell"),
+    ("latch", "cells", "of kind 'latch'"),
     ("extra_reader", "readers", "u_sys.sync1[2] is read by u_sys.u_eng0.bar"),
     ("gated_clock", "clock", "a gated or generated clock"),
     ("async_reset", "resets", "asynchronous clear"),
     ("select_from_pad", "first stage", "u_sys.u_edge.s1[0]: D depends on ui_in[0]"),
     ("hazard", "first stage", "u_sys.u_edge.s1[0]: select"),
     ("uart_reconverge", "reconvergence", "and the RTL does not document it"),
+    ("pad_to_output", "pads", "ui_in[2] reaches output uo_out[0] combinationally"),
+    ("pad_as_clock", "pads", "(clock pin)"),
+    ("pad_as_clock", "clock", "driven by the pad ui_in[1], not clk"),
+    ("swapped_mux", "first stage", "u_sys.u_edge.s1[0]: select"),
+    ("missing_first_stage", "pads", "the documented first-stage flop u_sys.sync1[5] is missing"),
+    ("duplicate_s1", "pads", "which is not a documented first-stage flop"),
+    ("inverted_clock", "clock", "clocked on the falling edge"),
+    ("unknown_cell", "cells", "of kind 'unknown'"),
 ])
 def test_planted(tmp_path, plant, check, text):
     rc, found = run(tmp_path, plant)

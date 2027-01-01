@@ -154,8 +154,12 @@ def corner_dir(d, corner, ws_setup, ws_hold, judged):
                                              "### from _11_\n_13_/D (sg13cmos5l_dfrbpq_1)   16.0000   2.5000   13.5000 (MET)\n")
     (d / "hold_under_0p3.rpt").write_text("Endpoint   Required   Arrival   Slack\n"
                                           "_2_/D (sg13cmos5l_dfrbpq_1)   0.2000   0.3345   0.1345 (MET)\n")
+    (d / "sram.rpt").write_text("### engine0 to_address setup\nEndpoint   Required   Arrival   Slack\n"
+                                "u_sys.u_eng0.u_pmem.u_sram/A_ADDR[0] (RM_IHPSG13_1P_512x16_c2_bm_bist)   16.0000   "
+                                "14.0000   2.0000 (MET)\n### engine1 to_address setup\nNo paths found.\n")
     for sub in ("pads_flow", "pads_nominal"):
         (d / sub).mkdir()
+        (d / sub / "broken__max.rpt").write_text("Error: something OpenSTA printed instead\n")
         for (pad, inst), (dmin, dmax, ck) in judged.items():
             tag = f"{pad}__{inst}".replace("[", "_").replace("]", "")
             (d / sub / f"{tag}__max.rpt").write_text(pad_rpt(pad, inst, dmax, ck, "max"))
@@ -195,6 +199,15 @@ def test_report(tmp_path):
     assert s["declared_bus_skew_ns"]["min"] == 5.0
     assert c["worst_setup"][0]["start"] == "u_sys.u_eng0.pc[0]"
     assert c["first_stage_setup_slack"]["u_sys.u_edge.s1[1]"]["min_ns"] == 13.5
+    assert c["sram_paths"]["engine0 to_address setup"]["slack"] == 2.0
+    assert c["sram_paths"]["engine1 to_address setup"] is None
+    # an unreadable report is listed, and everything else is still computed
+    assert c["pad_skew"]["pads_flow"]["unreadable"] == ["broken__max.rpt: 0 paths"]
+    (tmp_path / "c" / "setup.rpt").write_text("garbage\n")
+    r = subprocess.run(args, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    c = json.loads((tmp_path / "out" / "summary.json").read_text())["corners"][corner]
+    assert any(e.startswith("worst_setup") for e in c["errors"]) and "pad_skew" in c
     # 2 ps off in the hold worst slack: not reproduced, and the difference is reported
     (tmp_path / "c" / "metrics.txt").write_text((tmp_path / "c" / "metrics.txt").read_text().replace(
         "timing__hold__ws 0.6343423743607752", "timing__hold__ws 0.6363423743607752"))
@@ -202,3 +215,27 @@ def test_report(tmp_path):
     assert r.returncode == 1, r.stdout + r.stderr
     c = json.loads((tmp_path / "out" / "summary.json").read_text())["corners"][corner]
     assert c["compare"]["timing__hold__ws"]["diff_ps"] == pytest.approx(2.0) and not c["compare"]["timing__hold__ws"]["ok"]
+
+
+# ---------------------------------------------------------------------------- flow_logs.py
+def test_sdc_comparison_normalises_and_lists_differences():
+    import flow_logs
+    flow = flow_logs.norm_sdc("# written\ncreate_clock -name clk -period 16.600000 [get_ports {clk}]\n"
+                              "set_input_delay  3.3200 -clock [get_clocks {clk}] [get_ports {ui_in[0]}]\n")
+    ours = flow_logs.norm_sdc("create_clock -name clk -period 16.6 [get_ports {clk}]\n"
+                              "set_input_delay 3.3201 -clock [get_clocks {clk}] [get_ports {ui_in[0]}]\n")
+    d = flow_logs.diff_sdc(flow, ours)
+    assert d["common"] == 1 and not d["identical"]
+    assert d["only_flow"] == ["set_input_delay 3.32 -clock [get_clocks {clk}] [get_ports {ui_in[0]}]"]
+
+
+def test_def_components(tmp_path):
+    import flow_logs
+    (tmp_path / "a.def").write_text(
+        "VERSION 5.8 ;\nUNITS DISTANCE MICRONS 1000 ;\nCOMPONENTS 2 ;\n"
+        "    - _61480_ sg13cmos5l_dfrbpq_1 + PLACED ( 164160 690120 ) FS ;\n"
+        "    - u_sys\\.u_eng0\\.u_pmem\\.u_sram RM_IHPSG13_1P_512x16_c2_bm_bist + FIXED ( 2880 3780 ) FS ;\n"
+        "END COMPONENTS\n")
+    c = flow_logs.parse_def(str(tmp_path / "a.def"))
+    assert c["_61480_"] == ("sg13cmos5l_dfrbpq_1", 164.16, 690.12, "FS")
+    assert c["u_sys.u_eng0.u_pmem.u_sram"][1:3] == (2.88, 3.78)

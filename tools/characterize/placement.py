@@ -429,8 +429,8 @@ def draw(res, cells, mboxes, halo, die, path):
             lines.append(f"{'engine 0' if 'eng0' in m else 'engine 1'}: address pin nets {g['address']['pin_net_um_at_max_cap'][1]} um, "
                          f"address pin to logic {g['address']['to_logic_um_at_max_cap'][1]} um, "
                          f"read data pin to logic {g['read data']['to_logic_um_at_max_cap'][1]} um (medians)")
-        ax.text(0.5, 0.985, "equivalent wire lengths from the SPEF: " + "; ".join(lines), transform=ax.transAxes,
-                ha="center", va="top", fontsize=7, bbox=dict(fc="white", ec="none", alpha=0.8))
+        ax.text(0.5, 1.005, "equivalent wire lengths from the SPEF: " + "; ".join(lines), transform=ax.transAxes,
+                ha="center", va="bottom", fontsize=7)
     ax.legend(handles=handles, loc="upper center", bbox_to_anchor=(0.5, -0.08), ncol=4, fontsize=8, frameon=False)
     ax.set_xlim(0, W)
     ax.set_ylim(0, H)
@@ -438,7 +438,7 @@ def draw(res, cells, mboxes, halo, die, path):
     ax.set_xlabel("x (um)")
     ax.set_ylabel("y (um)")
     ax.set_title("Referee, build B: floorplan from the submitted GDS (grey: logic cell area per 10 um bin; "
-                 "green: SRAM macros and their 10 um halo)", fontsize=10)
+                 "green: SRAM macros and their 10 um halo)", fontsize=10, pad=16)
     cb = fig.colorbar(im, ax=ax, fraction=0.015, pad=0.01)
     cb.set_label("logic cell area / bin area", fontsize=8)
     fig.subplots_adjust(left=0.05, right=0.97, top=0.95, bottom=0.05)

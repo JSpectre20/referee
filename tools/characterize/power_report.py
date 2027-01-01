@@ -67,12 +67,21 @@ def main(argv):
     ap.add_argument("--out", required=True)
     ap.add_argument("--inputs")
     ap.add_argument("--scenario", default="unnamed")
+    ap.add_argument("--versions")
     ap.add_argument("dirs", nargs="+")
     a = ap.parse_args(argv[1:])
     import cdc
     nl = Netlist(json.load(open(a.netlist_json)), Liberty(open(a.liberty).read()))
     blocks = assign_blocks(nl, cdc.block)
-    summary = {"scenario": a.scenario, "runs": {}}
+    summary = {"scenario": a.scenario, "runs": {},
+               "characterize_run": {"run_id": os.environ.get("GITHUB_RUN_ID"), "commit": os.environ.get("GITHUB_SHA")},
+               "image": os.environ.get("LIBRELANE_IMAGE"),
+               "assumptions": [
+                   "activity from one VCD window of a gate-level simulation (the scenario named); other windows differ",
+                   "timing setup as sta.tcl (reconstructed base.sdc, nominal SPEF); power from the liberty models",
+                   "unannotated pins take OpenSTA's default activity; they are counted and listed",
+                   "the split of combinational cells by block is an approximation (nearest flip-flop or macro fed)",
+                   "no silicon: every number is a prediction of the PDK's models"]}
     md = [f"# Power from switching activity: scenario {a.scenario}\n"]
     for d in a.dirs:
         corner = open(os.path.join(d, "corner.txt")).read().strip() if os.path.exists(os.path.join(d, "corner.txt")) else d
@@ -80,6 +89,8 @@ def main(argv):
         vless = parse_groups(open(os.path.join(d, "vectorless.rpt")).read())
         inst = parse_instances(open(os.path.join(d, "power_instances.rpt")).read())
         counts, unann = parse_activity(open(os.path.join(d, "activity.rpt")).read())
+        if not (counts.get("vcd") or counts.get("VCD")):
+            raise ValueError(f"{d}/activity.rpt: no VCD annotation count read; coverage must be reported, not skipped")
         total = groups["Total"]["total_W"]
         by_block = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
         missing = 0
@@ -114,6 +125,8 @@ def main(argv):
             md.append(f"| {b} | {v['internal'] * 1e3:.4f} | {v['switching'] * 1e3:.4f} | {v['leakage'] * 1e3:.6f} | {v['total'] * 1e3:.4f} |")
     if a.inputs:
         summary["inputs"] = json.load(open(a.inputs))
+    if a.versions:
+        summary["tools"] = open(a.versions).read().strip().splitlines()
     os.makedirs(a.out, exist_ok=True)
     json.dump(summary, open(os.path.join(a.out, "power_summary.json"), "w"), indent=1)
     open(os.path.join(a.out, "power.md"), "w").write("\n".join(md) + "\n")

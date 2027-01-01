@@ -14,6 +14,7 @@ exists yet. Where a number is the flow's own figure, not one we recomputed, the 
 | Netlist audit | Which flip-flops sample each input pad, what logic lies in front of them, who reads them, and where do two synchronized copies of one pad meet? Are there latches, gated or generated clocks, or live asynchronous resets? | Yosys reads the netlist; [`tools/characterize/cdc.py`](../tools/characterize/cdc.py) | done, below |
 | Placement | Where are the SRAM macros and their pins, and how far is the logic that drives and reads them? | the GDS, LEF, `resolved.json` and SPEF; [`placement.py`](../tools/characterize/placement.py) | done, below |
 | Timing | Can we reproduce the flow's sign-off slacks within 1 ps? Which paths are critical at each corner? What is the skew between judged inputs? | OpenSTA in the LibreLane 3.1.0 container; [`sta.tcl`](../tools/characterize/sta.tcl), [`sta_report.py`](../tools/characterize/sta_report.py) | pending |
+| Flow cross-check | Do the flow's own constraints and worst paths match ours? Where exactly are named instances? | build B's `GDS_logs`, on the runner only; [`flow_logs.py`](../tools/characterize/flow_logs.py) | pending |
 | Power | What does the chip draw with real switching activity, and how much of it is the SRAM? | OpenSTA with a VCD from a gate-level simulation; [`power.tcl`](../tools/characterize/power.tcl), [`power_report.py`](../tools/characterize/power_report.py) | pending (no VCD yet) |
 
 ### Inputs and pinned versions
@@ -34,16 +35,30 @@ recorded for it (`09c23fb4...`). [`fetch_run.sh`](../tools/characterize/fetch_ru
 
 Tools: Yosys 0.70+16 (OSS CAD Suite 2026-10-14) for the netlist audit, and Python 3 with gdstk 0.9.60 and
 matplotlib 3.11.2 for the placement. For timing and power, the LibreLane container
-`ghcr.io/librelane/librelane:3.1.0`, pinned by digest `sha256:7ef59cbe...0e0830` (the image LibreLane
-3.1.0 runs). Each job's `summary.json` records the versions, the file hashes and the checkout's commit.
+`ghcr.io/librelane/librelane:3.1.0`, pinned by digest `sha256:7ef59cbe...0e0830`. That is the image of
+the same LibreLane release. The build itself ran LibreLane from Nix, so the job records whether the
+run's own `base.sdc` store path exists in the image, which would mean the same Nix build. Each job's
+`summary.json` records the versions, the file hashes, the assumptions, the checkout's commit and the
+characterize run's id.
 
 ### How the runs are started
 
 [`characterize.yaml`](../.github/workflows/characterize.yaml) runs on GitHub. GitHub starts a
-`workflow_dispatch` workflow only once the file is on the default branch. Until then, runs were started
+`workflow_dispatch` workflow only once the file is on the default branch. Until then, runs are started
 from a dedicated branch (`characterize-gate`), pushed only at reviewed verification gates. That push
 trigger is temporary and is removed before the workflow is merged. The workflow has read-only
 permissions and runs one characterization at a time.
+
+For build B only, one job also reads the flow's own run directory (the run's `GDS_logs` artifact, about
+400 MB). [`fetch_gds_logs.sh`](../tools/characterize/fetch_gds_logs.sh) names that one artifact by its
+id and digest; no input can choose another. The job downloads it on the GitHub runner, checks the digest
+GitHub recorded, and unzips only the final DEF and SDC, the sign-off STA step's reports and
+`resolved.json`. It publishes derived reports only, never the raw logs. It compares the flow's
+constraints with the rebuilt ones line by line, compares the flow's own worst paths with ours, and
+takes exact instance positions from the DEF.
+
+The synchronizer audit's negative controls also run in the `edge_ts` workflow, next to the edge_ts
+proofs (about 5 seconds).
 
 To repeat the netlist audit and the placement locally (about 30 s and 0.5 GB of memory):
 
@@ -56,6 +71,9 @@ python3 tools/characterize/placement.py --art /tmp/char/in/art/tt_submission \
   --macro-lef macro/RM_IHPSG13_1P_512x16_c2_bm_bist/RM_IHPSG13_1P_512x16_c2_bm_bist.lef \
   --stdcell-lef /tmp/char/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef \
   --netlist-json /tmp/char/netlist.json --liberty "$lib" --out /tmp/char/placement
+python3 tools/characterize/holdfix.py /tmp/char/netlist.json "$lib" \
+  /tmp/char/in/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef /tmp/char/holdfix
+python3 tools/characterize/sram_power.py 60 macro/RM_IHPSG13_1P_512x16_c2_bm_bist/*.lib
 cd test && pytest tools/test_characterize_cdc.py tools/test_characterize_sta.py   # the controls
 ```
 
@@ -75,8 +93,9 @@ where two synchronized copies of one pad meet.
 **Result: nothing flagged.** The structure is the documented one, pad by pad. Level: checked on the
 hardened netlist, exhaustively for the structure and for every select value of the mux, in the cells'
 logic model. It is not a timing or an electrical check (timing is the STA's part). Negative controls
-(`test/tools/test_characterize_cdc.py`) plant eight kinds of defect in small netlists, and each must be
-reported.
+(`test/tools/test_characterize_cdc.py`) plant 16 kinds of defect in small netlists, and each must be
+reported. Among them: a pad reaching an output or a clock pin, a swapped mux input, a missing or
+duplicated first stage, a latch, an unknown cell, a gated or inverted clock, and a live reset.
 
 | Pad | First-stage flip-flops in the netlist |
 |---|---|
@@ -90,7 +109,8 @@ reported.
 - **Nothing else sees a pad.** No pad reaches a clock pin, a reset pin, the SRAM or an output through
   logic. In front of D, each engine-input and UART first stage has only an AND or NAND with the
   synchronous reset `rst_s`, plus buffers. Five of them also have one hold-fix delay cell.
-- **The judge-channel mux is the RTL's, and it cannot glitch from an unselected pad.** For each channel,
+- **The judge-channel mux is the RTL's, and in the cells' logic model an unselected pad cannot move
+  it.** For each channel,
   the logic in front of `s1` depends only on the channel's nine possible pads, its 4-bit select register
   (`u_sys.g_mux[p].src`, global config word 6, written only while both engines are halted) and `rst_s`.
   Ternary simulation of that logic covers all 16 select values with the selected pad at 0 and at 1.
@@ -98,22 +118,32 @@ reported.
   RTL's (`src == 0` picks `ui_in[4+p]`, else `uio_in[src[2:0]-1]`), and an unselected pad cannot move D,
   not even as a glitch, in the cells' logic model. In reset, D is 0 whatever the pads do. That is 33
   cases per channel, all passed. The logic in front of each channel's `s1` is 23 to 30 cells, counting the
-  pads' and the select register's buffers. 3 to 5 of them are hold-fix delay cells.
+  pads' and the select register's buffers. 3 to 5 of them are hold-fix delay cells. Not covered: a
+  change of the select value itself (the check holds it fixed; the register is written only while
+  both engines are halted), and electrical effects such as crosstalk or charge sharing inside a cell.
 - **Readers are the documented ones.** `u_sys.sync1[i]` is read only by `sync2[i]`, `u_rx.s1` only by
   `u_rx.s2`, and `rst_m` only by `rst_s`. Each judge channel's `s1` is read by `s2` and by `missed`, as
   [edge_ts.md](edge_ts.md#who-reads-the-first-synchronizer-flop) documents. Synthesis has not duplicated
-  or merged any first-stage flip-flop.
+  or merged any first-stage flip-flop: each documented name is exactly one flip-flop, and no other
+  flip-flop's D sees a pad.
 - **Synchronizer chains**, found as the flip-flops that copy the previous stage unchanged:
   `sync1 -> sync2`, `s1 -> s2 -> s3` for each judge channel, `u_rx.s1 -> s2 -> h1 -> h2`, and
   `rst_m -> rst_s`.
-- **Where two copies of one pad meet** (the same combinational stage reads both):
+- **Where two copies of one pad meet** (the same combinational stage reads both; deeper, sequential
+  reconvergence is not examined):
 
   | Copies | Where they meet | Status |
   |---|---|---|
   | a `uio` pin's engine input (`sync1/sync2[k]`) and a judge channel (`u_edge.s1..s3[p]`) | 45 pins per pair: both engines' `pc` and input-selection logic (WAITP, `L`, `SRI`, flags), and both SRAM address inputs (the next fetch address depends on a wait condition) | documented: an engine selects one input per instruction, so a program that reads a pin both ways may see the two copies disagree for a cycle ([edge_ts.md](edge_ts.md#who-reads-the-first-synchronizer-flop), "A second synchronizer") |
   | two judge channels that select the same `uio` pin | 71 pins per pair: the above, plus the Referee's snapshot and edge-order logic | inside the timestamp proof's model, which samples each channel as its own pin with its own metastable outcome. Two channels on one pad are two pins whose edges coincide, each stamped within the proved bounds. The docs do not name this case |
-  | `ui_in[3]`: the UART's copy and engine input 11 | none within one stage | the copies do not meet |
+  | `ui_in[3]`: the UART's copy and engine input 11 | none within one stage | they do not meet within one stage |
 
+- **Two judge channels on one pin.** The global config can point two channels at the same `uio`
+  pin. Each channel then samples it with its own first-stage flip-flop, so a sample inside the
+  flip-flops' capture window may resolve differently in the two. One channel can then stamp the
+  same physical edge one cycle later than the other. Each stamp is still within its channel's proved
+  latency (1 to 3 cycles), and an interval between the two channels' stamps of that edge is within the
+  proved two-cycle error. [edge_ts.md](edge_ts.md#two-judge-channels-on-one-pin) now says so.
 - **One clock, no gating.** All 3,782 flip-flops and both SRAM clock pins reach `clk` through exactly
   six buffers, with no inversion. There are 674 clock-tree buffers. The clock feeds nothing but clock
   pins. The SRAMs' BIST clock pins are tied to 0.
@@ -153,17 +183,19 @@ The block is 1724.16 x 710.64 um.
   corner of its outline, mirrored. That is the FS placement at the positions in `resolved.json`. The
   macro's own GDS extends 0.225 um beyond its LEF outline (below its origin, so above the outline once
   mirrored). That is inside the 10 um halo.
-- **The halo is clean.** The flow's macro halo is 10 um on every side. No logic cell lies inside either
-  halo, only filler and decap cells.
+- **The halo is clean.** The flow's macro halo is 10 um on every side. No standard cell of any kind
+  lies inside either halo.
 - **Pins face the core.** Once mirrored, every signal pin is on the macro's top edge. The 9 address pins
   and the control pins sit together near the middle of the edge. The 16 read-data, 16 write-data and 16
   bit-mask pins spread across the width.
 - **Tied-off pins.** The bit mask (16) and all BIST pins (46) are tied. `A_MEN`, `A_REN` and `A_DLY` are
   tied high, so each macro is enabled and reads every cycle. This is a premise for the power analysis.
   `A_WEN` is driven.
-- **Wiring to the macros is asymmetric.** The table gives equivalent wire lengths: the net's extracted
-  capacitance in the SPEF, divided by the routing layers' capacitance per um. This is an upper estimate,
-  since coupling is included. It is not a routed length, because the artifact has no DEF.
+- **Wiring to the macros differs between the engines.** The table gives equivalent wire lengths: the
+  net's total extracted capacitance in the SPEF, divided by the highest per-um capacitance of the
+  routing layers (Metal2 to Metal4). Coupling, vias and other layers make this approximate in both
+  directions. It is not a routed length: the submission artifact has no DEF. The `flow_logs` job
+  replaces it with exact positions from the flow's DEF.
 
   | | Engine 0 | Engine 1 |
   |---|---|---|
@@ -171,16 +203,45 @@ The block is 1724.16 x 710.64 um.
   | Address pin to the logic that computes it (median) | 339 um | 867 um |
   | Read-data pin to the logic that uses it (median) | 452 um | 856 um |
 
-  The cause is a flow step of this project. `BufferSramInputs` (`librelane_plugin_sram_inputs.py`)
-  buffers an SRAM input from a cell next to the pin only when its slew on the global routes exceeds
-  0.3 ns. Engine 0's inputs qualified (8 of its 9 address pins). Engine 1's were already driven by the
-  resizer's `buf_8` repeaters, so no buffer was added at the pin. Timing closed in the flow either way.
-  The STA job reports the slack on the SRAM address and data paths at each corner.
+  This is consistent with a flow step of this project, `BufferSramInputs`
+  (`librelane_plugin_sram_inputs.py`). That step buffers an SRAM input from a cell next to the pin only
+  when the input's slew on the global routes exceeds 0.3 ns. 8 of engine 0's 9 address pins have such a
+  buffer; engine 1's are driven by the resizer's `buf_8` repeaters. The step's own log has not been read.
+  Whether the difference matters for timing is a question for the STA, which reports the setup and hold
+  slack into and out of each engine's macro at each corner. Timing closed in the flow for both.
 - **Cell area** (from the GDS with the LEF outlines; it equals the flow's 598,063 um² of standard cells):
-  logic 226,918 um², flip-flops 185,305, hold-fix delay cells 94,205 (5,769 cells, 16% of the non-filler
-  area), buffers 63,161, tie cells 28,392, plus 509,193 um² of filler and decap. The 3,820 tie-high cells
+  logic 226,918 um², flip-flops 185,305, hold-fix delay cells 94,205 (5,769 cells, 15.8% of the
+  non-filler area), buffers 63,161, tie cells 28,392, antenna diodes 82, plus 509,193 um² of filler and
+  decap. The 3,820 tie-high cells
   exist mostly because the library has no flip-flop without a reset pin. Each flip-flop's unused reset
   needs a tie.
+
+### Hold-fix delay cells: where they are (the timing half is pending)
+
+The flow's timing repair added 5,769 delay cells (`sg13cmos5l_dlygate4sd3_1`), 15.8% of the standard-cell
+area. [`holdfix.py`](../tools/characterize/holdfix.py) follows each one through the logic, one
+combinational stage each way:
+
+| Launched by -> captured by | Cells | Area (um²) |
+|---|---|---|
+| register -> register | 4,892 | 79,884 |
+| SRAM read data (and registers) -> register | 633 | 10,337 |
+| register -> SRAM input (and registers) | 158 | 2,580 |
+| register -> output pad (and registers) | 57 | 931 |
+| SRAM read data -> SRAM input (and registers) | 26 | 425 |
+| pad (and registers) -> register | 3 | 49 |
+
+- 3,773 of the 3,782 flip-flops have a delay cell in front of them, within one combinational stage.
+- 2,535 delay cells sit between exactly one launching and one capturing pin: each fixes a single short
+  path. Nearly all are single cells, not chains: only 9 pairs sit back to back.
+- By block, 4,317 are in engine 0 (the Referee, which has most of the flip-flops) and 466 in engine 1.
+
+So the cells are spread over ordinary register-to-register paths, not concentrated on one interface.
+Why so many paths needed them, and what they cost, is for the STA to show: the hold slack at the fast
+corner, the clock skew between launching and capturing flip-flops, and the flow's hold targets (0.25 ns
+clock uncertainty, which applies to hold checks too, plus a repair margin of 0.2 ns after placement and
+0.15 ns after routing). The trade-off (area and power of the delay cells against hold margin) is computed
+when those numbers exist. Nothing here changes the frozen design.
 
 ## Timing (pending)
 
@@ -220,7 +281,15 @@ rounded away. Once the setup is reproduced, the job reports:
   `rst_s` to its loads, and recovery and removal checks (none expected, since every asynchronous reset
   pin is tied off);
 - the setup slack from each first-stage flip-flop to its readers (see Metastability);
+- per engine, the worst setup and hold slack into its SRAM macro (address, write data, write enable) and
+  from its read data, with the worst address and read-data paths in full;
 - the input skew, compared with the premises below.
+
+**Two independent checks of the constraints.** The 1 ps agreement of the slacks is one. For build B,
+the `flow_logs` job adds the other: it compares the SDC the flow's sign-off STA actually held (its
+`resolved.sdc` report per corner, and the final SDC) with ours line by line, after normalising
+whitespace and number formats, and lists every line found on one side only. It also compares the
+flow's own worst setup and hold path at each corner with ours.
 
 **Input skew against the premises.** For each input pad and each first-stage flip-flop it reaches, the
 job measures the pad-to-D delay minus the clock latency at that flip-flop. It does this in the late and
@@ -230,28 +299,69 @@ most the largest late value minus the smallest early value. It compares that spr
 - The RTL proof of the timestamps assumes **zero** skew between pins ([verdict.md](verdict.md)).
 - Every contract declares a **bus skew of 5 ns** (`bus: {skew: 5ns}`). The Lean guard band
   (`formal/lean/Referee/Guard.lean`, premise `-sk <= skew <= sk`) and `tools/contract.py` allow for it.
-  The on-chip spread uses part of that budget. What remains is for the board and the bus.
+
+What is measured is the tile only: from our block's pins to its first flip-flops, with inputs driven
+by the SDC's `buf_4` model. The Tiny Tapeout chip's IO pads, its input mux and the chip-level routing to
+our tile are not in our layout and are not measured. The tile's spread uses part of the 5 ns budget;
+what remains has to cover those, the board and the bus. The comparison will say how much of the
+budget the tile uses, not that the whole path fits.
 
 ## Power (pending: no activity file yet)
 
 The flow reports 19.76 mW in total: 16.56 mW internal, 3.17 mW switching and 0.037 mW leakage. That
-figure has no activity file behind it (OpenSTA's default activity), and `metrics.csv` does not say which
-corner it is. The power job reads a VCD from a gate-level simulation of one scenario, at each corner. It
-reports:
+figure has no activity file behind it (OpenSTA's default activity). LibreLane merges the corners in the
+order of `STA_CORNERS`, so the un-suffixed power figures should be the last corner's (typical); the
+STA job records each corner's vectorless power and will confirm it. The power job reads a VCD from a
+gate-level simulation of one scenario, at each corner. It reports:
 
 - **annotation coverage**: how many pins took their activity from the VCD, and how many from defaults
-  or propagation. The unannotated pins are listed;
+  or propagation. The unannotated pins are listed. The job fails if it cannot read the coverage;
 - the totals, next to the vectorless figure;
 - the split by block: flip-flops by RTL name, the two SRAM macros, the clock tree, and combinational
   logic assigned to the nearest flip-flop or macro it feeds. That last assignment is an approximation
   and is labelled as one;
-- **the SRAM macros' share**. Each macro is enabled and reads every cycle (see above), so the SRAM's
-  share is expected to be large even when the chip is idle.
+- **the SRAM macros' share**.
 
-Scenarios planned, each a short window of a gate-level simulation: idle after reset, the chip test with
-the Player speaking I2C while the Referee judges it, a heavy Referee program, UART host traffic, and
-every judge channel toggling at the fastest legal rate. No VCD exists yet. The job runs when a dispatch
-names the run and artifact that hold one.
+**What the SRAM's own model says about reading every cycle.** Both macros have `A_MEN` and `A_REN` tied
+high, so each reads on every clock edge, whether its engine is running or halted. The macro's liberty
+gives the energy per clock edge by mode ([`sram_power.py`](../tools/characterize/sram_power.py)):
+
+| Corner (macro liberty) | Read (pJ) | Write (pJ) | Enabled, no access (pJ) | Reading every cycle at 60 MHz, both macros |
+|---|---|---|---|---|
+| typical 1.20 V 25 C | 19.57 | 23.47 | 0 | 2.35 mW |
+| slow 1.08 V 125 C | 15.81 | 19.43 | 0 | 1.90 mW |
+| fast 1.32 V -55 C | 24.53 | 29.97 | 0 | 2.94 mW |
+
+These are the liberty model's figures for the macro alone, not a measurement. The wiring and the
+logic that drives the macro are not included. The VCD-based power job measures the whole chip, and
+gives the macros' real share per scenario. The model predicts no clock-edge energy with the read
+disabled, so a future design could stop reading while an engine is halted. That would need an RTL
+change; the frozen design keeps the reads.
+
+**The five scenarios**, each a window of 10,000 cycles (167 us at 60 MHz) taken once the scenario is in
+steady state:
+
+| Scenario | What runs | From |
+|---|---|---|
+| Idle | reset released, no image loaded, both engines halted, no host traffic | the start of every chip test (`start` in `test/test.py`) |
+| Player only | the Player shifts bytes out and in while the Referee stays halted | `player_full_duplex_with_crc` |
+| Referee only | the Referee judges edges that the testbench places on channels 0 and 1; the Player halted | `referee_oracle` (`setup_oracle.s`) |
+| Both | the Player speaks I2C at about 392 kHz and the Referee judges it | `referee_judges_player_i2c` |
+| Sustained high activity | all four judge channels and the engine inputs toggling at the fastest legal rate (each level held 5 cycles), both engines running, host traffic at 3 Mbaud | a new test; not written yet |
+
+How a VCD is to be produced (design; not implemented yet):
+
+- **Simulator and netlist:** Icarus Verilog 13 with the PDK's cell models at the run's PDK commit, on
+  the artifact's gate-level netlist. This is the set-up of the gate-level tests in `gds.yaml`, with the
+  flip-flops powered up at 0.
+- **Dump:** the value-change dump must cover the chip only, and only the window. The plan is a
+  testbench define that replaces `tb.v`'s whole-run FST dump with `$dumpvars(1, tb.user_project)`:
+  the flat netlist's own nets. A `$dumpon`/`$dumpoff` would be driven from the cocotb test at the
+  window's start and end. The OpenSTA scope is then `tb/user_project`.
+- **Where:** in `characterize.yaml`, as a job per scenario that uploads `vcd_<scenario>`. The power job
+  would then take the VCDs of the same run, so no run id or artifact name would be typed in by hand.
+- **Coverage:** `report_activity_annotation` counts the pins annotated from the VCD. Nets whose
+  activity comes from defaults are listed by name.
 
 ## What this does not cover
 
@@ -264,5 +374,6 @@ names the run and artifact that hold one.
 - **The SRAM's fast corner.** The flow timed the SRAM with its `fast_1p32V_m55C` liberty at the
   standard cells' -40 C corner: its `*_fast_*` pattern matched the only fast file the macro has. We
   reproduce the flow, so we do the same.
-- **Placement of named logic.** The GDS has no instance names, and the artifact has no DEF. Distances to
-  named logic are therefore equivalent wire lengths from the SPEF, not coordinates.
+- **Placement of named logic.** The GDS has no instance names, and the submission artifact has no DEF.
+  The distances on this page are equivalent wire lengths from the SPEF. Exact positions come from the
+  flow's DEF in the `flow_logs` job, for build B only.

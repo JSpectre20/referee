@@ -36,6 +36,16 @@ import sys
 from collections import Counter, defaultdict
 
 TOLERANCE_NS = 0.001
+ASSUMPTIONS = [
+    "constraints reconstructed: LibreLane 3.1.0 scripts/base.sdc (the run's FALLBACK_SDC; PNR_SDC_FILE and "
+    "SIGNOFF_SDC_FILE were null) with the run's resolved.json values",
+    "nominal RC only: the artifact's nom SPEF for all three corners, as in the flow; no min/max RC corners",
+    "liberty files fetched from IHP-Open-PDK at the run's PDK commit; SRAM liberty from the built commit's macro/",
+    "the fast corner times the SRAM with its fast_1p32V_m55C liberty, as the flow did (macro lib '*_fast_*')",
+    "input skew is the tile's only: from the tile's pins to the first flip-flops, inputs driven by the SDC's "
+    "buf_4 model; the Tiny Tapeout pads, input mux and chip-level routing are not in this layout and not measured",
+    "no silicon: every number is a prediction of the PDK's models",
+]
 OUTPUT_PINS = {"X", "Y", "Q", "Q_N", "L_HI", "L_LO", "GCLK"}
 LINE = re.compile(r"^\s*((?:-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?\s+)*)([\^v]\s+)?(\S.*?)\s*$")
 PIN = re.compile(r"^(\S+)/(\S+) \((\S+)\)$")
@@ -186,21 +196,29 @@ def declared_skews(cdir):
     return out
 
 
+class PadTable(dict):
+    errors = None
+
+
 def pad_table(cdir, sub):
-    """{(pad, inst): {'max': e, 'min': e}} from pads_<sub>/."""
-    res = defaultdict(dict)
+    """{(pad, inst): {'max': e, 'min': e}} from pads_<sub>/; unreadable files are listed in .errors."""
+    res = PadTable()
+    res.errors = []
     for f in sorted(glob.glob(os.path.join(cdir, sub, "*.rpt"))):
-        text = open(f).read()
-        ps = parse_paths(text)
-        if len(ps) != 1:
-            raise ValueError(f"{f}: {len(ps)} paths")
-        p = ps[0]
-        if p["input_delay_time"] is None or p["capture_clock_latency"] is None:
-            raise ValueError(f"{f}: no input delay or capture clock")
+        try:
+            ps = parse_paths(open(f).read())
+            if len(ps) != 1:
+                raise ValueError(f"{len(ps)} paths")
+            p = ps[0]
+            if p["input_delay_time"] is None or p["capture_clock_latency"] is None:
+                raise ValueError("no input delay or capture clock")
+        except Exception as e:
+            res.errors.append(f"{os.path.basename(f)}: {e}")
+            continue
         e = p["arrival"] - p["input_delay_time"] - p["capture_clock_latency"]
         kind = "max" if f.endswith("__max.rpt") else "min"
-        res[(p["start"], p["end"])][kind] = {"e": e, "pad_to_d": p["arrival"] - p["input_delay_time"],
-                                              "clock_latency": p["capture_clock_latency"]}
+        res.setdefault((p["start"], p["end"]), {})[kind] = {
+            "e": e, "pad_to_d": p["arrival"] - p["input_delay_time"], "clock_latency": p["capture_clock_latency"]}
     return res
 
 
@@ -231,29 +249,31 @@ def main(argv):
             stage[(pad, f["instance"])] = f["flop"]
             stage_name[f["instance"]] = f["flop"]
     skews = declared_skews(a.contracts)
-    summary = {"tolerance_ns": TOLERANCE_NS, "corners": {}, "assumptions": [
-        "constraints reconstructed: LibreLane 3.1.0 scripts/base.sdc (the run's FALLBACK_SDC; PNR_SDC_FILE and "
-        "SIGNOFF_SDC_FILE were null) with the run's resolved.json values",
-        "nominal RC only: the artifact's nom SPEF for all three corners, as in the flow; no min/max RC corners",
-        "liberty files fetched from IHP-Open-PDK at the run's PDK commit; SRAM liberty from the built commit's macro/",
-        "the fast corner times the SRAM with its fast_1p32V_m55C liberty, as the flow did (macro lib '*_fast_*')",
-        "no silicon: every number is a prediction of the PDK's models",
-    ]}
+    summary = {"tolerance_ns": TOLERANCE_NS, "corners": {}, "assumptions": ASSUMPTIONS,
+               "characterize_run": {"run_id": os.environ.get("GITHUB_RUN_ID"), "commit": os.environ.get("GITHUB_SHA")}}
     reproduced = True
     md = ["# Timing characterization: our OpenSTA run against the flow's signoff\n"]
     md.append(f"Agreement target: every worst slack within {TOLERANCE_NS * 1000:.0f} ps of the flow's metrics.\n")
     md.append("| Corner | Metric | Flow | Ours | Difference (ps) | Within 1 ps |")
     md.append("|---|---|---|---|---|---|")
+    # 1. the comparison first: it must survive any later parse problem
+    corners = []
     for cdir in a.corners:
-        ours = read_metrics_txt(os.path.join(cdir, "metrics.txt"))
-        corner = ours["corner"]
+        try:
+            ours = read_metrics_txt(os.path.join(cdir, "metrics.txt"))
+            corner = ours["corner"]
+        except Exception as e:
+            summary["corners"][cdir] = {"errors": [f"metrics.txt: {e!r}"]}
+            reproduced = False
+            continue
         flow = flow_metrics(a.metrics_csv, corner)
-        c = {"compare": {}, "ours": ours, "flow": flow}
+        c = {"compare": {}, "ours": ours, "flow": flow, "errors": []}
         for k, gate in COMPARED + [("timing__clock__fmax", False)]:
             if k not in flow or k not in ours or not isinstance(ours[k], float):
                 c["compare"][k] = {"flow": flow.get(k), "ours": ours.get(k), "diff_ps": None, "ok": False}
                 if gate:
                     reproduced = False
+                md.append(f"| {corner} | {k} | {flow.get(k)} | {ours.get(k)} | missing | **NO** |")
                 continue
             d = ours[k] - flow[k]
             ok = abs(d) <= TOLERANCE_NS if k != "timing__clock__fmax" else None
@@ -265,58 +285,8 @@ def main(argv):
             md.append(f"| {corner} | {k} | {flow[k]:.6f} | {ours[k]:.6f} | "
                       f"{'%.3f' % (d * 1000) if unit == 1000 else '%.4f MHz' % d} | "
                       f"{'-' if ok is None else ('yes' if ok else '**NO**')} |")
-        # annotation
-        ann = open(os.path.join(cdir, "annotation.rpt")).read()
-        c["parasitics"] = {"unannotated_drivers": [int(x) for x in re.findall(r"Found (\d+) unannotated drivers", ann)],
-                           "partially_annotated_drivers": [int(x) for x in re.findall(r"Found (\d+) partially unannotated drivers", ann)],
-                           "report_head": ann[:1500]}
-        # paths
-        for kind, f in (("setup", "setup.rpt"), ("hold", "hold.rpt")):
-            ps = parse_paths(open(os.path.join(cdir, f)).read())
-            c[f"worst_{kind}"] = [{"start": rtl(p["start"], nm), "end": rtl(p["end"], nm), "slack": p["slack"],
-                                   "depth": p["depth"], "cell_ns": round(p["cell_delay"], 4),
-                                   "wire_ns": round(p["wire_delay"], 4), "through_macro": p["through_macro"],
-                                   "start_block": nm.get(p["start"], ("", p["start_kind"]))[1],
-                                   "end_block": nm.get(p["end"].split("/")[0], ("", p["end_kind"]))[1]}
-                                  for p in ps]
-        under = parse_end(open(os.path.join(cdir, "hold_under_0p3.rpt")).read())
-        kinds = Counter()
-        for ep, s in under:
-            inst = ep.split("/")[0]
-            kinds["register" if inst in nm else "macro pin" if "u_sram" in inst else "output port" if "/" not in ep
-                  else "other"] += 1
-        c["hold_under_0p3"] = {"count": len(under), "by_kind": dict(kinds),
-                               "endpoints": [(rtl(e, nm), s) for e, s in under[:200]]}
-        # settling budget of each first-stage flip-flop (setup slack to its readers)
-        fs, cur = {}, None
-        for line in open(os.path.join(cdir, "first_stage_setup.rpt")).read().splitlines():
-            m = re.match(r"^### from (\S+)", line)
-            if m:
-                cur = m.group(1)
-                continue
-            for ep, sl in parse_end(line):
-                key = stage_name.get(cur, rtl(cur, nm))
-                fs.setdefault(key, []).append((rtl(ep, nm), sl))
-        c["first_stage_setup_slack"] = {k: {"min_ns": min(s for _, s in v), "paths": v} for k, v in fs.items()}
-        # pad skew
-        pad = {}
-        for sub in ("pads_flow", "pads_nominal"):
-            t = pad_table(cdir, sub)
-            rows = {f"{p} -> {stage.get((p, i), rtl(i, nm))}": {
-                "e_min_ns": v["min"]["e"], "e_max_ns": v["max"]["e"],
-                "pad_to_d_ns": [v["min"]["pad_to_d"], v["max"]["pad_to_d"]],
-                "clock_latency_ns": [v["min"]["clock_latency"], v["max"]["clock_latency"]]}
-                for (p, i), v in sorted(t.items())}
-            judged = [v for (p, i), v in t.items() if re.fullmatch(r"ui_in\[[4-7]\]", p)
-                      and "u_edge.s1" in stage.get((p, i), "")]
-            uio_judge = [v for (p, i), v in t.items() if "u_edge.s1" in stage.get((p, i), "")]
-            engine = [v for (p, i), v in t.items() if "sync1" in stage.get((p, i), "")]
-            pad[sub] = {"paths": rows,
-                        "spread_ns": {"judge_channels_default_mux": spread(judged),
-                                      "judge_channels_any_source": spread(uio_judge),
-                                      "engine_inputs": spread(engine)}}
-        c["pad_skew"] = pad
         summary["corners"][corner] = c
+        corners.append((corner, cdir, c))
     summary["reproduced"] = reproduced
     summary["declared_bus_skew_ns"] = {"min": min(skews.values()) if skews else None,
                                        "max": max(skews.values()) if skews else None, "contracts": len(skews)}
@@ -324,36 +294,148 @@ def main(argv):
         summary["inputs"] = json.load(open(a.inputs))
     if a.versions:
         summary["tools"] = open(a.versions).read().strip().splitlines()
+    os.makedirs(a.out, exist_ok=True)
+
+    def write():
+        json.dump(summary, open(os.path.join(a.out, "summary.json"), "w"), indent=1, default=str)
+        open(os.path.join(a.out, "sta.md"), "w").write("\n".join(md) + "\n")
+
+    write()
+
+    # 2. the analyses, each on its own: a report that cannot be read is recorded, not fatal
+    def section(c, name, fn):
+        try:
+            c[name] = fn()
+        except Exception as e:
+            c["errors"].append(f"{name}: {e!r}")
+
+    def worst(cdir, f):
+        ps = parse_paths(open(os.path.join(cdir, f)).read())
+        if not ps:
+            raise ValueError(f"no path read from {f}")
+        return [{"start": rtl(p["start"], nm), "end": rtl(p["end"], nm), "slack": p["slack"],
+                 "depth": p["depth"], "cell_ns": round(p["cell_delay"], 4),
+                 "wire_ns": round(p["wire_delay"], 4), "through_macro": p["through_macro"],
+                 "start_block": nm.get(p["start"], ("", p["start_kind"]))[1],
+                 "end_block": nm.get(p["end"].split("/")[0], ("", p["end_kind"]))[1]}
+                for p in ps]
+
+    def parasitics(cdir):
+        ann = open(os.path.join(cdir, "annotation.rpt")).read()
+        return {"unannotated_drivers": [int(x) for x in re.findall(r"Found (\d+) unannotated drivers", ann)],
+                "partially_annotated_drivers": [int(x) for x in re.findall(r"Found (\d+) partially unannotated drivers", ann)],
+                "report_head": ann[:1500]}
+
+    def hold_under(cdir):
+        under = parse_end(open(os.path.join(cdir, "hold_under_0p3.rpt")).read())
+        kinds = Counter()
+        for ep, _ in under:
+            inst = ep.split("/")[0]
+            kinds["register" if inst in nm else "macro pin" if "u_sram" in inst else "output port" if "/" not in ep
+                  else "other"] += 1
+        return {"count": len(under), "by_kind": dict(kinds), "endpoints": [(rtl(e, nm), s) for e, s in under[:200]]}
+
+    def first_stage(cdir):
+        fs, cur = {}, None
+        for line in open(os.path.join(cdir, "first_stage_setup.rpt")).read().splitlines():
+            m = re.match(r"^### from (\S+)", line)
+            if m:
+                cur = m.group(1)
+                continue
+            for ep, sl in parse_end(line):
+                fs.setdefault(stage_name.get(cur, rtl(cur, nm)), []).append((rtl(ep, nm), sl))
+        return {k: {"min_ns": min(x for _, x in v), "paths": v} for k, v in fs.items()}
+
+    def sram(cdir):
+        """### <engine> <what> <setup|hold> blocks of sram.rpt: the worst slack of each."""
+        out, cur = {}, None
+        for line in open(os.path.join(cdir, "sram.rpt")).read().splitlines():
+            m = re.match(r"^### (\S+) (\S+) (setup|hold)", line)
+            if m:
+                cur = f"{m.group(1)} {m.group(2)} {m.group(3)}"
+                out[cur] = None
+                continue
+            for ep, sl in parse_end(line):
+                if cur and (out[cur] is None or sl < out[cur]["slack"]):
+                    out[cur] = {"slack": sl, "endpoint": rtl(ep, nm)}
+        return out
+
+    def pad_skew(cdir):
+        pad = {}
+        for sub in ("pads_flow", "pads_nominal"):
+            t = pad_table(cdir, sub)
+            rows = {f"{p} -> {stage.get((p, i), rtl(i, nm))}": {
+                "e_min_ns": v["min"]["e"], "e_max_ns": v["max"]["e"],
+                "pad_to_d_ns": [v["min"]["pad_to_d"], v["max"]["pad_to_d"]],
+                "clock_latency_ns": [v["min"]["clock_latency"], v["max"]["clock_latency"]]}
+                for (p, i), v in sorted(t.items()) if "min" in v and "max" in v}
+            full = [v for v in t.values() if "min" in v and "max" in v]
+            judged = [v for (p, i), v in t.items() if v in full and re.fullmatch(r"ui_in\[[4-7]\]", p)
+                      and "u_edge.s1" in stage.get((p, i), "")]
+            uio_judge = [v for (p, i), v in t.items() if v in full and "u_edge.s1" in stage.get((p, i), "")]
+            engine = [v for (p, i), v in t.items() if v in full and "sync1" in stage.get((p, i), "")]
+            pad[sub] = {"paths": rows, "unreadable": t.errors,
+                        "spread_ns": {"judge_channels_default_mux": spread(judged),
+                                      "judge_channels_any_source": spread(uio_judge),
+                                      "engine_inputs": spread(engine)}}
+        return pad
+
+    for corner, cdir, c in corners:
+        section(c, "parasitics", lambda: parasitics(cdir))
+        section(c, "worst_setup", lambda: worst(cdir, "setup.rpt"))
+        section(c, "worst_hold", lambda: worst(cdir, "hold.rpt"))
+        section(c, "hold_under_0p3", lambda: hold_under(cdir))
+        section(c, "first_stage_setup_slack", lambda: first_stage(cdir))
+        section(c, "sram_paths", lambda: sram(cdir))
+        section(c, "pad_skew", lambda: pad_skew(cdir))
+
     md.append(f"\n**Reproduced within 1 ps: {'yes' if reproduced else 'NO'}.**\n")
     md.append("## Input skew against the premises\n")
     md.append(f"Declared bus skew in the contracts: {summary['declared_bus_skew_ns']} (ns). The RTL timestamp proof "
-              "assumes zero skew between pins.\n")
+              "assumes zero skew between pins. Measured here: the tile only, from its pins to the first flip-flops "
+              "(the Tiny Tapeout pads, input mux and chip routing are not in this layout).\n")
     md.append("| Corner | Analysis | Judge channels, default mux (ns) | Judge channels, any source (ns) | Engine inputs (ns) |")
     md.append("|---|---|---|---|---|")
-    for corner, c in summary["corners"].items():
+
+    def f4(x):
+        return "-" if x is None else f"{x:.4f}"
+
+    for corner, _, c in corners:
         for sub in ("pads_flow", "pads_nominal"):
-            s = c["pad_skew"][sub]["spread_ns"]
-            f = lambda x: "-" if x is None else f"{x:.4f}"
+            sp = c.get("pad_skew", {}).get(sub, {}).get("spread_ns")
+            if sp is None:
+                md.append(f"| {corner} | {sub} | unreadable | | |")
+                continue
             md.append(f"| {corner} | {'flow derate 5%' if sub == 'pads_flow' else 'no derate'} | "
-                      f"{f(s['judge_channels_default_mux'])} | {f(s['judge_channels_any_source'])} | {f(s['engine_inputs'])} |")
-    for corner, c in summary["corners"].items():
+                      f"{f4(sp['judge_channels_default_mux'])} | {f4(sp['judge_channels_any_source'])} | {f4(sp['engine_inputs'])} |")
+    md.append("\n## SRAM paths, worst slack per engine (ns)\n")
+    md.append("| Corner | Path | Worst slack | Endpoint |")
+    md.append("|---|---|---|---|")
+    for corner, _, c in corners:
+        for k, v in (c.get("sram_paths") or {}).items():
+            md.append(f"| {corner} | {k} | {'-' if v is None else f4(v['slack'])} | {'' if v is None else v['endpoint']} |")
+    for corner, _, c in corners:
         md.append(f"\n## {corner}\n")
+        if c["errors"]:
+            md.append("Reports that could not be read: " + "; ".join(c["errors"]) + "\n")
         for kind in ("setup", "hold"):
+            if f"worst_{kind}" not in c:
+                continue
             md.append(f"### The 20 worst {kind} endpoints\n")
             md.append("| Slack (ns) | From | To | Depth | Cell / wire (ns) | Macro |")
             md.append("|---|---|---|---|---|---|")
             for p in c[f"worst_{kind}"]:
                 md.append(f"| {p['slack']:.4f} | {p['start']} | {p['end']} | {p['depth']} | {p['cell_ns']} / {p['wire_ns']} | "
                           f"{'yes' if p['through_macro'] else ''} |")
-        h = c["hold_under_0p3"]
-        md.append(f"\nEndpoints with hold slack under 0.3 ns: {h['count']} ({h['by_kind']}).\n")
-        md.append("First-stage flip-flops, worst setup slack to their readers (the settling time a metastable "
-                  "sample has beyond the nominal clock-to-Q; no MTBF is derived from it):\n")
-        for k, v in sorted(c["first_stage_setup_slack"].items()):
-            md.append(f"- {k}: {v['min_ns']:.4f} ns")
-    os.makedirs(a.out, exist_ok=True)
-    json.dump(summary, open(os.path.join(a.out, "summary.json"), "w"), indent=1, default=str)
-    open(os.path.join(a.out, "sta.md"), "w").write("\n".join(md) + "\n")
+        if "hold_under_0p3" in c:
+            h = c["hold_under_0p3"]
+            md.append(f"\nEndpoints with hold slack under 0.3 ns: {h['count']} ({h['by_kind']}).\n")
+        if "first_stage_setup_slack" in c:
+            md.append("First-stage flip-flops, worst setup slack to their readers (the settling time a metastable "
+                      "sample has beyond the nominal clock-to-Q; no MTBF is derived from it):\n")
+            for k, v in sorted(c["first_stage_setup_slack"].items()):
+                md.append(f"- {k}: {v['min_ns']:.4f} ns")
+    write()
     print(f"reproduced within {TOLERANCE_NS * 1000:.0f} ps: {reproduced}")
     return 0 if reproduced else 1
 

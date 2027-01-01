@@ -12,7 +12,7 @@
 #   CHAR_SDC      the SDC the flow used (LibreLane's scripts/base.sdc, same version)
 #   CHAR_NETLIST  the artifact's gate-level netlist
 #   CHAR_SPEF     the artifact's nominal SPEF
-#   CHAR_PADS     a Tcl file from sta_pads.py: `set ::char_pads {{pad instance} ...}`
+#   CHAR_PADS     a Tcl file from `sta_env.py pads`: `set ::char_pads {{pad instance} ...}`
 #   CHAR_OUT      the output directory
 #
 # Writes in CHAR_OUT:
@@ -28,6 +28,9 @@
 #                       every asynchronous reset pin is tied off)
 #   checks.rpt          check_setup (unconstrained endpoints, loops, generated clocks)
 #   power.rpt           report_power with no activity file (the flow's premise)
+#   sram.rpt, sram_paths.rpt  per engine: worst setup / hold into the macro (address,
+#                       write data, write enable) and from its read data; the worst
+#                       address and read-data paths in full
 #   first_stage_setup.rpt  each first-stage flip-flop to its readers, setup slack
 #   pads_flow/<pad>__<inst>__{max,min}.rpt     each input pad to each first-stage
 #   pads_nominal/<pad>__<inst>__{max,min}.rpt  flip-flop it reaches: with the flow's
@@ -42,16 +45,20 @@ file mkdir [out pads_nominal]
 # --- the flow's metrics, with the flow's commands ------------------------------------------
 set m [open [out metrics.txt] w]
 puts $m "corner $corner"
-puts $m "timing__setup__ws [worst_slack -max]"
-puts $m "timing__hold__ws [worst_slack -min]"
-puts $m "timing__setup__tns [total_negative_slack -max]"
-puts $m "timing__hold__tns [total_negative_slack -min]"
-puts $m "clock__skew__worst_setup [worst_clock_skew -setup]"
-puts $m "clock__skew__worst_hold [worst_clock_skew -hold]"
-foreach clock [all_clocks] {
-    set p [sta::find_clk_min_period $clock 0]
-    if { $p == 0.0 } { set f inf } else { set f [expr {1.0e-6 / $p}] }
-    puts $m "timing__clock__fmax $f"
+# each metric on its own: an error is written as the value, and the rest still runs
+proc metric {m name body} {
+    if { [catch {uplevel 1 $body} v] } { set v "ERROR {$v}" }
+    puts $m "$name $v"
+}
+metric $m timing__setup__ws { worst_slack -max }
+metric $m timing__hold__ws { worst_slack -min }
+metric $m timing__setup__tns { total_negative_slack -max }
+metric $m timing__hold__tns { total_negative_slack -min }
+metric $m clock__skew__worst_setup { worst_clock_skew -setup }
+metric $m clock__skew__worst_hold { worst_clock_skew -hold }
+metric $m timing__clock__fmax {
+    set p [sta::find_clk_min_period [lindex [all_clocks] 0] 0]
+    expr { $p == 0.0 ? "inf" : 1.0e-6 / $p }
 }
 # reg-to-reg worst slacks as corner.tcl computes them: a start or end pin with no
 # net (a port) makes the path an I/O path
@@ -59,7 +66,7 @@ proc io_or_reg {pin} {
     if { "[get_nets -of_object $pin]" == "NULL" } { return io }
     return reg
 }
-foreach {delay key} {min hold max setup} {
+proc r2r {delay} {
     set worst 1e30
     foreach path [find_timing_paths -unique_paths_to_endpoint -path_delay $delay -sort_by_slack \
                       -group_path_count 999999999 -slack_max 1e30] {
@@ -69,11 +76,13 @@ foreach {delay key} {min hold max setup} {
             if { $s < $worst } { set worst $s }
         }
     }
-    puts $m "timing__${key}_r2r__ws $worst"
+    return $worst
 }
-puts $m "design__max_slew_violation__count [sta::max_slew_violation_count]"
-puts $m "design__max_fanout_violation__count [sta::max_fanout_violation_count]"
-puts $m "design__max_cap_violation__count [sta::max_capacitance_violation_count]"
+metric $m timing__hold_r2r__ws { r2r min }
+metric $m timing__setup_r2r__ws { r2r max }
+metric $m design__max_slew_violation__count { sta::max_slew_violation_count }
+metric $m design__max_fanout_violation__count { sta::max_fanout_violation_count }
+metric $m design__max_cap_violation__count { sta::max_capacitance_violation_count }
 # vectorless power (corner.tcl: sta::design_power of the corner's scene)
 if { [catch {
     if { [llength [info commands sta::scenes]] } {
@@ -107,8 +116,8 @@ to_file hold.rpt {
 to_file hold_under_0p3.rpt {
     report_checks -path_delay min -sort_by_slack -slack_max 0.3 -group_path_count 100000 -format end -digits 4
 }
-set inputs [get_ports {ui_in* uio_in* rst_n ena}]
 to_file io.rpt {
+    set inputs [get_ports {ui_in* uio_in* rst_n ena}]
     puts "### from the input pads, setup"
     report_checks -from $inputs -path_delay max -sort_by_slack -group_path_count 10 -format end -digits 4
     puts "### from the input pads, hold"
@@ -118,11 +127,11 @@ to_file io.rpt {
     puts "### to the output pads, hold"
     report_checks -to [all_outputs] -path_delay min -sort_by_slack -group_path_count 10 -format end -digits 4
 }
-set rst_s_q {}
-foreach pin [get_pins -of_objects [get_nets rst_s]] {
-    if { [get_property $pin direction] == "output" } { lappend rst_s_q $pin }
-}
 to_file reset.rpt {
+    set rst_s_q {}
+    foreach pin [get_pins -of_objects [get_nets rst_s]] {
+        if { [get_property $pin direction] == "output" } { lappend rst_s_q $pin }
+    }
     puts "### rst_n to the first reset flip-flop"
     report_checks -from [get_ports rst_n] -path_delay min_max -format full_clock_expanded -digits 4
     puts "### the synchronized reset rst_s to its loads: worst setup and hold"
@@ -133,8 +142,38 @@ to_file reset.rpt {
 }
 to_file power.rpt { report_power -digits 6 }
 
+# --- the SRAM macros: address / data / control into each macro, and its read data out -----------
+# "### <engine> <what> <setup|hold>" headers, then -format end lines (sta_report.py reads them)
+to_file sram.rpt {
+    foreach {eng inst} {engine0 u_sys.u_eng0.u_pmem.u_sram engine1 u_sys.u_eng1.u_pmem.u_sram} {
+        foreach {what pins} {address A_ADDR* write_data A_DIN* write_enable A_WEN} {
+            foreach {delay kind} {max setup min hold} {
+                puts "### $eng to_$what $kind"
+                report_checks -to [get_pins $inst/$pins] -path_delay $delay -sort_by_slack \
+                    -group_path_count 20 -endpoint_path_count 1 -format end -digits 4
+            }
+        }
+        foreach {delay kind} {max setup min hold} {
+            puts "### $eng from_read_data $kind"
+            report_checks -from [get_cells $inst] -path_delay $delay -sort_by_slack \
+                -group_path_count 20 -endpoint_path_count 1 -format end -digits 4
+        }
+    }
+}
+to_file sram_paths.rpt {
+    foreach inst {u_sys.u_eng0.u_pmem.u_sram u_sys.u_eng1.u_pmem.u_sram} {
+        report_checks -to [get_pins $inst/A_ADDR*] -path_delay max -format full_clock_expanded \
+            -fields {slew cap input net fanout} -digits 4
+        report_checks -from [get_cells $inst] -path_delay max -format full_clock_expanded \
+            -fields {slew cap input net fanout} -digits 4
+    }
+}
+
 # --- each input pad to each first-stage flip-flop ----------------------------------------------
-source $::env(CHAR_PADS)
+if { [catch { source $::env(CHAR_PADS) } err] } {
+    puts "ERROR reading CHAR_PADS: $err"
+    set ::char_pads {}
+}
 proc pad_reports {dir} {
     foreach pair $::char_pads {
         lassign $pair pad inst
@@ -149,7 +188,7 @@ proc pad_reports {dir} {
         }
     }
 }
-pad_reports pads_flow
+if { [catch { pad_reports pads_flow } err] } { puts "ERROR in pads_flow: $err" }
 # from each first-stage flip-flop to its readers: the setup slack is the time a
 # metastable first stage has to settle beyond the nominal clock-to-Q (no MTBF is
 # derived from it: that needs the flop's characterized resolution constants)
@@ -165,6 +204,5 @@ to_file first_stage_setup.rpt {
             -endpoint_path_count 1 -format end -digits 4
     }
 }
-unset_timing_derate
-pad_reports pads_nominal
+if { [catch { unset_timing_derate; pad_reports pads_nominal } err] } { puts "ERROR in pads_nominal: $err" }
 puts "sta.tcl: $corner done"
