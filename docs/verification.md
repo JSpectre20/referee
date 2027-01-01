@@ -15,7 +15,7 @@ or weak evidence, the netlist-equivalence steps, the layout sign-off and the CI 
 1 January 2027. The [evidence chain](evidence-chain.md) shows how the links connect, from a datasheet's
 timing table to a verdict.
 
-**Levels**, as in the README's [claim ledger](../README.md#claim-ledger), plus one:
+**Levels**, as in the README's [claim ledger](../README.md#claim-ledger), plus **checked** and **assumed**:
 
 - **proved**: formal, for every input within the stated premises (unbounded unless the row says
   bounded);
