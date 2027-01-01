@@ -483,7 +483,9 @@ class Program:
             x, y = self._ref(r.frm, ev, start=True), self._ref(r.to, ev)
             for k, cond in enumerate(r.conds):
                 # One JUDGE answers "A before B" (PASS) and "B before A" (VIOLATION): don't ask twice
-                this = (self._ref(cond.a, ev), self._ref(cond.b, ev), cond.a.level, cond.b.level, cond.kind, cond.time)
+                # On a rise, any and rise read the same timestamp. Their electrical
+                # bounds can still differ, so reuse requires the declared endpoints.
+                this = (self._ref(cond.a, ev), self._ref(cond.b, ev), cond.a.end(), cond.b.end(), cond.kind, cond.time)
                 back = (this[1], this[0], this[3], this[2], "min", "0ns")
                 if regs.get("J") == this:
                     leave("jnc")

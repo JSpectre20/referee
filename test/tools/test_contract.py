@@ -754,3 +754,34 @@ def test_only_rules_for_every_level_promise_the_speed():
         p = C.Program(C.Contract(base + f"  hi2: {{from: A rise, to: A fall, min: 5us, {extra}}}\n"))
         for v in p.cert.get("speed", []):
             assert v["line"] != "A" or v["limit_ns"] <= 200, (extra, v)  # never the 5 us of the conditional rule
+
+
+@pytest.mark.parametrize("size", [112, 512])
+@pytest.mark.parametrize("distance", [66, 70, 77, 78, 81])
+def test_gates_same_registers_different_electrical_limits(size, distance):
+    """B any and B rise read the same stamp here, but B fall can be much slower."""
+    text = """
+name: repeated condition
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  A: {rise: scope 5ns, fall: scope 5ns}
+  B: {rise: scope 5ns, fall: scope 200ns}
+rules:
+  outer: {from: A rise, to: B rise, min: 500ns, when: [A rise -> B any at least 1us]}
+  inner: {from: A rise, to: B rise, max: 900ns, when: [A rise -> B rise at least 1us]}
+"""
+    prog = C.Program(C.Contract(text), words=size)
+    bus = Bus(random.Random(1), prog)
+    bus.period = 1/F
+    for ln, n in [("A", 80), ("B", 160), ("A", 300), ("B", 300+distance)]:
+        t = n/F
+        bus.edges.append({"line": ln, "dir": "fall" if n < 300 else "rise",
+                          "first": t, "last": t, "30": t, "70": t, "pad": t})
+    wave = bus.samples()
+    facts = oracle(prog, bus)
+    assert ("inner", "VIOL") in [(f["r"].name, v) for f, v in promised(prog, bus, facts)]
+    answers, lost = run(prog, bus, wave)
+    assert lost == 0
+    assert missing(prog, bus, facts, answers)[0] == []
+    assert wrong(prog, facts, answers) == []
+    assert (1, distance, "VIOL") in [v[:3] for v in answers]
