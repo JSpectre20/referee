@@ -3,7 +3,7 @@
 This page follows one timing rule from the table in a datasheet to a verdict on a real bus, link by
 link. For each link it says what is claimed, at what level, which evidence supports it, the command or
 CI run that checks it again, and what is not covered. Status: 1 January 2027. The
-[verification inventory](verification.md) lists every check on its own, one row each.
+[traceability matrix](verification.md) traces each requirement to its evidence, gaps and exclusions.
 
 The levels are the ones in the README's [claim ledger](../README.md#claim-ledger): **proved** (formal,
 unbounded unless stated), **tested** (simulation, gate-level simulation or sign-off of the hardened

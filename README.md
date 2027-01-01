@@ -290,7 +290,7 @@ python3 tools/referee_host.py --port /dev/ttyUSB0 stats 0
 | Path | What |
 | --- | --- |
 | [`docs/writeup.md`](docs/writeup.md) | the write-up: the idea, what is proved, verification, bug ledger, reviews, how AI was used (section 10), history, related work, plan |
-| [`docs/verification.md`](docs/verification.md) | every check the project has: proofs, CI workflows, test suites, oracles and negative controls, each with its scope, rerun command, latest evidence and level |
+| [`docs/verification.md`](docs/verification.md) | requirements to evidence: each requirement the project claims, with its proofs, assertions, tests, CI runs, mutations and negative controls, coverage gaps and exclusions |
 | [`docs/evidence-chain.md`](docs/evidence-chain.md) | the evidence chain from a datasheet's timing table to a verdict: each link's claim, level, rerun command and gaps |
 | [`docs/freeze.md`](docs/freeze.md) | the freeze record: the frozen RTL, the submission build, their hashes and evidence |
 | [`docs/heldout-procedure.md`](docs/heldout-procedure.md) | how the held-out draw on 5 January is run and recorded |
