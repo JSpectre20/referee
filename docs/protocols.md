@@ -33,6 +33,9 @@ everything on this page.
 | DYNAMIXEL Protocol 2.0 controller, PING and status reply (half duplex) | [`dynamixel.s`](../firmware/protocols/dynamixel.s), 53 words | [`dynamixel.yaml`](../contracts/dynamixel.yaml), 5 rules | sigrok `uart`; a servo model and packet decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | FlexRay static frame, 2.5 Mbit/s, transmit | [`flexray_tx.s`](../firmware/protocols/flexray_tx.s), 89 words | [`flexray.yaml`](../contracts/flexray.yaml), 6 rules | sigrok `flexray`; a decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 | VGA 800x600 at 60 Hz sync (sync timing only, no video) | [`vga_sync.s`](../firmware/protocols/vga_sync.s), 42 words | [`vga_hsync.yaml`](../contracts/vga_hsync.yaml), 4 rules, and [`vga_vsync.yaml`](../contracts/vga_vsync.yaml), 3 rules | a decoder in the test (no sigrok decoder) | reference model; chip RTL with both engines at work. No hardware yet |
+| IO-Link (SDCI) master port, COM3: wake-up, M-sequence, device reply | [`io_link.s`](../firmware/protocols/io_link.s), 95 words | [`io_link.yaml`](../contracts/io_link.yaml), 11 rules | sigrok `uart`; a device model in the test | reference model; chip RTL with both engines at work. No hardware yet |
+| Commodore serial bus, controller and talker | [`cbm_iec.s`](../firmware/protocols/cbm_iec.s), 96 words | [`cbm_iec.yaml`](../contracts/cbm_iec.yaml), 5 rules, and [`cbm_iec_eoi.yaml`](../contracts/cbm_iec_eoi.yaml), 4 rules | sigrok `iec`; a drive model in the test | reference model; chip RTL with both engines at work. No hardware yet |
+| IRIG-G time code generator, DC level shift | [`irig_g_tx.s`](../firmware/protocols/irig_g_tx.s), 45 words | [`irig_g.yaml`](../contracts/irig_g.yaml), 8 rules | decoder in the test | reference model; chip RTL with both engines at work. No hardware yet |
 
 ## CAN
 
@@ -539,3 +542,93 @@ only a gross error is accused; its low time is confirmed. [`vga_vsync.yaml`](../
 four lines are confirmed; its low time (624 lines, 16.5 ms) is beyond the chip's bounds, so only "at least 130 us"
 is judged. The test's decoder counts lines and pixels.
 
+## IO-Link master port, COM3
+
+`firmware/protocols/io_link.s` is one master port of IO-Link, the point-to-point link to industrial sensors
+([Interface and System Specification 1.1.3](https://io-link.com/fileadmin/user_upload/Downloads/Package_2020/IOL-Interface-Spec_10002_V113_Jun19.pdf)),
+at COM3, 230.4 kbit/s. uio0 TX and uio1 DIR, push-pull, go to a master transceiver; uio4 reads C/Q back. It sends the
+80 µs wake-up pulse, waits TREN and TDMT, sends an M-sequence the host built (MC, CKT with its 6-bit checksum, data),
+releases the line at the end of the last stop bit and reads the device's answer, checking parity and stop bits. A bit is
+260.42 clocks: the program alternates 260 and 261. COM1 and COM2, cyclic timing, the retry strategy and the checksum are the
+host's or not done. Start the Player first.
+
+`contracts/io_link.yaml` judges C/Q and DIR. The device's response time tA, 1 to 10 bits, runs from the *end* of the
+master's last stop bit, and that instant has no edge on C/Q when the octet ends in ones. The program marks it with DIR's
+fall; a test checks that for twelve endings, and replies from 0.85 to 11.5 bits are judged against the wire. The
+contract allows the release to be up to 1/16 bit late, so it never blames a device for the port's delay. The price is what a
+PASS certifies: at least 15/16 bit and at most 10 1/16 bits, where the standard says 1 and 10. The port itself must be
+checked first: one that lets go *early* after an octet ending in ones is seen by nobody, and a legal late reply is then
+blamed. The wake-up pulse (75 to 85 µs) and tA are the standard's limits. **The pulse is judged only when C/Q rests at 0 V.**
+When the device's switching output holds the line at 24 V the pulse goes the other way, no rule measures it, and the counters
+of `wake_min` stay at zero. The limits on pauses (t1, t2) are derived: no legal message shows a high level
+longer than ten (twelve) bits; a shorter pause hides behind an octet that ends in zeros. A legal bit lies inside the chip's own
+uncertainty of the master's 0.1 % rate limit, so that rule answers CAN'T TELL when all is well and accuses from about 1.2 %.
+A device whose clock is 2 % fast and that aims at 1.05 bits answers after 0.81 bits on the wire, and is accused: rightly.
+
+| Fault | Referee | Decoder or device only | Nobody |
+|---|---|---|---|
+| wake-up pulse outside 75 to 85 µs, line resting at 0 V | yes | | |
+| the same, line held at 24 V by the device | | yes (it does not wake up) | |
+| reply earlier than 15/16 bit or later than 10 1/16 bits | yes outside the measurement guard band, otherwise CAN'T TELL is possible | | |
+| reply between 15/16 and 1 bit, or between 10 and 10 1/16 bits | sometimes, depending on the port's release | | otherwise |
+| master's bit off by more than 1.2 % | yes | | |
+| release early or late, last octet with parity 0 | yes | | |
+| release early or late, last octet with parity 1 | | | yes |
+| pause too long inside a message | only after an octet ending in ones | | after other octets |
+| parity, stop bit, checksum, wrong octet | | yes | |
+
+## Commodore serial bus, controller and talker
+
+`firmware/protocols/cbm_iec.s` drives the serial bus of the Commodore 64
+([Programmer's Reference Guide](https://www.zimmers.net/cbmpics/cbm/c64/c64prg.txt), pages 363 to 366): ATN (uio0), CLK
+(uio1) and DATA (uio4), open drain. It sends commands under ATN (LISTEN, SECOND, UNLISTEN) and data bytes, waits for the
+listener as long as it likes, signals the last byte by staying silent (EOI), takes the listener's answer, and reports a missing
+device or handshake after 1 ms. Not done: the TALK turnaround and the controller as listener, SRQ, fast loaders. Either
+engine may start first.
+
+Two contracts, two passes. `contracts/cbm_iec.yaml`: bit set-up and data valid (20 µs), handshake to ATN release (20 µs)
+and the 200 µs a listener must wait before it answers an EOI. `contracts/cbm_iec_eoi.yaml`: that answer's 60 µs, the
+talker's 60 µs to go on, and the clock's low time. All limits are the guide's; the edge rates are our fixture's. Set-up time is not judged where
+the guide lets a *listener* move DATA just before CLK rises (its late answer to ATN): early versions of these rules
+accused a legal drive there, and the tests keep both cases.
+
+**The EOI answer is held to the general minimum of 60 µs.** Note 5 of the guide's table asks 80 µs of an *external* listener,
+such as a drive. The wires do not say who listens, so an answer of 61 or 70 µs passes here although it is too short for a
+drive. For a bus where every listener is external, change `Tei` to 80 µs.
+
+**The handshake before ATN's release (`Tr`) is judged when it can be seen.** A listener that answers while the talker still
+holds a last zero bit makes no edge on DATA; `Tr` then gives no answer. `Tr_clk` covers part of that case: less than 20 µs
+between the last clock and ATN's release is a violation whatever DATA shows. Its PASS does not say that `Tr` was kept.
+
+| Fault | Referee | Decoder or drive only | Nobody |
+|---|---|---|---|
+| set-up, data valid, EOI answer (against 60 µs) or return too short or long | yes | | |
+| ATN released under 20 µs after a handshake that has an edge, or after the last clock | yes | | |
+| the same after a handshake without an edge, 20 µs or more after the last clock | | | yes |
+| an external listener's EOI answer of 60 to under 80 µs | | | yes |
+| silence over 200 µs that is not an EOI | | yes (the drive answers it as one) | |
+| under 100 µs between bytes | | yes | |
+| wrong bit order or byte; DATA moving while CLK is high | | yes | |
+| no device, no handshake, no EOI answer | | yes (the Player's OUT 1 and 2) | |
+| EOI answer longer than 95 µs, then a slow talker | | yes | |
+
+## IRIG-G time code generator
+
+`firmware/protocols/irig_g_tx.s` generates IRIG-G in its DC level shift form
+([IRIG Standard 200-04](https://www.richardhess.com/manuals/IRIG_Timecode/IRIG_TIMECODE_200-04_TT-45.pdf), 6.6): 100 marks in 10 ms,
+one every 100 µs, 20, 50 or 80 µs long for a zero, a one and a position mark. The host sends the BCD date and control
+bits, 19 bytes a frame; the Player adds the position marks and joins frames without a gap. The time in the standard's own
+Figure 6-5 comes out mark for mark, with no jitter in the model. No modulated form, no synchronization to a clock. Start the
+Player first.
+
+`contracts/irig_g.yaml` judges the lengths. **The standard gives them no tolerance**: what it limits (Table C-1: 20 ns of
+rise time and of jitter between leading edges) the chip cannot measure, because two rising edges share one timestamp. The
+limits here, 1 µs around each nominal length, are our fixture's, so a VIOLATION means "more than 1 µs off", not
+"outside IRIG 200".
+
+| Fault | Referee | Decoder only | Nobody |
+|---|---|---|---|
+| a mark or gap more than 1 µs from every legal length | yes | | |
+| mark in the wrong place, index marker set, digit above 9, cut frame | | yes | |
+| the grid drifting, leading edges off by more than one clock from the capture's first mark, also at a frame boundary | | yes | |
+| a wrong but well-formed time; jitter below one clock (16.7 ns) | | | yes |

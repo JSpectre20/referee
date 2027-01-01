@@ -724,8 +724,8 @@ def test_the_start_orders_in_the_index_blind_no_line():
             pull |= 1  # (their line rests high)
         if p["id"] == "usb_ls":
             pull |= 2  # (idle J: D- high)
-        if p["id"] == "dynamixel":
-            pull |= 16  # (the bus on uio4 rests high: its pull-up)
+        if p["id"] in ("dynamixel", "io_link"):
+            pull |= 16  # (the bus on uio4 rests high: its pull-up; IO-Link: C/Q at its idle level)
         for order in host.START_ORDERS:
             m = Model()
             glob = refasm.global_image(pins, mux)
@@ -751,4 +751,4 @@ def test_the_start_orders_in_the_index_blind_no_line():
                 assert not any(used), (p["id"], used)
             elif any(used):
                 hurt.add(p["id"])
-    assert hurt == {"ws2812", "usb_ls", "dshot", "arinc429", "j1850vpw", "irda_sir", "hdlc", "vga_sync"}
+    assert hurt == {"ws2812", "usb_ls", "dshot", "arinc429", "j1850vpw", "irda_sir", "hdlc", "vga_sync", "irig_g"}

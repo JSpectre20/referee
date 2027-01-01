@@ -362,3 +362,54 @@ protocols:
       - {rule: video, why: sync timing only}
     beyond_range:
       - {rule: VSYNC low time (624 lines; judged only to 130 us), us: 16470}
+  - id: io_link
+    name: IO-Link (SDCI) master port, COM3 230.4 kbit/s (wake-up, M-sequence, device reply)
+    speaks: firmware/protocols/io_link.s
+    contract: contracts/io_link.yaml
+    pins: "0:pp,1:pp"
+    mux: "0:uio4,1:uio1"
+    start: {order: player-first, why: "messages wait for the host, so no edge is lost; DIR rests low and is high for two clocks when the Player starts, which the Referee need not see"}
+    test: test/tools/test_proto_io_link.py
+    decoder: uart
+    not_judged:
+      - {rule: a wrong release or an early pause after an octet that ends in ones, why: the end of a stop bit has no edge of its own there}
+      - {rule: the wake-up pulse from a line held at 24 V, why: the pulse is then a high level and all 16 bounds are in use}
+      - {rule: tA within 1/16 bit outside its limits, why: "it is measured from DIR's fall, which may be that late"}
+      - {rule: t1 and t2 below what the longest legal high shows, why: a pause begins without an edge}
+      - {rule: TDMT, why: its limits are measured from TREN and that is beyond the range (the program times it)}
+      - {rule: parity and checksum and content, why: no timing rule}
+    beyond_range:
+      - {rule: TREN, us: 500}
+      - {rule: TDWU, us: 30000}
+  - id: cbm_iec
+    name: Commodore serial bus, controller and talker (ATN commands, data, EOI)
+    speaks: firmware/protocols/cbm_iec.s
+    contract: contracts/cbm_iec.yaml  # and contracts/cbm_iec_eoi.yaml in a second pass: the EOI answer
+    pins: "0:od,1:od,4:od"
+    mux: "0:uio1,1:uio4,2:uio0"
+    start: {order: player-first, why: "either order works: the pins are open drain and every byte waits for the host"}
+    test: test/tools/test_proto_cbm_iec.py
+    decoder: iec
+    not_judged:
+      - {rule: Tne (200 us at most), why: the edges that tell the case are then older than a condition may use}
+      - {rule: Tbb (100 us between bytes), why: one snapshot cannot tell the handshake from a zero bit}
+      - {rule: Try after an EOI answer longer than 95 us, why: its shape is then that of a listener holding off}
+      - {rule: DATA moving while CLK is high, why: at the ready point it may}
+      - {rule: Tr after a handshake without an edge, why: "the talker still holds a last zero when the listener answers; only the time from the last clock is judged then"}
+      - {rule: "note 5, 80 us of EOI answer from an external listener", why: the wires do not say who listens; the general 60 us is judged}
+    beyond_range:
+      - {rule: Tat, us: 1000}
+      - {rule: Tf, us: 1000}
+  - id: irig_g
+    name: IRIG-G time code generator, DC level shift
+    speaks: firmware/protocols/irig_g_tx.s
+    contract: contracts/irig_g.yaml
+    pins: "0:pp"
+    mux: "0:uio0"
+    start: {order: player-first, why: "the line is push-pull and rests low: its one-clock high at the start would blind the Referee. Frames wait for the host"}
+    test: test/tools/test_proto_irig_g.py
+    decoder: null  # Decoder written in the test from IRIG 200-04, Table 6-15. sigrok has none.
+    not_judged:
+      - {rule: the 100 us index interval and its 20 ns jitter, why: the next rise overwrites the previous rise timestamp}
+      - {rule: position of the marks and the date, why: no timing rule}
+    beyond_range: []
