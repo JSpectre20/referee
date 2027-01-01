@@ -4,7 +4,7 @@ This file is used to generate your project datasheet.
 
 ## How it works
 
-*Status of this page (31 December 2026): this is the frozen design, the chip to be submitted
+*Status of this page (1 January 2027): this is the frozen design, the chip to be submitted
 (freeze record: docs/freeze.md). Submission build: run 51928981314, 60 MHz with +2.0987 ns of setup
 slack at the slow corner, hold +0.1345 ns, 57.0% of the core, DRC / LVS / antenna clean, precheck, and gate-level
 tests from all five power-up starts (all X, all 0, all 1, two random seeds). Simulated, gate-level
@@ -27,7 +27,7 @@ is in its own IHP 512x16 SRAM macro. `jmp` and `loop` reach any word; a branch (
 page into a short jump pair (a taken branch then costs 2 cycles; it lists every such insertion,
 and `.exact` blocks refuse them).
 The two share the pins (one owner per pin) and the judge channels, so the Referee can judge a
-bus the Player drives. 24 protocols are written as Player firmware, each with a timing contract
+bus the Player drives. 27 protocols are written as Player firmware, each with a timing contract
 that the Referee judges it by (`docs/protocols.md`, index `protocols.yaml`).
 
 - **A 30-instruction timing engine** (each engine, ISA v1.0) with a 512-word program (chip parameters;
