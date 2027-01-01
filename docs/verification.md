@@ -26,6 +26,7 @@ timing table to a verdict.
   reference;
 - **modelled**: checked on the reference model or on recorded data, not on the chip's RTL;
 - **not evidenced**: nothing yet.
+- **assumed**: a premise that no check covers.
 
 **Assertions** in the SymbiYosys proofs are unnamed immediate `assert` statements. They are cited by file,
 with the number of non-comment `assert (` lines in that file. Tests are cited by function name. Every
@@ -39,7 +40,7 @@ testing".
 | --- | --- | --- | --- |
 | 53139205645 | `engine` | `cadefc8` | 1 January 2027 |
 | 53139202152 | `test` | `cadefc8` | 1 January 2027 |
-| 51928981259 | `verdict` | `d2b85b3` | 26 December; `src/` and `formal/` unchanged since |
+| 51928981259 | `verdict` | `d2b85b3` | 26 December; `src/` and the proof files `verdict.yaml` reads unchanged since |
 | 51928981289 | `hardcaml` | `d2b85b3` | 26 December; unchanged since |
 | 50905325105 | `edge_ts` | `609cd9f`, the frozen RTL | 21 December |
 | 48512454336, 48512460130 | `uart`, `seq` | `main` | 10 December; files unchanged since |
@@ -54,9 +55,10 @@ testing".
 about the time between the moments the chip's pads switched, for a true bound anywhere in the programmed
 band, with u = 2 cycles. This holds for a rise, a fall or the last edge, on one pin or two, after any
 trigger. The same holds for a level judged against `tnow`, on its long side. **Premises:** each level on
-a judged or trigger pin lasts at least 4 cycles plus the capture window; no skew between those pins;
-the chip runs at the clock the program was assembled for; a metastable sample settles within one cycle;
-no such pin changes in the first 6 cycles after reset.
+a judged or trigger pin lasts at least 4 cycles plus the capture window, also across a switch of a judge
+channel's mux; no skew between those pins; the chip runs at the clock the program was assembled for; a
+metastable sample settles within one cycle; no such pin changes, and no mux switches, in the first 6
+cycles after reset.
 
 - **Evidence:** `formal/interval.sby`: tasks `e4_1`..`e4_8`, `e8_1`..`e8_8`, `all4`, `pair4`, `pair8`,
   `path`, `v_bmc`, covers `pair_cover`, `path_cover`, `v_cover`. CI `verdict` run 51928981259.
@@ -218,7 +220,10 @@ CI `verdict` run 51928981259 and `engine` run 53139205645.
   - P-W1, P-W2 and the soundness of `tnow`: proved;
   - the flags' behaviour against the specification: tested.
 - **Assertions:** as R4.
-- **Mutations and controls:** `path_tnow` fails (R1). There is no mutation testing of F and W.
+- **Mutations and controls:** `path_tnow` fails (R1). On the reference model,
+  `test_f3_negative_control_short_5_gives_the_wrong_violation`, `test_f5_negative_control_no_windows_no_w`
+  and `test_review5_runt_negative_control_the_fixed_5_cycle_taint` (`spike/tests`, run locally) fail as
+  they must; there is no mutation testing of F and W on the RTL.
 - **Coverage gaps:** that F's threshold and W's windows equal what the specification needs rests on the
   assembler's derivation and the lockstep against the model.
 - **Exclusions:** a pulse that falls between two samples is seen by nothing.
@@ -239,10 +244,11 @@ CI `verdict` run 51928981259 and `engine` run 53139205645.
 
 CI `engine` run 53139205645 and `test` run 53139202152.
 
-- **Level:** proved (the read of the `missed` flags); tested.
+- **Level:** proved (the `missed` read; each counter changes only on its own bound's verdict of its kind;
+  the G pulse, in `engine.sby` `prove`); tested (the counts end to end).
 - **Assertions:** `src/host_port.v` (11).
 - **Mutations and controls:** `q3_clears` (the read also clears overrun) fails.
-- **Coverage gaps:** the counters are not proved, only tested.
+- **Coverage gaps:** that the counts equal the verdicts over a whole run is tested, not proved.
 - **Exclusions:** none.
 
 ### R10. The host protocol works as documented
@@ -511,7 +517,8 @@ X, all 0, all 1 and two random seeds. Reset reaches every program-counter flip-f
 - **Evidence:**
   - the gate-level tests of CI `gds` run 51928981314 (31 gate-level jobs pass);
   - the chip test `reset_state`;
-  - `test_reset_decides_every_pc_bit_from_x` (`test/tools/test_pc_reset.py`, on a local synthesis).
+  - `test_reset_decides_every_pc_bit_from_x` (`test/tools/test_pc_reset.py`, on a local synthesis; skipped
+    in CI, where the toolchain job has no Yosys).
 - **Level:** tested; `test_pc_reset.py`: checked.
 - **Assertions:** the chip tests' checks, at gate level.
 - **Mutations and controls:** no mutation testing.
@@ -538,6 +545,9 @@ X, all 0, all 1 and two random seeds. Reset reaches every program-counter flip-f
 - **Assertions:** the flow's sign-off steps.
 - **Mutations and controls:** none.
 - **Coverage gaps:**
+  - timing was analysed at three PVT corners with nominal parasitics only (one `nom` SPEF; no minimum or
+    maximum RC corner); the artifact has no standalone SDC or Liberty file, so reproducing the timing
+    needs the constraints reconstructed;
   - the project did not rerun static timing analysis or extract the layout itself;
   - `design__power_grid_violation__count` is 12,346, counted before the step that connects the SRAM
     macros' supply pins ([write-up, section 11](writeup.md#11-limits-plainly)).
@@ -601,7 +611,7 @@ confirms the verdicts.
   10 PASS on I2C the Player drove, no device on the bus
   ([board notes](https://github.com/JSpectre20/referee/blob/fpga-polarfire/fpga/polarfire/README.md)).
   Board experiments with an independent capture are in preparation.
-- **Level:** not evidenced (component evidence only).
+- **Level:** not evidenced; one FPGA run is component evidence only.
 - **Mutations and controls:** none.
 - **Coverage gaps:** everything physical.
 - **Exclusions:** silicon (none exists).
@@ -618,7 +628,8 @@ confirms the verdicts.
 - `referee_i2c_fast_mode_through_the_pins` checks the NI bit in the engine status;
 - `formal/engine.sby` proves pads change only through their owner (R5).
 
-- **Level:** checked by design review, plus one tested status bit.
+- **Level:** assumed (the pin architecture: the judge channels read input-only pads), with `engine.sby`'s
+  ownership proof (R5) and one tested status bit.
 - **Assertions:** one chip-test check of `ni`.
 - **Mutations and controls:** no mutation testing.
 - **Coverage gaps:** no proof that the NI bit equals the mux configuration in every verdict header.
@@ -669,7 +680,8 @@ chip that cannot report it. `recover` re-runs the Referee and logs the gap.
     (`test_a_signature_outside_the_prime_order_subgroup_is_refused`);
   - an edited file (`test_a_file_changed_without_its_manifest_is_caught`).
 - **Coverage gaps:**
-  - the kit writes the records but does not yet check that all eight drawn protocols were reported;
+  - on 1 January, the kit writes the records but does not check that all eight drawn protocols were
+    reported; a separate reconciliation check is in preparation;
   - the round has not run.
 - **Exclusions:** none.
 
@@ -690,8 +702,8 @@ chip that cannot report it. `recover` re-runs the Referee and logs the gap.
 | `formal/lean/` | R14 |
 | Engine lockstep (`test/engine`) | R4, R5, R6, R7, R8, R9, R11, R12, R13, R16 |
 | Chip tests (`test/test.py`) | R5, R9, R10, R12, R15, R16, R20, R23, R25, R26 |
-| Tool tests (`test/tools`) | R2, R13, R14, R15, R16, R20, R22, R23, R26, R27 |
-| Spike tests (`spike/tests`) | R12, R14 |
+| Tool tests (`test/tools`) | R2, R6, R9, R10, R13, R14, R15, R16, R20, R23, R26, R27 |
+| Spike tests (`spike/tests`, run locally; no workflow) | R8, R12, R14 |
 | Gate-level tests (`gds`) | R20 |
 | Sign-off (`gds`) | R21 |
 | FPGA run of 19 December | R24 |
@@ -705,7 +717,7 @@ chip that cannot report it. `recover` re-runs the Referee and logs the gap.
   program. This is the largest gap between "the verdict is right" and "the rule is judged right".
 - **R14 (the guard band):** the arithmetic is proved, but the step from a real edge to its declared
   range is an open lemma. The bus envelope is assumed, and runts outside it can be misjudged.
-- **R21 (timing):** the flow's own reports only. No independent STA, no silicon, no MTBF figure.
+- **R21 (timing):** the flow's own reports only. Nominal RC only, no independent STA, no silicon, no MTBF figure.
 - **R25 (non-intrusiveness):** rests on the pin architecture, with one tested status bit.
 - **R16 (CRC, full duplex)** and **R20 (power-up):** tested, with no mutation testing.
 - **Joins:** R1's three steps, and R1 with R14, are joined on paper, not in one model.
@@ -747,8 +759,8 @@ CI runs by hand or on pull requests into `main`, not on every push.
 | Workflow | What it runs | Latest success on `integration` or `main` | Requirements |
 | --- | --- | --- | --- |
 | `docs.yaml` | Tiny Tapeout's datasheet build from `docs/info.md` and `info.yaml` | 53139198742 on `cadefc8` (1 January 2027) | none (documentation) |
-| `test.yaml` | the 60 chip tests and the identical-observations test at a 1 fs timebase | 53139202152 on `cadefc8` (1 January 2027) | R5, R9, R10, R12, R15, R16, R23, R25, R26 |
-| `engine.yaml` | `isagen --check`; `pytest tools` (with sigrok required); `pytest engine`; the compiled contracts on the RTL in 16 shards; `engine.sby`, `host_port.sby`, `isolation.sby` and its planted couplings | 53139205645 on `cadefc8` (1 January 2027) | R4-R9, R11-R17, R22, R26, R27 |
+| `test.yaml` | the 60 chip tests and the identical-observations test at a 1 fs timebase | 53139202152 on `cadefc8` (1 January 2027) | R5, R9, R10, R12, R15, R16, R20, R23, R25, R26 |
+| `engine.yaml` | `isagen --check`; `pytest tools` (with sigrok required); `pytest engine`; the compiled contracts on the RTL in 16 shards; `engine.sby`, `host_port.sby`, `isolation.sby` and its planted couplings | 53139205645 on `cadefc8` (1 January 2027) | R2, R4-R17, R20, R23, R25-R27 |
 | `verdict.yaml` | `verdict.sby` and `interval.sby`, every task in a pass or a fail list | 51928981259 on `d2b85b3` (26 December); files unchanged since | R1, R2, R7, R8 |
 | `edge_ts.yaml` | `pytest edge_ts` and `edge_ts.sby` | 48512448535 on `main` (10 December), before a change to `src/edge_ts.v`; on the frozen RTL `609cd9f`: 50905325105 (branch `status-register`) | R3 |
 | `uart.yaml` | `pytest uart` at 16 and 347 cycles per bit, and `uart.sby` | 48512454336 on `main` (10 December); files unchanged since | R10 |

@@ -626,8 +626,10 @@ is where the AI's part is stated.
   Of the three planned variants (section 14), only A was built; "build A" and "build B" in the freeze record are two
   hardening runs of the same frozen RTL, not variants. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
   run 44425384876), is not submitted.
-  T's tick-level theorem (T3) is tested in the model (directed tests, and review 11's ground-truth fuzz: no wrong
-  verdict in 16 million cycles) and in the RTL lockstep, not proved.
+  On the RTL, `tnow`'s verdicts are proved sound at 16 bits for any wait (since 15 December: `interval.sby`
+  layer 8 and `path`, with `verdict.sby` `comb`; the three steps are joined on paper, as for every interval kind).
+  The reference model's statement of it (T3) is tested on the model (directed tests, and review 11's ground-truth
+  fuzz: no wrong verdict in 16 million cycles) and in the RTL lockstep.
 - **The netlist proof is about logic, from reset.** The submitted netlist equals the RTL on every output and SRAM
   pin in every cycle after reset, with the storage that has no reset starting at 0 (proved; in CI on the build's
   own artifact, run 53119703855). It does not cover timing (static timing analysis, in the hardening run), the
