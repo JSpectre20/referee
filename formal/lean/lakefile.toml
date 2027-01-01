@@ -1,0 +1,5 @@
+name = "referee"
+defaultTargets = ["Referee"]
+
+[[lean_lib]]
+name = "Referee"

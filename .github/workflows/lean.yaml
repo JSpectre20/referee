@@ -1,0 +1,44 @@
+name: lean
+
+# The Lean proof of the guard band and its link to the compiled catalog (formal/lean/README.md):
+# lake build, the kernel replay of the proofs, the axiom audit, the exact rational cases and every
+# contract's packed bounds against the proved inequality, with inward mutations that must be refused.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+    paths: ['formal/lean/**', 'contracts/**', 'tools/contract.py', 'spike/asm_v1.py', '.github/workflows/lean.yaml']
+
+permissions:
+  contents: read
+
+concurrency:  # a newer run of the same workflow on the same ref cancels the older one
+  group: lean-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Python dependencies
+        run: pip install -r test/requirements.txt
+
+      - name: Lean toolchain (the version in formal/lean/lean-toolchain)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/v4.5.0/elan-init.sh -o elan-init.sh
+          sh elan-init.sh -y --default-toolchain none --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Build, replay, audit, and check the catalog against the proof
+        run: |
+          (cd formal/lean && lean --version)
+          bash formal/lean/check.sh
