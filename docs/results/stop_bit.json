@@ -1,0 +1,74 @@
+{
+ "program": "firmware/demos/uart_stop_bit.s",
+ "contract": "contracts/uart.yaml",
+ "rule": "run_min",
+ "limit": "BIT*98/100",
+ "certificate": {
+  "violation_ns": [
+   146.3,
+   8372.2
+  ],
+  "pass_ns": [
+   8642.0,
+   null
+  ]
+ },
+ "clock_hz": 60000000,
+ "bytes": [
+  "35",
+  "4A"
+ ],
+ "rows": [
+  {
+   "variant": 0,
+   "stop_cycles": 417,
+   "stop_ns": 6950.0,
+   "stop_bits": 0.801,
+   "decoded": [
+    "35",
+    "4A"
+   ],
+   "framing_ok": true,
+   "verdict": "VIOLATION",
+   "flags": [],
+   "other_runs": {
+    "INDETERMINATE": 1,
+    "PASS": 14
+   }
+  },
+  {
+   "variant": 1,
+   "stop_cycles": 510,
+   "stop_ns": 8500.0,
+   "stop_bits": 0.979,
+   "decoded": [
+    "35",
+    "4A"
+   ],
+   "framing_ok": true,
+   "verdict": "INDETERMINATE",
+   "flags": [],
+   "other_runs": {
+    "INDETERMINATE": 1,
+    "PASS": 14
+   }
+  },
+  {
+   "variant": 2,
+   "stop_cycles": 521,
+   "stop_ns": 8683.3,
+   "stop_bits": 1.0,
+   "decoded": [
+    "35",
+    "4A"
+   ],
+   "framing_ok": true,
+   "verdict": "PASS",
+   "flags": [],
+   "other_runs": {
+    "INDETERMINATE": 1,
+    "PASS": 14
+   }
+  }
+ ]
+}

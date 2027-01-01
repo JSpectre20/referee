@@ -36,7 +36,7 @@
 #   - Timing contract and assumption ledger: docs/isa-timing.md.
 
 isa: referee-engine
-version: "1.0-rtl-v1-slice11"   # encodings: ISA v1.0 + post-tag diff 4 (SRAM step 2); machine: v0.3 + docs/isa-timing.md section 0b + RTL v1 slices 1-11 + SRAM steps 1-2
+version: "1.0-rtl-v1-slice11-diff7"   # encodings: ISA v1.0 + post-tag diff 4 (SRAM step 2); host: diff 7 ('Q' 0 3); machine: v0.3 + docs/isa-timing.md section 0b + RTL v1 slices 1-11 + SRAM steps 1-2
 word_bits: 16
 opcode_bits: [15, 11]
 
@@ -223,6 +223,9 @@ host_uart:
     address. Reset sets both banks to 0; RUN, HALT and PC_FAULT do NOT change them (host addressing state, not
     engine state); 'H' is accepted whether the engine runs or not (it changes nothing in the engine). Bank 0
     is the old behaviour, so images up to 256 words load without 'H'.
+  missed: >-
+    post-tag diff 7: 'Q' 0 3 answers {0000, missed[3:0]}, edge_ts's sticky `missed` flags (bit i = judge channel i).
+    A pure read, it clears nothing; only reset and the Referee's RUN clear the flags. NAK for the Player.
 
 fields:
   p:    {bits: [3, 0],  doc: "output pin 0..14 (see pins.outputs)"}

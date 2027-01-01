@@ -25,6 +25,7 @@ module engine_formal ();
 
   wire [7:0] uio_out, uio_oe, uo_eng, out_data, lost;
   wire [8:0] status;
+  wire [3:0] missed;
   wire [15:0] h_grdata, h_rdata, vf_data, stats_rdata, crc_got_g, crc_got_e;
   wire [3:0] vf_count;
   wire in_full, out_empty, ni;
@@ -50,7 +51,7 @@ module engine_formal ();
       .stats_rdata(stats_rdata), .h_stats_clear(h_stats_clear),
       .h_lost_clear(h_lost_clear), .lost(lost), .h_status_clear(h_status_clear), .h_fault_clear(h_fault_clear),
       .halted(halted), .running(running), .checking(checking),
-      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .ni(ni)
+      .crc_got_g(crc_got_g), .crc_got_e(crc_got_e), .status(status), .missed(missed), .ni(ni)
   );
 endmodule
 

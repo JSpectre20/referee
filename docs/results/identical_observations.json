@@ -1,0 +1,79 @@
+{
+  "contract": "contracts/spi.yaml",
+  "rule": "tCH",
+  "minimum_ns": 250,
+  "clock_hz": 60000000,
+  "period_cycles": 42,
+  "pulses": 128,
+  "bytes_per_stream": 6646,
+  "cases": {
+    "A": {
+      "rise_eighths": 6,
+      "fall_eighths": 122,
+      "width_ns": "725/3",
+      "truth": "violation",
+      "high_samples": 15,
+      "sample_sha256": "e959fbe3943f39820bd81647358dfedfe03961cde7d187a570c761d4fc7caf47",
+      "counts": {
+        "pass": 0,
+        "cant_tell": 128,
+        "violation": 0,
+        "poisoned": 0,
+        "lost": 0
+      },
+      "verdict_overflow": false
+    },
+    "B": {
+      "rise_eighths": 2,
+      "fall_eighths": 126,
+      "width_ns": "775/3",
+      "truth": "pass",
+      "high_samples": 15,
+      "sample_sha256": "e959fbe3943f39820bd81647358dfedfe03961cde7d187a570c761d4fc7caf47",
+      "counts": {
+        "pass": 0,
+        "cant_tell": 128,
+        "violation": 0,
+        "poisoned": 0,
+        "lost": 0
+      },
+      "verdict_overflow": false
+    },
+    "short": {
+      "rise_eighths": 2,
+      "fall_eighths": 74,
+      "width_ns": "150",
+      "truth": "violation",
+      "high_samples": 9,
+      "sample_sha256": "6d7d54bd08c1c77bd0b4c27d7bee1c84f5f897b5693b4d97382771c6b6490806",
+      "counts": {
+        "pass": 0,
+        "cant_tell": 0,
+        "violation": 128,
+        "poisoned": 0,
+        "lost": 0
+      },
+      "verdict_overflow": false
+    },
+    "long": {
+      "rise_eighths": 2,
+      "fall_eighths": 170,
+      "width_ns": "350",
+      "truth": "pass",
+      "high_samples": 21,
+      "sample_sha256": "7045df00c7a0a29e01c20bf74bda34bfb5d54d0f69c1fdc3d929376ec4e8f380",
+      "counts": {
+        "pass": 128,
+        "cant_tell": 0,
+        "violation": 0,
+        "poisoned": 0,
+        "lost": 0
+      },
+      "verdict_overflow": false
+    }
+  },
+  "wrong_cases_on_pair": {
+    "plain_counter": 1,
+    "best_fixed_threshold": 1
+  }
+}

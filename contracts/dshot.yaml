@@ -1,0 +1,23 @@
+# DShot300, logic side of the flight controller's output. Betaflight's DSHOT guide
+# (https://betaflight.com/docs/wiki/guides/current/Dshot) gives nominal targets only:
+# bit 3.333 us, high 1.25 us for a zero and 2.5 us for a one. It gives no tolerance and
+# no universal gap between frames. The limits below are THIS FIXTURE's profile, not a
+# standard: each high within +/-10% of its nominal, a low of 5 us or more is a gap between
+# frames and must last at least 10 us, and the lows inside a frame within what a bit period
+# of +/-3% leaves after the highs. A high between the two windows is neither bit. The period
+# itself (rise to rise) is not judged: one timestamp per line and direction. A 16-bit frame (53.3 us) fits the range, but its content does not:
+# the checksum is checked by the test's decoder.
+name: DShot300 (fixture profile)
+source: Betaflight DSHOT guide (nominal targets); tolerances are this fixture's
+const: {BIT: 1s/300000, T0H: 1250ns, T1H: 2500ns, MID: 1875ns}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TX: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  high_min:      {from: TX rise, to: TX fall, min: T0H*9/10, doc: shortest zero high}
+  zero_high_max: {from: TX rise, to: TX fall, max: T0H*11/10, when: [TX rise -> TX fall at most MID], doc: a short high is a zero}
+  one_high_min:  {from: TX rise, to: TX fall, min: T1H*9/10, when: [TX rise -> TX fall at least MID], doc: a long high is a one}
+  high_max:      {from: TX rise, to: TX fall, max: T1H*11/10, doc: longest one high}
+  low_min:       {from: TX fall, to: TX rise, min: BIT*97/100 - T1H*11/10, doc: shortest low (after a one)}
+  zero_low_max:  {from: TX fall, to: TX rise, max: BIT*103/100 - T0H*9/10, when: [TX fall -> TX rise at most 5us], doc: longest low inside a frame (after a zero)}
+  gap_min:       {from: TX fall, to: TX rise, min: 10us, when: [TX fall -> TX rise at least 5us], doc: gap between frames}

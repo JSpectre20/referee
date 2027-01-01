@@ -1,0 +1,23 @@
+{
+  "pool_sha256": "4198797f03fc8ee30e3874ff62905aed1a63cdaef28923a8ac6bebf01eed8921",
+  "round": 1000000,
+  "randomness": "b22aad4794f7451896f7a371aa46106fd84d919f3f569acd5b2fddf1d1440af3",
+  "drawn": [
+    "dummy-d",
+    "dummy-h",
+    "dummy-b"
+  ],
+  "ranking": [
+    "dummy-d",
+    "dummy-h",
+    "dummy-b",
+    "dummy-j",
+    "dummy-a",
+    "dummy-f",
+    "dummy-c",
+    "dummy-g",
+    "dummy-i",
+    "dummy-e"
+  ],
+  "both_implementations_agree": true
+}

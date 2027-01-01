@@ -47,6 +47,12 @@ jobs:
           # make will return success even if the test fails, so check for failure in the results.xml
           ! grep failure results.xml
 
+      - name: Identical samples, opposite truths (chip RTL at 1 fs, every eighth-clock edge phase)
+        run: |
+          cd test
+          make COCOTB_TEST_MODULES=test_identical_observations COCOTB_HDL_TIMEPRECISION=1fs SIM_BUILD=sim_build/identical_fs COCOTB_RESULTS_FILE=sim_build/identical_fs/results.xml FST=-none
+          python3 -m cocotb_tools.check_results sim_build/identical_fs/results.xml
+
       - name: Test Summary
         uses: test-summary/action@v2.4
         with:

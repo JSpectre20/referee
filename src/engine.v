@@ -2,15 +2,15 @@
  * Copyright (c) 2026 Shreyansh
  * SPDX-License-Identifier: Apache-2.0
  *
- * engine: one engine of ISA v0.3 (isa.yaml; contract in docs/isa-timing.md),
- * with the ISA v1 image format 5 (spike/ISA-V1-DIFF.md section 5; docs/isa-timing.md
- * 0b, diff 24), in one of two configurations chosen by parameters
+ * engine: one engine of ISA v1.0 (isa.yaml; contract in docs/isa-timing.md),
+ * with image format 6 (spike/ISA-V1-DIFF.md section 5 and 7; docs/isa-timing.md
+ * 0b, diffs 24 and 34), in one of two configurations chosen by parameters
  * (docs/isa-timing.md 0b, diffs 17-20):
  *
  *   REFEREE = 1, PROG_WORDS = 512 (or 112, 128)  engine 0, the "Referee": program,
  *       16-entry bounds table, claimed-pin mask, the 6 image configuration
- *       words (TWIN / SHORT, ISA v1 2.W / 2.F: stored and checked, not yet
- *       used), registers and flags, the snapshot of edge_ts with its trigger,
+ *       words (TWIN / SHORT, ISA v1 2.W / 2.F: the close-edge windows and the
+ *       short-level limits), registers and flags, the snapshot of edge_ts with its trigger,
  *       JUDGE with the proved verdict rule and the stats, the IN / OUT /
  *       VERDICT FIFOs, LOST, and the RUN check.
  *   REFEREE = 0, PROG_WORDS = 512 (or 96, 80)  engine 1, the "Player": it only emulates.
@@ -303,8 +303,9 @@ module engine #(
   reg [15:0] bnd  [0:31];
   reg [15:0] claims;
   // The 6 configuration words (TWIN 0..3, SHORT 0..1; ISA v1 2.W / 2.F), 12
-  // bits each: Referee only, as the bounds. Slice 1 of RTL v1 stores them and
-  // the RUN check covers them; nothing reads them yet.
+  // bits each: Referee only, as the bounds. The RUN check covers them; the
+  // close-edge windows (TWIN) and the short-level taint (SHORT) read them in
+  // every cycle.
   reg [11:0] cfg  [0:5];
 
   reg [ 1:0] st;

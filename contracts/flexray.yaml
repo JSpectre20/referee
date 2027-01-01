@@ -1,0 +1,30 @@
+# FlexRay static frame at 2.5 Mbit/s, logic TxD and TxEN of the transmitting node (FlexRay Protocol Specification
+# 2.1 Rev. A). Chapter 3: a frame is TSS (gdTSSTransmitter LOW bits, 3 to 15 in Appendix B), FSS (one HIGH bit),
+# per byte a BSS (one HIGH, one LOW bit) and eight bits, and FES (one LOW, one HIGH bit); TxEN goes HIGH at the end
+# of the FES. Appendix A: cClockDeviationMax 1500 ppm, so a bit lasts gdBit within +-0.15 % (gdBitMin, gdBitMax);
+# cChannelIdleDelimiter 11 bits. Derived from those coding rules (and said so): inside a frame no LOW run is longer
+# than the longest TSS (data LOW runs are at most nine bits) and no HIGH run longer than ten bits (FSS or a BSS's
+# HIGH bit and eight ones). One-bit levels within +-0.15 % are inside the chip's guard band: legal ones are CAN'T
+# TELL and only a gross error is accused. A HIGH's minimum is not judged: with it the program needs 833 ns per HIGH
+# and LOW and two one-bit levels last 800 ns (the speed check); LOW's minimum stays. Not judged: the bit period and
+# anything between two edges of the same
+# kind; the content (the test's decoder and sigrok's flexray decoder read the header, both CRCs and the payload);
+# the idle time between frames (the 11 bits of cChannelIdleDelimiter: the program waits them after TxEN rises,
+# and a rule from TxEN's rise to its next fall gives no verdict: TxEN and TxD fall at most a clock apart);
+# the electrical physical layer (asymmetric delays, bus levels), the schedule, clock synchronization, the bus
+# guardian and the dynamic segment. The TSS is measured from TxEN's fall (this transmitter drops TxEN one clock before
+# TxD); every later rise of TxD in the frame comes after the TSS's end, so only a short TSS can be accused.
+name: FlexRay static frame transmitter, 2.5 Mbit/s (TxD, TxEN)
+source: FlexRay Protocol Specification 2.1 Rev. A, chapter 3 and Appendices A and B
+const: {BIT: 1s/2500000}
+bus: {ppm: 100, skew: 5ns, vil: 0.242, vih: 0.606}
+lines:
+  TXD:  {rise: scope 5ns, fall: scope 5ns}
+  TXEN: {rise: scope 5ns, fall: scope 5ns}
+rules:
+  low_min:  {from: TXD fall, to: TXD rise, min: BIT*9985/10000, doc: a LOW lasts at least gdBitMin}
+  low_max:  {from: TXD fall, to: TXD rise, max: BIT*15*10015/10000, doc: no LOW longer than the longest TSS}
+  high_max: {from: TXD rise, to: TXD fall, max: BIT*10*10015/10000, while: TXEN low, when: [TXEN fall before TXD rise], doc: no HIGH inside a frame longer than ten bits}
+  tss_min:  {from: TXEN fall, to: TXD rise, min: BIT*3*9985/10000, doc: the TSS lasts at least three bits}
+  fes_min:  {from: TXD rise, to: TXEN rise, min: BIT*9985/10000, doc: TxEN rises one bit after the FES's HIGH begins}
+  fes_max:  {from: TXD rise, to: TXEN rise, max: BIT*10015/10000, doc: and no later}

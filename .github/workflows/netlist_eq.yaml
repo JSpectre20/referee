@@ -1,0 +1,54 @@
+name: netlist_eq
+
+# The hardened netlist of ONE named gds run is the RTL (formal/netlist_eq/README.md).
+# Started by hand: gh workflow run netlist_eq.yaml --ref <branch> -f run_id=<gds run id>
+# The run downloads only that run's tt_submission artifact (about 17 MB), checks it
+# against the digest GitHub recorded, checks that it was built from this commit's
+# src/, and runs formal/netlist_eq/run.sh on its netlist (about 15 minutes).
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "gds workflow run whose tt_submission netlist is checked"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: netlist_eq-${{ github.ref }}-${{ inputs.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  netlist_eq:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: YosysHQ/setup-oss-cad-suite@v3
+        with:
+          version: '2026-10-14'  # Yosys 0.70+16, the version of the recorded result
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Netlist of run ${{ inputs.run_id }} == RTL (with controls)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          yosys -V
+          formal/netlist_eq/from_run.sh "$RUN_ID" "$RUNNER_TEMP/neq"
+
+      - name: Keep the summary and the log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: netlist_eq_run${{ inputs.run_id }}
+          path: |
+            ${{ runner.temp }}/neq/summary.json
+            ${{ runner.temp }}/neq/run.log
+          if-no-files-found: warn
+          overwrite: true

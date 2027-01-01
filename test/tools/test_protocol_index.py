@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""protocols.yaml: the files exist, nothing in it is in the sealed held-out pool, and the limits it calls
-out of range are."""
+"""protocols.yaml: the files exist, nothing in it is in the sealed held-out pool, the limits it calls
+out of range are, and each entry of what is not judged reads as written (a ", " in a flow mapping splits it)."""
 
 import json
 import sys
@@ -46,3 +46,9 @@ def test_what_is_called_out_of_range_is():
     for p in INDEX:
         for r in p["beyond_range"]:
             assert r["us"] > RANGE_US, (p["id"], r)
+
+
+def test_what_is_not_judged_reads_as_written():
+    for p in INDEX:
+        for r in p.get("not_judged", []):
+            assert set(r) == {"rule", "why"} and all(isinstance(v, str) for v in r.values()), (p["id"], r)
