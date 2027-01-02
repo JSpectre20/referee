@@ -39,6 +39,7 @@ on:
       - "formal/isolation*"
       - "formal/host_port*"
       - "docs/isa-timing.md"
+      - "README.md"  # its protocol catalog is checked by test/tools/test_catalog.py
       - ".github/workflows/engine.yaml"
 
 concurrency:  # a newer run of the same workflow on the same ref cancels the older one

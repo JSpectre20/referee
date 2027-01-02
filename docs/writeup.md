@@ -6,7 +6,20 @@ in progress, planned or only in the model, the text says so. The README has a on
 ledger: each claim, its evidence tier, and the command that checks it again; the
 [evidence chain](evidence-chain.md) follows one timing rule from a datasheet to a verdict, link by link.*
 
-## 1. The idea
+## 1. What Referee is
+
+Referee is a programmable protocol emulator that checks timing on the wire. The submitted chip (frozen
+RTL, section 2) has two engines that run firmware, each with a 512-word program memory: the **Player**
+generates traffic, and the **Referee** watches the pins and checks timing rules compiled from datasheets.
+Protocols are programs, not fixed logic, so the same hardware takes new protocols after fabrication: 27
+protocol examples, from UART, SPI and I2C to MIDI, CAN and ARINC 429, are written as firmware for the
+frozen chip, each with a timing contract that judges it (the catalog is in the
+[README](../README.md#the-examples), the details in [`protocols.md`](protocols.md)). About half of them
+only transmit (USB low-speed and FlexRay among them; the quad SPI only writes), most of the rest take one
+role (SPI and I2C controllers, an IO-Link master port), and VGA sync and IRIG-G are not serial buses. All of them run on the reference
+model and on the chip's RTL in simulation; there is no silicon yet, and none has run against a real
+device. A new protocol is a new Player program and a new contract, not a new chip; the held-out round
+(section 14) tests that on protocols drawn after the freeze.
 
 Most protocol emulators answer one question: can this chip speak protocol X? Referee also answers
 a second one: **did this bus, ours or anyone else's, keep its timing contract?**
@@ -46,63 +59,42 @@ protocol nobody planned for, is a new program, not a new chip (section 7).
 
 ## 2. What is on the chip
 
-**The one-engine chip** (ISA v0.3; hardened green on 13 November at 8x4 tiles, 60 MHz, +2.7 ns of
-slack at the slow corner, 34.5% of the core; simulation only, no silicon or FPGA run yet; on `main`
-until 26 November, now the Referee half of the two-engine chip below):
+**The submitted chip:** RTL v1 with all 11 slices and the read-only `missed` register, frozen at `609cd9f`,
+hardened as submission build B (run 51928981314; [`freeze.md`](freeze.md)). It exists in simulation,
+gate-level simulation and the sign-off tools; there is no silicon, and the one board run used an earlier
+RTL (section 11). The README has a [block diagram](../README.md#architecture); how the chip got here, from
+one engine to two and through the eleven RTL v1 slices, is in section 12.
 
-```
- host PC / demo board ── UART ──> host port ──> engine ──> pins (uio, uo_out)
-                                     │            ▲
- 4 judge channels (ui_in[4..7]) ──> edge timestamps ──> snapshot ──> verdict block ──> FIFO + stats
-```
+- **Two timing engines, one instruction set.** Engine 0, the **Referee**, emulates and judges; engine 1,
+  the **Player**, only emulates. Both run ISA v1.0 (30 instructions; section 5 and
+  [`isa-timing.md`](isa-timing.md)). Every instruction takes exactly one clock cycle except the three
+  waits, and a `set` or `sho` changes its pin exactly one cycle later. Two deadline registers keep
+  schedules free of drift: one for the schedule, one for timeouts. Each engine has separate input and
+  output shift registers; the Player has a CRC / parity unit where the Referee has the judging hardware.
+- **512 words of program per engine**, each in its own IHP 512 x 16 SRAM macro, in 128-word pages (image
+  format 6). `jmp` and `loop` reach any word; the assembler turns a branch to another page into a jump
+  pair and lists its cost. The UART transmitter is 18 words, the I2C controller 70, the largest Player
+  program (the CAN receiver) 344.
+- **An edge-timestamp unit** on four judge channels (by default `ui_in[4..7]`, input-only pads; a mux can
+  pick a `uio` pin instead): every rising and falling edge gets a 16-bit timestamp in hardware.
+- **A snapshot queue of depth 2.** A trigger edge (a set of channels and directions, with a
+  level-qualified second term) freezes all timestamps at one instant, one cycle after the trigger is
+  reported. Edges too close to the trigger to put in order are flagged (ORD). A capture that finds no
+  free slot is counted in LOST and poisons the Referee until the program's `resync`.
+- **A three-valued verdict block** with 16 bounds. `judge` compares the interval between two snapshot
+  timestamps with a bound written in nanoseconds, with u = 2 cycles (33 ns at 60 MHz). Each bound is a
+  band whose width holds the guard band the assembler derives from the declared bus. The mechanisms of
+  section 5 (idle-safe judging, the short-level flag, close-edge windows) turn what cannot be settled
+  into CAN'T TELL, and `tnow` judges a level that is still going on.
+- **Counters and a verdict FIFO**, so the host can read counts (PASS, VIOLATION, CAN'T TELL and poisoned,
+  for each of the 16 bounds; extremes for bounds 0-3) and every verdict, or only the non-PASS ones,
+  without streaming each one. A G pin pulses on every non-PASS verdict, for a scope.
+- **A host port and checked images.** A UART port (115200 baud at power-up, up to clock / 20) with
+  4-byte commands loads the images and the global configuration, and moves bytes through each engine's
+  IN and OUT FIFOs. Each image carries a CRC, and RUN refuses an image that fails it or claims a pin its
+  engine does not own. No pin is driven before the first successful RUN
+  ([`info.md`](info.md) has the pins and every command).
 
-- **A timing engine.** 24 instructions; every one takes exactly one clock cycle except the three
-  waits, and a `set` changes its pin exactly one cycle later. Two deadline registers keep schedules
-  free of drift: one for the schedule, one for timeouts. UART, SPI and I2C controllers are 16 to 63
-  words of firmware in a 64-word memory.
-- **An edge-timestamp unit** on four judge channels: every rising and falling edge gets a 16-bit
-  timestamp in hardware.
-- **A snapshot.** A trigger edge freezes all timestamps at one instant, one cycle after the
-  trigger is reported. Edges too close to the trigger to put in order are flagged (ORD).
-- **A three-valued verdict block.** `judge` compares the interval between two snapshot timestamps
-  with a bound written in nanoseconds. The uncertainty is u = 2 cycles (33 ns at 60 MHz).
-- **Stats and a verdict FIFO**, so the host can read counts, extremes and every non-PASS verdict
-  without streaming each one.
-- **Pin ownership and checked images.** Each image carries a CRC, and RUN refuses an image that
-  fails it or claims a pin it does not own. No pin is driven before the first successful RUN.
-
-**Two engines (17-19 November; merged into `integration` and `main` on 26 November).** One parameterized
-engine module, built twice: the **Referee** (the engine above, 64 words, all judging hardware) and
-a lean **Player** (96 words, no snapshot, verdict block, bounds or stats), so the chip can speak a
-protocol and judge a bus at once. Locally, at the time: 17 of 17 chip tests, 39 unit and lockstep
-tests and the formal tasks pass. Hardening (section 12): the first run missed 60 MHz by 1.77 ns, the fix moved
-that to 0.19 ns on one endpoint, and the second fix (a registered readback address) met 60 MHz
-(+1.80 ns) but its gate-level test failed, 12 of 17 (ledger rows 30 and 31). With both fixed, run
-44425384876 (19 November) is green throughout: +1.34 ns at the slow corner at 60 MHz, 54.4% of the
-core, a 1 h 43 min build, precheck, and the gate-level tests with every flip-flop starting at X and
-with them starting at 0, at 1 and at random. It was the chip on `main` until 10 December (tag `v0.3-chip`) and is the fallback
-([`docs/fallback.md`](fallback.md)).
-
-**RTL v1, variant A (2-5 December, branch `rtl-v1`).** The same chip, with ISA v1 built in eleven
-slices ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Slice 1 made the engine sizes parameters (Referee
-112 words, Player 96) and moved to image format 5. Slice 2 switched the decoder to the v1
-encodings; the RTL now runs in lockstep against a two-engine wrapper of the tagged model. The first
-hardening of slice 1 missed 60 MHz by 0.14 ns (ledger row 33). After a fix to the fetch path, one
-run that stopped in placement (row 35) and one gate-level failure from X (row 34), run 47214949132
-(4 December) is green throughout: +2.50 ns at the slow corner, 64.4% of the core, a 1 h 51 min
-build, precheck, and the gate-level tests from all five starts. Slice 3 (5 December) added the
-snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, and
-PC_FAULT: an out-of-range jump halts the engine and sets a sticky fault bit the host can read.
-With it: 19 of 19 chip tests, lockstep at three engine sizes, the formal jobs pass. Its hardening
-run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; two of its
-five gate-level starts were cut by GitHub's 6-hour job limit (no result), so each start now runs in two halves. Slices 4-5 (6 December): the guard band in the verdict (a signed lower offset and a 10-bit width) and the flag JUDGE; snapshot tests (`tsts`, flag A) and the qualified trigger term (`trigq`). Lockstep at three sizes, 19 of 19 chip tests, the formal jobs pass; during slice 5 a formal proof found a real bug before it was committed (bug ledger row 36). Slice 6 (6 December): idle-safe judging (ISA v1 M). Slices 1-6 hardened green: +1.59 ns,
-67.5%, precheck, gate-level tests from all five starts (run 47642668828). In that build the slowest path ran from the program counter through fetch and decode into slice 6's 16-bit age subtract; that subtract now runs for all eight timestamps in parallel before the instruction picks one (same result, same cycle), which raised the slack to +2.61 ns (run 47694769350).
-
-**An FPGA build** (merged into `integration` on 17 November, `fpga/`): the current one-engine chip,
-unchanged, at 60 MHz in a Zynq-7020 (ZedBoard first, PYNQ-Z2 from the same script), judging a real
-I2C bus that the Zynq's own I2C controllers (third-party IP) drive on Pmod pins. Lint and an
-end-to-end Icarus simulation pass, and Yosys estimates about 2,300 LUTs. **It has not been through
-Vivado or run on a board yet**; timing at 60 MHz on the board is unverified.
 
 ### Non-intrusive by construction
 
@@ -327,7 +319,7 @@ on 15 December): everything in this section except what was dropped (bit stuffin
   are uncertain by about 40%). Memory sizes and the min / max statistics are RTL parameters. The
   plan has three variants: A, Referee 112 / Player 96 (the plan); B, 128 / 96 (taken only if it
   meets the same rule: at least +1 ns, under about 4 hours); C, 112 / 80 without min / max
-  statistics (the safety valve). Variant A with slices 1-2 hardened on 3-4 December (section 2); B
+  statistics (the safety valve). Variant A with slices 1-2 hardened on 3-4 December (section 12); B
   and C have not been built yet. The estimate also settled queue depth 2 (depth 4 adds 3-4%) and
   dropped the symmetric option (both engines with CRC and bit stuffing, +5.5-6.5%). Bit stuffing
   (C3) and the CAN programs went with it: CAN receive (125 words) fits neither engine, which left
@@ -622,7 +614,7 @@ is where the AI's part is stated.
 - The submitted chip is RTL v1 with all 11 slices and the read-only `missed` register, frozen at `609cd9f`,
   with its programs in two SRAM macros (512 words per engine). It is submission build B (run 51928981314,
   LibreLane 3.1.0: +2.0987 ns at the slow corner, hold +0.13452 ns, 57.0% of the core; [`freeze.md`](freeze.md)).
-  How it was built, slice by slice, is in section 2, section 12 and [`rtl-v1-plan.md`](rtl-v1-plan.md).
+  How it was built, slice by slice, is in section 12 and [`rtl-v1-plan.md`](rtl-v1-plan.md).
   Of the three planned variants (section 14), only A was built; "build A" and "build B" in the freeze record are two
   hardening runs of the same frozen RTL, not variants. The fallback, ISA v0.3 (tag `v0.3-chip`: +1.34 ns at 60 MHz, 54.4%,
   run 44425384876), is not submitted.
@@ -685,6 +677,69 @@ is where the AI's part is stated.
   input to the guard band, still to be confirmed rule by rule against the specification.
 
 ## 12. History
+
+### The designs before the frozen chip
+
+**The one-engine chip** (ISA v0.3; hardened green on 13 November at 8x4 tiles, 60 MHz, +2.7 ns of
+slack at the slow corner, 34.5% of the core; simulation only at the time, no silicon or FPGA run; on `main`
+until 26 November, then the Referee half of the two-engine chip below):
+
+```
+ host PC / demo board ── UART ──> host port ──> engine ──> pins (uio, uo_out)
+                                     │            ▲
+ 4 judge channels (ui_in[4..7]) ──> edge timestamps ──> snapshot ──> verdict block ──> FIFO + stats
+```
+
+- **A timing engine.** 24 instructions; every one takes exactly one clock cycle except the three
+  waits, and a `set` changes its pin exactly one cycle later. Two deadline registers keep schedules
+  free of drift: one for the schedule, one for timeouts. UART, SPI and I2C controllers are 16 to 63
+  words of firmware in a 64-word memory.
+- **An edge-timestamp unit** on four judge channels: every rising and falling edge gets a 16-bit
+  timestamp in hardware.
+- **A snapshot.** A trigger edge freezes all timestamps at one instant, one cycle after the
+  trigger is reported. Edges too close to the trigger to put in order are flagged (ORD).
+- **A three-valued verdict block.** `judge` compares the interval between two snapshot timestamps
+  with a bound written in nanoseconds. The uncertainty is u = 2 cycles (33 ns at 60 MHz).
+- **Stats and a verdict FIFO**, so the host can read counts, extremes and every non-PASS verdict
+  without streaming each one.
+- **Pin ownership and checked images.** Each image carries a CRC, and RUN refuses an image that
+  fails it or claims a pin it does not own. No pin is driven before the first successful RUN.
+
+**Two engines (17-19 November; merged into `integration` and `main` on 26 November).** One parameterized
+engine module, built twice: the **Referee** (the engine above, 64 words, all judging hardware) and
+a lean **Player** (96 words, no snapshot, verdict block, bounds or stats), so the chip can speak a
+protocol and judge a bus at once. Locally, at the time: 17 of 17 chip tests, 39 unit and lockstep
+tests and the formal tasks pass. Hardening (the dated log below): the first run missed 60 MHz by 1.77 ns, the fix moved
+that to 0.19 ns on one endpoint, and the second fix (a registered readback address) met 60 MHz
+(+1.80 ns) but its gate-level test failed, 12 of 17 (ledger rows 30 and 31). With both fixed, run
+44425384876 (19 November) is green throughout: +1.34 ns at the slow corner at 60 MHz, 54.4% of the
+core, a 1 h 43 min build, precheck, and the gate-level tests with every flip-flop starting at X and
+with them starting at 0, at 1 and at random. It was the chip on `main` until 10 December (tag `v0.3-chip`) and is the fallback
+([`docs/fallback.md`](fallback.md)).
+
+**RTL v1, variant A (2-5 December, branch `rtl-v1`).** The same chip, with ISA v1 built in eleven
+slices ([`docs/rtl-v1-plan.md`](rtl-v1-plan.md)). Slice 1 made the engine sizes parameters (Referee
+112 words, Player 96) and moved to image format 5. Slice 2 switched the decoder to the v1
+encodings; the RTL now runs in lockstep against a two-engine wrapper of the tagged model. The first
+hardening of slice 1 missed 60 MHz by 0.14 ns (ledger row 33). After a fix to the fetch path, one
+run that stopped in placement (row 35) and one gate-level failure from X (row 34), run 47214949132
+(4 December) is green throughout: +2.50 ns at the slow corner, 64.4% of the core, a 1 h 51 min
+build, precheck, and the gate-level tests from all five starts. Slice 3 (5 December) added the
+snapshot queue of depth 2, poison / `resync` / `desync`, the tag reset and epoch-reuse rules, and
+PC_FAULT: an out-of-range jump halts the engine and sets a sticky fault bit the host can read.
+With it: 19 of 19 chip tests, lockstep at three engine sizes, the formal jobs pass. Its hardening
+run 47568288745 has +2.42 ns at the slow corner and 65.8% of the core, and precheck passes; two of its
+five gate-level starts were cut by GitHub's 6-hour job limit (no result), so each start now runs in two halves. Slices 4-5 (6 December): the guard band in the verdict (a signed lower offset and a 10-bit width) and the flag JUDGE; snapshot tests (`tsts`, flag A) and the qualified trigger term (`trigq`). Lockstep at three sizes, 19 of 19 chip tests, the formal jobs pass; during slice 5 a formal proof found a real bug before it was committed (bug ledger row 36). Slice 6 (6 December): idle-safe judging (ISA v1 M). Slices 1-6 hardened green: +1.59 ns,
+67.5%, precheck, gate-level tests from all five starts (run 47642668828). In that build the slowest path ran from the program counter through fetch and decode into slice 6's 16-bit age subtract; that subtract now runs for all eight timestamps in parallel before the instruction picks one (same result, same cycle), which raised the slack to +2.61 ns (run 47694769350). Slices 7-11, the move of the programs into SRAM (512 words per
+engine) and the freeze follow in the dated log below.
+
+**An FPGA build** (merged into `integration` on 17 November, `fpga/`): the one-engine chip of the time,
+unchanged, at 60 MHz in a Zynq-7020 (ZedBoard first, PYNQ-Z2 from the same script), judging a real
+I2C bus that the Zynq's own I2C controllers (third-party IP) drive on Pmod pins. Lint and an
+end-to-end Icarus simulation pass, and Yosys estimates about 2,300 LUTs. **It has not been through
+Vivado or run on a board yet**; timing at 60 MHz on the board is unverified.
+
+### Dated log
 
 | Date | Done |
 | --- | --- |
