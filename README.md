@@ -73,11 +73,10 @@ says so). `counter` is what a plain tick counter would report.
 
 </details>
 
-**[Explore the examples](#the-examples) · [read the architecture](#architecture) · [the write-up](docs/writeup.md)**
-
 Contents: [Architecture](#architecture) · [Examples](#the-examples) · [Adding a protocol](#adding-a-protocol) ·
 [What an answer means](#what-an-answer-means-cant-tell-no-answer-a-missing-report-a-lost-event) ·
-[Verification](#verification-and-evidence) · [Status](#status-1-january-2027) · [Try it](#try-it)
+[Verification](#verification-and-evidence) · [Status](#status-1-january-2027) · [Try it](#try-it) ·
+[The write-up](docs/writeup.md)
 
 ## Architecture
 
