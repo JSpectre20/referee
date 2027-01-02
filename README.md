@@ -1,8 +1,9 @@
 # Referee
 
-**Referee is a programmable protocol emulator that checks timing on the wire.** The Player generates
-traffic. The Referee watches the pins and checks timing rules compiled from datasheets. When a
-measurement is too close to call, it can answer CAN'T TELL.
+**Referee is a programmable protocol emulator: every protocol is firmware, so the fabricated chip takes
+new protocols, and it checks their timing on the wire.** The Player generates traffic. The Referee
+watches the pins and checks timing rules compiled from datasheets. When a measurement is too close to
+call, it can answer CAN'T TELL.
 
 It is an entry for Jane Street's
 [protocol-emulator ASIC competition](https://blog.janestreet.com/protocol-emulator-asic-competition/): a chip for
@@ -11,15 +12,24 @@ The RTL is frozen and submitted ([freeze record](docs/freeze.md)). There is no s
 below ran in simulation unless it says otherwise.
 
 **27 protocol examples are written as firmware for the same frozen hardware**, from MIDI to ARINC 429, with
-UART, SPI and I2C among them. Several cover one role or direction only (USB low-speed and FlexRay transmit,
-an IO-Link master port, a write-only quad SPI), and VGA sync and IRIG-G are not serial buses. Each comes
-with a timing contract that judges it. Each runs on the reference model and on the frozen chip's RTL, read
-by an independent decoder; none has run against a real device yet.
+UART, SPI and I2C among them. About half of them only transmit (USB low-speed and FlexRay among them; the
+quad SPI only writes), most of the rest take one role (SPI and I2C controllers, an IO-Link master port),
+and VGA sync and IRIG-G are not serial buses. Each comes with a timing contract that judges it. Each
+program runs on the reference model and on the frozen chip's RTL, read by an independent decoder or device
+model; none has run against a real device yet.
+
+**A new protocol is new firmware, not a new chip:** a Player program, a contract written from the
+datasheet's timing table, and a test against an independent decoder ([how](#adding-a-protocol)). The
+Referee is built never to give a wrong timing verdict: PASS and VIOLATION are proved sound on the chip's
+RTL about the moments the pads switched, for any two edges of a snapshot, under written assumptions (three
+proof steps joined on paper), and the rest is CAN'T TELL or no answer
+([what is proved, and what is only tested](#verification-and-evidence)).
 
 **One example: MIDI.** The Player speaks MIDI with [`midi_tx.s`](firmware/protocols/midi_tx.s), 26 words
 of firmware. The Referee judges the wire with the program compiled from
 [`midi.yaml`](contracts/midi.yaml): three rules from the MIDI 1.0 specification (the shortest low and
-high, and the longest lone low bit cell, at 31.25 kbit/s ± 1%).
+high, and the longest lone low bit cell, at 31.25 kbit/s ± 1%). From the repository root, in the Python
+environment of [Try it](#try-it):
 
 ```bash
 python3 tools/contract.py contracts/midi.yaml              # what the Referee promises, before anything runs
@@ -38,8 +48,15 @@ The tests run the Player program on the reference model, check every bit on the 
 with sigrok's MIDI decoder, and judge it with the contract: every answer PASS on good traffic; a
 VIOLATION from the right rule when the program's start bit is made too short, a data bit too long or the
 stop bit too short; and VIOLATION, CAN'T TELL and PASS on single bit cells on each side of every limit,
-checked against an independent oracle. To see the answers themselves, send a Note On (three bytes) with
-every stop bit cut to 30 µs, below the 31.68 µs minimum (from `test/`):
+checked against an independent oracle. The same pair runs on the chip's RTL on good traffic, every bit
+checked and every answer PASS (Icarus Verilog, about 4 minutes):
+`cd test && COCOTB_TESTCASE=midi_spoken_and_judged make`.
+
+<details>
+<summary>See the answers: every stop bit cut to 30 µs</summary>
+
+Send a Note On (three bytes) with every stop bit cut to 30 µs, below the 31.68 µs minimum (from `test/`,
+in the same environment):
 
 ```bash
 python3 -c "import sys; sys.path.insert(0, 'tools'); from test_proto_midi import transmit; from protocol_bench import judged; print(judged('midi', transmit([0x90, 60, 100], {'STOP': '30us'})))"
@@ -50,19 +67,17 @@ python3 -c "import sys; sys.path.insert(0, 'tools'); from test_proto_midi import
 ```
 
 One VIOLATION: the stop bit of the second byte, the only one that stands alone between two lows. The other
-two run on into a data bit of 1 or into the idle line, and a run of several cells is not judged (the
-contract cannot know its intended length; it says so). `counter` is what a plain tick counter would report.
+two are parts of longer highs (the first byte's last data bit is a 1; the third stop bit runs into the
+idle line), and a run of several cells is not judged (the contract cannot know its intended length; it
+says so). `counter` is what a plain tick counter would report.
 
-The same pair runs on the chip's RTL, both engines at work (Icarus Verilog, about 4 minutes):
-`cd test && COCOTB_TESTCASE=midi_spoken_and_judged make`.
-
-**A new protocol is new firmware, not a new chip:** a Player program, a contract written from the
-datasheet's timing table, and a test against an independent decoder ([how](#adding-a-protocol)). The
-Referee is built never to give a wrong timing verdict: PASS and VIOLATION are proved sound on the chip's
-RTL for any two edges of a snapshot, under written assumptions, and the rest is CAN'T TELL or no answer
-([what is proved, and what is only tested](#verification-and-evidence)).
+</details>
 
 **[Explore the examples](#the-examples) · [read the architecture](#architecture) · [the write-up](docs/writeup.md)**
+
+Contents: [Architecture](#architecture) · [Examples](#the-examples) · [Adding a protocol](#adding-a-protocol) ·
+[What an answer means](#what-an-answer-means-cant-tell-no-answer-a-missing-report-a-lost-event) ·
+[Verification](#verification-and-evidence) · [Status](#status-1-january-2027) · [Try it](#try-it)
 
 ## Architecture
 
@@ -89,7 +104,7 @@ flowchart LR
     R -->|"judge"| vb["verdict block: 16 bounds with guard bands,<br/>u = 2 cycles<br/>PASS, VIOLATION, CAN'T TELL"]
     vb --> stats["counters per bound<br/>and a verdict FIFO"]
     stats --> port
-    vb --> gpin["G pin: a pulse per non-PASS"]
+    vb --> gpin["G pin (an engine pin no engine owns):<br/>a pulse per non-PASS"]
 ```
 
 - **Two engines run firmware.** The **Player** (engine 1) generates traffic. The **Referee** (engine 0)
@@ -125,22 +140,26 @@ write-up's [section 2](docs/writeup.md#2-what-is-on-the-chip) describes the chip
 ## The examples
 
 Each row is a program with which the Player speaks the protocol and the timing contract (or contracts)
-from which the Referee's program is compiled. Every pair runs on the reference model and, in the chip
-tests (`test/test.py`), on the frozen RTL, and an independent decoder reads the traffic: sigrok's where
-there is one, otherwise one written in the test from the specification. None has run against a real
-device. [`docs/protocols.md`](docs/protocols.md) has, per protocol, the decoder, the pins, the start order,
-the tests and why each rule that is not judged cannot be.
+from which the Referee's program is compiled. Rows 4 to 27 are the pairs indexed in
+[`protocols.yaml`](protocols.yaml): each pair runs on the reference model and, in the chip tests
+(`test/test.py`), on the frozen RTL, and an independent decoder reads the traffic (sigrok's where there is
+one, otherwise one written in the test from the specification). [`docs/protocols.md`](docs/protocols.md)
+has, per pair, the decoder, the pins, the start order, the tests and why each rule that is not judged
+cannot be. Rows 1 to 3 (UART, SPI, I2C) are tested in parts: each program on the RTL against a device
+model, each contract on the RTL in lockstep with an independent oracle, and the UART and I2C contracts also
+on recordings of real buses. The program and its contract have not yet been run together in a test. None
+has run against a real device.
 
 <!-- catalog: generated by tools/catalog.py, do not edit by hand -->
 
-27 protocols, 35 contracts, 194 rules. Words: the Player program's size (each engine holds 512). Rules: the contract's timing rules. Not judged: rules of the protocol the chip cannot judge (the reasons are in [`docs/protocols.md`](docs/protocols.md) and in each certificate). Beyond 273 µs: rules longer than the chip's timestamps reach.
+27 protocols, 35 contracts, 194 rules. Words: the Player program's size (each engine holds 512). Rules: the contract's timing rules. Not judged: rules of the protocol that the contract does not judge, because the chip cannot or because the contract leaves them out (the reasons are in [`docs/protocols.md`](docs/protocols.md), in each certificate and, for rows 1 to 3, in the table itself). Beyond 273 µs: rules longer than the chip's timestamps reach.
 
 | # | Protocol and role | Player program, words | Contract, rules | Not judged | Beyond 273 µs |
 | --- | --- | --- | --- | --- | --- |
-| 1 | UART 115200 8N1 (transmit with CTS flow control, and receive) | [`uart_tx.s`](firmware/engine/uart_tx.s) 18; [`uart_rx.s`](firmware/engine/uart_rx.s) 16 | [`uart.yaml`](contracts/uart.yaml) 2 | bit period (each run's width is judged); a stuck line (a watchdog, not in this contract) | - |
-| 2 | SPI controller, modes 0 to 3, 1 MHz SCK (full duplex) | [`spi_cpha0.s`](firmware/engine/spi_cpha0.s) 28; [`spi_cpha1.s`](firmware/engine/spi_cpha1.s) 27 | [`spi.yaml`](contracts/spi.yaml) 6 | SCK frequency (a period; high and low are judged); data hold (not in this contract); CS low too long (a watchdog, not in this contract) | - |
-| 3 | I2C controller, Fast-mode (up to 392 kHz), clock stretching, stuck clock detected | [`i2c_controller.s`](firmware/engine/i2c_controller.s) 70 | [`i2c_fast.yaml`](contracts/i2c_fast.yaml) 7; [`i2c_standard.yaml`](contracts/i2c_standard.yaml) 7 | fSCL (a period; tLOW and tHIGH are judged); tHD;DAT and tVD;DAT (not in these contracts) | - |
-| 4 | CAN 2.0A / 2.0B (transmit, with arbitration and acknowledge); Classical CAN receive and acknowledge | [`can_tx.s`](firmware/protocols/can_tx.s) 225; [`can_rx.s`](firmware/protocols/can_rx.s) 344 | [`can_500k.yaml`](contracts/can_500k.yaml) 3 | can: length of a short recessive level; a bus that is stuck; can-rx: short recessive level; stuck level; frame validity and ACK source | - |
+| 1 | UART 115200 8N1 (transmit with CTS flow control, and receive) | [`uart_tx.s`](firmware/engine/uart_tx.s) 18; [`uart_rx.s`](firmware/engine/uart_rx.s) 16 | [`uart.yaml`](contracts/uart.yaml) 2 | bit period (a period; every run's minimum and a lone low bit's maximum are judged); the maximum of a high or of a run of several bits (its intended length is unknown); frame format and parity; a stuck line (a watchdog, not in this contract) | - |
+| 2 | SPI controller, modes 0 to 3, 1 MHz SCK (full duplex) | [`spi_cpha0.s`](firmware/engine/spi_cpha0.s) 28; [`spi_cpha1.s`](firmware/engine/spi_cpha1.s) 27 | [`spi.yaml`](contracts/spi.yaml) 6 | modes 1 to 3 (the contract is written for mode 0); a violation of tSU (50 ns, 3 cycles: it can only confirm); SCK frequency (a period; high and low are judged); data hold and MISO timing (not in this contract); CS low too long (a watchdog, not in this contract) | - |
+| 3 | I2C controller, Fast-mode at up to 392 kHz (Standard-mode 100 kHz when re-timed through `.equ`, as for SMBus), clock stretching, stuck clock detected | [`i2c_controller.s`](firmware/engine/i2c_controller.s) 70 | [`i2c_fast.yaml`](contracts/i2c_fast.yaml) 7; [`i2c_standard.yaml`](contracts/i2c_standard.yaml) 7 | fSCL (a period; tLOW and tHIGH are judged); a violation of Fast-mode tSU;DAT (100 ns: it can only confirm); tHD;DAT and tVD;DAT (not in these contracts); rise and fall times, spike suppression | - |
+| 4 | CAN 2.0A / 2.0B (transmit, with arbitration and acknowledge); Classical CAN receive and acknowledge | [`can_tx.s`](firmware/protocols/can_tx.s) 225; [`can_rx.s`](firmware/protocols/can_rx.s) 344 | [`can_500k.yaml`](contracts/can_500k.yaml) 3 | transmit: length of a short recessive level; a bus that is stuck; receive: short recessive level; stuck level; frame validity and ACK source | - |
 | 5 | WS2812B (800 kbit/s, transmit) | [`ws2812_tx.s`](firmware/protocols/ws2812_tx.s) 46 | [`ws2812.yaml`](contracts/ws2812.yaml) 5 | per-symbol T0H/T1H and T0L/T1L windows; bit period; trailing reset | - |
 | 6 | 1-Wire (standard-speed master) | [`onewire_master.s`](firmware/protocols/onewire_master.s) 72 | [`onewire.yaml`](contracts/onewire.yaml) 5; [`onewire_presence.yaml`](contracts/onewire_presence.yaml) 4 | tSLOT; tRDV and read release; missing presence | tRSTL (480 µs); tRSTH (480 µs) |
 | 7 | USB low-speed (digital packet transmit) | [`usb_ls_tx.s`](firmware/protocols/usb_ls_tx.s) 82 | [`usb_ls.yaml`](contracts/usb_ls.yaml) 4; [`usb_ls_eop.yaml`](contracts/usb_ls_eop.yaml) 8 | exact bit grid and stuffing; SE0 placement and SE1; electrical limits and jitter; unterminated level | - |
@@ -218,21 +237,22 @@ complete template:
 5. **On a chip** (none exists yet), the host tool compiles the contract, loads both engines with the pair's
    pins and judge channels, and starts them in the order `protocols.yaml` gives; for MIDI:
    `python3 tools/referee_host.py --port /dev/ttyUSB0 load2 contracts/midi.yaml firmware/protocols/midi_tx.s --pin1 0:pp --mux 0:uio0 --run`.
-   The host then pushes the bytes to send into the Player's IN FIFO and reads the Referee's counters
-   (`stats`).
+   A host script then pushes the bytes to send into the Player's IN FIFO (`referee_host.pkt_push`; IN push
+   `50 01 byte 00`) and reads the Referee's counters (`stats`).
 
 The held-out round that starts on 5 January is this walkthrough, done for protocols drawn after the
 freeze ([`docs/heldout-procedure.md`](docs/heldout-procedure.md)).
 
-## What an answer means: CAN'T TELL, no answer, a lost event
+## What an answer means: CAN'T TELL, no answer, a missing report, a lost event
 
-Three different things can stand between a bus and a PASS or VIOLATION, and a report keeps them apart.
+Four different things can stand between a bus and a PASS or VIOLATION, and a report keeps them apart.
 
 | What you get | What it means | Where it shows |
 | --- | --- | --- |
-| **PASS or VIOLATION** | a claim about the interval: proved right about the moments the pads switched, for any two edges of a snapshot, under the assumptions [below](#verification-and-evidence); right about the specification's interval within the declared bus envelope | the counters of each bound (16), and the verdict FIFO |
+| **PASS or VIOLATION** | a claim about the interval: proved right about the moments the pads switched, for any two edges of a snapshot, under the assumptions [below](#verification-and-evidence); and, within the declared bus envelope, about the specification's interval (the guard band's arithmetic proved in Lean, under premises; that real edges stay in the envelope is assumed) | the counters of each bound (16), and the verdict FIFO |
 | **CAN'T TELL** (an abstention) | a verdict that claims nothing: the measured interval is within u = 2 cycles, plus the declared guard band, of the limit, or a timestamp was flagged (a stale or missing reference edge, an edge the synchronizer missed, two edges too close to put in order, timestamps from two different snapshots, a level short enough to be a spike, edges too close at the pads, a lost event before it) | counted per bound like PASS and VIOLATION (while the Referee is poisoned, in a separate poisoned count) |
-| **No answer** (silence) | the program did not judge that interval: the rule is listed as not judged or beyond 273 µs; a compiled program skipped an event its snapshot could not settle (edges of two lines too close to order, a condition that is not certain, a level that may be a spike); the rule can confirm but never accuse, so a violation gives CAN'T TELL or nothing; a judge channel was blinded by a pulse a single clock sample saw, until the Referee's next RUN | nothing is counted. The certificate lists what is never judged; `referee_host.py health` names a blinded line (UNKNOWN where the chip cannot say); a streamed report dropped because the verdict FIFO was full is flagged in `status`, and the counters stay complete |
+| **No answer** (silence) | the program did not judge that interval: the rule is listed as not judged or beyond 273 µs; a compiled program skipped an event its snapshot could not settle (edges of two lines too close to order, a condition that is not certain, a level that may be a spike); the rule can confirm but never accuse, so a violation gives CAN'T TELL or nothing; a judge channel was blinded by a pulse a single clock sample saw, until the Referee's next RUN | nothing is counted. The certificate lists what is never judged; `referee_host.py health` names a blinded line (UNKNOWN where the chip cannot say) |
+| **A missing report** | the verdict was given and counted, but the verdict FIFO was full, so its streamed copy was dropped | the VERDICT_OVF flag in `status`; the counters stay complete |
 | **A lost event** | a trigger came while both snapshot slots were full, so that event was not judged. The Referee is then poisoned: every reporting `judge` answers CAN'T TELL until the program states with `resync` that its verdicts depend only on the snapshot it holds. A compiled contract keeps no state, so a lost event costs its own verdicts and can turn the one just before it into CAN'T TELL; it never makes one wrong | the LOST counter (host command `4C`). Each certificate states how close together events may come with none lost |
 
 ## Verification and evidence
@@ -444,9 +464,8 @@ Items 1 and 2 are done; the rest is planned work, not results.
    So is a characterization of the submission build.
 6. **After the freeze:** a browser lab for trying contracts on recorded or generated waveforms.
 7. **6 - 15 January 2027:** write-up, video; submission on 15 January (the deadline is 18 January).
-8. **In preparation, not described here until merged:** a fix to the contract compiler (in review), a
-   debugging tool that explains an answer, or a missing one, from a recording, and further protocol pairs
-   (under review).
+8. **In preparation or in review, not described here until merged:** a fix to the contract compiler, a
+   debugging tool, and further protocol pairs.
 
 The [write-up](docs/writeup.md) has the full plan (section 14), the history (section 12), and how
 Referee relates to other entries (section 13).

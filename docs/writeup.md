@@ -14,8 +14,9 @@ generates traffic, and the **Referee** watches the pins and checks timing rules 
 Protocols are programs, not fixed logic, so the same hardware takes new protocols after fabrication: 27
 protocol examples, from UART, SPI and I2C to MIDI, CAN and ARINC 429, are written as firmware for the
 frozen chip, each with a timing contract that judges it (the catalog is in the
-[README](../README.md#the-examples), the details in [`protocols.md`](protocols.md)). Several cover one
-role or direction only, and VGA sync and IRIG-G are not serial buses. All of them run on the reference
+[README](../README.md#the-examples), the details in [`protocols.md`](protocols.md)). About half of them
+only transmit (USB low-speed and FlexRay among them; the quad SPI only writes), most of the rest take one
+role (SPI and I2C controllers, an IO-Link master port), and VGA sync and IRIG-G are not serial buses. All of them run on the reference
 model and on the chip's RTL in simulation; there is no silicon yet, and none has run against a real
 device. A new protocol is a new Player program and a new contract, not a new chip; the held-out round
 (section 14) tests that on protocols drawn after the freeze.
